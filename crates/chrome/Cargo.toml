@@ -1,0 +1,18 @@
+[package]
+name = "lythos-chrome"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lythos window chrome: theme, icons and ribbon widgets, forked from DeckCraft's egui frontend (MIT OR Apache-2.0)"
+
+[lints]
+workspace = true
+
+[dependencies]
+egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
+craft-ui = { workspace = true }
+web-time = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }

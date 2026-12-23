@@ -1,0 +1,382 @@
+//! The bridge between the stage pages and the engine session: reading what pages post, and
+//! hit testing against the rectangles they report.
+
+use lythos_engine::{Rects, ShotInfo, Target};
+use serde::Deserialize;
+use serde_json::Value;
+
+/// A message a page posted to the host.
+#[derive(Debug, PartialEq)]
+pub enum PageMsg {
+    Ready {
+        shots: Vec<ShotInfo>,
+        level: u8,
+        groups: Vec<String>,
+        labels: Vec<lythos_engine::LabelInfo>,
+        fonts: Vec<String>,
+    },
+    /// The strings the page draws in the current shot.
+    Strings(Vec<String>),
+    /// The deck's own "needs WebGL" message is showing.
+    NoGl,
+    /// The authored camera of a shot, sampled (answer to `cam.sample`).
+    CamSampled(CamSampled),
+    /// The camera on show now (answer to `cam.get`).
+    CamState {
+        pos: [f64; 3],
+        target: [f64; 3],
+        fov: f64,
+    },
+    /// World bounding spheres of the visible groups (answer to `cam.frame`).
+    CamFramed(Vec<([f64; 3], f64)>),
+    /// Where a click landed in a group's space (answer to `label.pick`); `None` if it missed.
+    LabelPicked(Option<[f64; 3]>),
+    Rects(Rects),
+    Time {
+        shot: usize,
+        t: f64,
+        phase: u8,
+        travelling: bool,
+    },
+    Nav {
+        shot: usize,
+    },
+    Settled {
+        id: u64,
+        texts: Vec<TextRun>,
+    },
+    Error(String),
+    /// The edited block's content changed.
+    TextInput {
+        slide: usize,
+        block: usize,
+        html: String,
+    },
+    /// The text selection changed in the block being edited.
+    SelState(SelState),
+    /// The page was asked to copy or cut: this is the selected text.
+    Clip {
+        text: String,
+        cut: bool,
+    },
+    /// The page wants the edit to end (Enter in a tag).
+    EditCommit,
+    /// Tab went past the last text of a box: move to the neighbouring block.
+    EditNeighbour {
+        forward: bool,
+    },
+    /// The page could not start editing.
+    EditFail(String),
+    /// The page finished ending an edit, after a last `text.input`.
+    EditEnded,
+    /// The deck asked for fullscreen (its button or the F key) or to leave it.
+    Fullscreen {
+        on: bool,
+    },
+    /// KaTeX's answer to a `tex.render` request.
+    TexResult(TexResult),
+    /// `$source$` was just typed in the block being edited; `back` characters before the caret.
+    EditDollar {
+        tex: String,
+        back: usize,
+    },
+    /// Anything else, kept so tests and the control channel can see it.
+    Other(String),
+}
+
+/// One run of text the page drew, in stage pixels.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct TextRun {
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// The authored camera path of one shot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CamSampled {
+    /// Position and target at each requested time, then at the settle time and the poster time.
+    pub samples: Vec<(f64, [f64; 3], [f64; 3])>,
+    pub settle: f64,
+    pub drift: [f64; 3],
+}
+
+/// What typesetting one formula came to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TexResult {
+    pub id: u64,
+    /// KaTeX's HTML, or the message of the error.
+    pub outcome: Result<String, String>,
+    pub ms: f64,
+    pub pos: Option<usize>,
+    pub len: usize,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ReadyBody {
+    fonts: Vec<String>,
+    shots: Vec<ShotInfo>,
+    level: u8,
+    groups: Vec<Option<String>>,
+    labels: Vec<lythos_engine::LabelInfo>,
+}
+
+fn vec3(v: &Value) -> Option<[f64; 3]> {
+    let a = v.as_array()?;
+    Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?])
+}
+
+pub fn parse(v: &Value) -> Option<PageMsg> {
+    let op = v.get("op")?.as_str()?;
+    let n = |k: &str| v.get(k).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+    let f = |k: &str| v.get(k).and_then(Value::as_f64);
+    let b = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+    Some(match op {
+        "ready" => {
+            let body = ReadyBody::deserialize(v).ok()?;
+            PageMsg::Ready {
+                shots: body.shots,
+                level: body.level,
+                groups: body.groups.into_iter().flatten().collect(),
+                labels: body.labels,
+                fonts: body.fonts,
+            }
+        }
+        "nogl" => PageMsg::NoGl,
+        "strings" => PageMsg::Strings(v.get("list")?.as_array()?.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()),
+        "rects" => PageMsg::Rects(Rects::deserialize(v).ok()?),
+        "time" => PageMsg::Time {
+            shot: n("shot")?,
+            t: f("t").unwrap_or(0.0),
+            phase: v.get("phase").and_then(Value::as_u64).and_then(|p| u8::try_from(p).ok()).unwrap_or(2),
+            travelling: b("travelling"),
+        },
+        "nav" => PageMsg::Nav { shot: n("shot")? },
+        "settled" => PageMsg::Settled {
+            id: v.get("id").and_then(Value::as_u64)?,
+            texts: v.get("texts").and_then(Value::as_array).into_iter().flatten().filter_map(|t| TextRun::deserialize(t).ok()).collect(),
+        },
+        "text.input" => {
+            let html = v.get("html").and_then(Value::as_str).filter(|h| h.len() <= 256 * 1024)?;
+            PageMsg::TextInput { slide: n("slide")?, block: n("block")?, html: html.to_owned() }
+        }
+        "sel.state" => PageMsg::SelState(SelState {
+            bold: b("bold"),
+            italic: b("italic"),
+            underline: b("underline"),
+            strike: b("strike"),
+            sub: b("sub"),
+            sup: b("sup"),
+            maths: b("maths"),
+            bullets: b("bullets"),
+            numbering: b("numbering"),
+            collapsed: v.get("collapsed").and_then(Value::as_bool).unwrap_or(true),
+        }),
+        "clip" => PageMsg::Clip { text: v.get("text").and_then(Value::as_str).unwrap_or("").to_owned(), cut: b("cut") },
+        "cam.sampled" if b("ok") => {
+            let samples = v
+                .get("samples")?
+                .as_array()?
+                .iter()
+                .filter_map(|c| Some((c.get("t")?.as_f64()?, vec3(c.get("pos")?)?, vec3(c.get("target")?)?)))
+                .collect();
+            PageMsg::CamSampled(CamSampled { samples, settle: f("settle").unwrap_or(2.5), drift: v.get("drift").and_then(vec3).unwrap_or([0.0; 3]) })
+        }
+        "cam.state" => PageMsg::CamState { pos: vec3(v.get("pos")?)?, target: vec3(v.get("target")?)?, fov: f("fov").unwrap_or(38.0) },
+        "cam.framed" => {
+            PageMsg::CamFramed(v.get("spheres")?.as_array()?.iter().filter_map(|s| Some((vec3(s.get("c")?)?, s.get("r")?.as_f64()?))).collect())
+        }
+        "label.picked" => PageMsg::LabelPicked(if b("ok") { v.get("local").and_then(vec3) } else { None }),
+        "fullscreen" => PageMsg::Fullscreen { on: b("on") },
+        "tex.result" => {
+            let ok = b("ok");
+            let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+            PageMsg::TexResult(TexResult {
+                id: v.get("id").and_then(Value::as_u64)?,
+                outcome: if ok { Ok(text("html")) } else { Err(text("error")) },
+                ms: f("ms").unwrap_or(0.0),
+                pos: n("pos"),
+                len: n("len").unwrap_or(0),
+            })
+        }
+        "edit.dollar" => PageMsg::EditDollar { tex: v.get("tex").and_then(Value::as_str)?.to_owned(), back: n("back")? },
+        "edit.commit" => PageMsg::EditCommit,
+        "edit.fail" => PageMsg::EditFail(v.get("reason").and_then(Value::as_str).unwrap_or("editing could not start").to_owned()),
+        "edit.ended" => PageMsg::EditEnded,
+        "edit.neighbour" => PageMsg::EditNeighbour { forward: v.get("forward").and_then(Value::as_bool).unwrap_or(true) },
+        "error" => PageMsg::Error(format!(
+            "{} ({}:{})",
+            v.get("message").and_then(Value::as_str).unwrap_or("script error"),
+            v.get("source").and_then(Value::as_str).unwrap_or(""),
+            v.get("line").and_then(Value::as_u64).unwrap_or(0)
+        )),
+        other => PageMsg::Other(other.to_owned()),
+    })
+}
+
+/// Which inline formatting covers the selection (or the caret) in the block being edited.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SelState {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    pub sub: bool,
+    pub sup: bool,
+    pub maths: bool,
+    pub bullets: bool,
+    pub numbering: bool,
+    pub collapsed: bool,
+}
+
+/// What is under a point of the stage.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hit {
+    /// One of the deck's own buttons (previous, next, fullscreen).
+    Control(String),
+    Element(Target),
+    /// Nothing but the scene.
+    Scene,
+}
+
+/// How wide the band around a card is that selects the card, in stage pixels.
+pub const CARD_EDGE: f64 = 8.0;
+
+/// Topmost first: the deck's controls, then card blocks (later blocks are drawn above earlier
+/// ones), then 3D labels, then the inset. Text in a box would resolve to its deepest child; the
+/// page reports block-level rectangles, so a block is the finest target here.
+pub fn hit_test(r: &Rects, x: f64, y: f64) -> Hit {
+    if let Some(c) = r.ctl.iter().find(|c| c.rect.contains(x, y)) {
+        return Hit::Control(c.id.clone());
+    }
+    if let Some(card) = &r.card
+        && let Some(b) = r.blocks.iter().rev().find(|b| b.rect.contains(x, y))
+    {
+        return Hit::Element(Target::Block { slide: card.slide, block: b.index });
+    }
+    // The card's dashed edge: a thin band around its rectangle that holds no block.
+    if let Some(card) = &r.card {
+        let c = card.rect;
+        let outer = lythos_engine::Rect { x: c.x - CARD_EDGE, y: c.y - CARD_EDGE, w: c.w + 2.0 * CARD_EDGE, h: c.h + 2.0 * CARD_EDGE };
+        let inner =
+            lythos_engine::Rect { x: c.x + CARD_EDGE, y: c.y + CARD_EDGE, w: (c.w - 2.0 * CARD_EDGE).max(0.0), h: (c.h - 2.0 * CARD_EDGE).max(0.0) };
+        if outer.contains(x, y) && !inner.contains(x, y) {
+            return Hit::Element(Target::Card { slide: card.slide });
+        }
+    }
+    if let Some(l) = r.labels.iter().rev().find(|l| l.rect.contains(x, y)) {
+        return Hit::Element(Target::Label { id: if l.id.is_empty() { l.text.clone() } else { l.id.clone() } });
+    }
+    if r.inset.is_some_and(|i| i.contains(x, y)) {
+        return Hit::Element(Target::Inset);
+    }
+    Hit::Scene
+}
+
+/// The rectangle of a selected target in the current rects, if it is on show.
+pub fn rect_of(r: &Rects, t: &Target) -> Option<lythos_engine::Rect> {
+    match t {
+        Target::Block { slide, block } => {
+            r.card.as_ref().filter(|c| c.slide == *slide)?;
+            r.blocks.iter().find(|b| b.index == *block).map(|b| b.rect)
+        }
+        Target::Card { slide } => r.card.as_ref().filter(|c| c.slide == *slide).map(|c| c.rect),
+        Target::Label { id } => r.labels.iter().find(|l| &l.id == id || (l.id.is_empty() && &l.text == id)).map(|l| l.rect),
+        Target::Inset => r.inset,
+        Target::Scene => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lythos_engine::{BlockRect, CardRect, CtlRect, LabelRect, Rect};
+    use serde_json::json;
+
+    fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    fn rects() -> Rects {
+        Rects {
+            shot: 6,
+            card: Some(CardRect { slide: 6, rect: r(56.0, 63.0, 672.0, 600.0) }),
+            blocks: vec![
+                BlockRect { index: 0, rect: r(90.0, 90.0, 100.0, 30.0), font_px: None, look: Default::default() },
+                BlockRect { index: 1, rect: r(90.0, 150.0, 572.0, 97.0), font_px: Some(52.0), look: Default::default() },
+                BlockRect { index: 2, rect: r(90.0, 200.0, 572.0, 97.0), font_px: None, look: Default::default() },
+            ],
+            labels: vec![LabelRect { id: String::new(), ax: None, ay: None, text: "support".into(), rect: r(800.0, 300.0, 80.0, 30.0) }],
+            inset: Some(r(1100.0, 560.0, 453.0, 297.0)),
+            ctl: vec![CtlRect { id: "bnext".into(), rect: r(1480.0, 18.0, 42.0, 42.0) }],
+        }
+    }
+
+    #[test]
+    fn hits_resolve_topmost_first() {
+        let rs = rects();
+        assert_eq!(hit_test(&rs, 1500.0, 30.0), Hit::Control("bnext".into()));
+        assert_eq!(hit_test(&rs, 100.0, 100.0), Hit::Element(Target::Block { slide: 6, block: 0 }));
+        assert_eq!(hit_test(&rs, 100.0, 220.0), Hit::Element(Target::Block { slide: 6, block: 2 }), "the later block is above the earlier one");
+        assert_eq!(hit_test(&rs, 820.0, 310.0), Hit::Element(Target::Label { id: "support".into() }));
+        assert_eq!(hit_test(&rs, 1200.0, 700.0), Hit::Element(Target::Inset));
+        assert_eq!(hit_test(&rs, 5.0, 5.0), Hit::Scene);
+    }
+
+    #[test]
+    fn the_cards_edge_selects_the_card_but_a_block_inside_the_band_wins() {
+        let rs = rects();
+        assert_eq!(hit_test(&rs, 56.0, 300.0), Hit::Element(Target::Card { slide: 6 }), "on the left edge");
+        assert_eq!(hit_test(&rs, 726.0, 300.0), Hit::Element(Target::Card { slide: 6 }), "on the right edge");
+        assert_eq!(hit_test(&rs, 48.5, 300.0), Hit::Element(Target::Card { slide: 6 }), "just outside the edge");
+        assert_eq!(hit_test(&rs, 40.0, 300.0), Hit::Scene);
+        assert_eq!(hit_test(&rs, 300.0, 400.0), Hit::Scene, "the card's middle is empty stage");
+    }
+
+    #[test]
+    fn selected_rects_are_found_only_while_their_card_is_on_show() {
+        let rs = rects();
+        assert_eq!(rect_of(&rs, &Target::Block { slide: 6, block: 1 }), Some(r(90.0, 150.0, 572.0, 97.0)));
+        assert_eq!(rect_of(&rs, &Target::Block { slide: 5, block: 1 }), None);
+        assert_eq!(rect_of(&rs, &Target::Block { slide: 6, block: 9 }), None);
+        assert_eq!(rect_of(&rs, &Target::Scene), None);
+    }
+
+    #[test]
+    fn editing_messages_parse() {
+        assert_eq!(
+            parse(&json!({"op":"text.input","slide":6,"block":1,"html":"a<i>b</i>"})),
+            Some(PageMsg::TextInput { slide: 6, block: 1, html: "a<i>b</i>".into() })
+        );
+        assert_eq!(parse(&json!({"op":"text.input","slide":6,"block":1})), None, "html is required");
+        match parse(&json!({"op":"sel.state","bold":true,"italic":false,"collapsed":false})) {
+            Some(PageMsg::SelState(s)) => assert_eq!((s.bold, s.italic, s.collapsed), (true, false, false)),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(parse(&json!({"op":"clip","text":"hi","cut":true})), Some(PageMsg::Clip { text: "hi".into(), cut: true }));
+        assert_eq!(parse(&json!({"op":"edit.commit"})), Some(PageMsg::EditCommit));
+        assert_eq!(parse(&json!({"op":"edit.ended"})), Some(PageMsg::EditEnded));
+        assert!(matches!(parse(&json!({"op":"edit.fail","reason":"gone"})), Some(PageMsg::EditFail(r)) if r == "gone"));
+    }
+
+    #[test]
+    fn page_messages_parse_and_bad_ones_are_dropped() {
+        let ready = json!({"op":"ready","page":1,"level":2,"shots":[{"key":"a","same":false,"card":0,"poster":7}],"groups":["m0",null]});
+        match parse(&ready) {
+            Some(PageMsg::Ready { shots, level, groups, .. }) => {
+                assert_eq!((shots.len(), level, groups), (1, 2, vec!["m0".to_string()]));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(parse(&json!({"op":"nav","shot":3})), Some(PageMsg::Nav { shot: 3 }));
+        assert_eq!(parse(&json!({"op":"settled","id":9})), Some(PageMsg::Settled { id: 9, texts: vec![] }));
+        assert!(matches!(parse(&json!({"op":"time","shot":1,"t":1.5,"phase":2,"travelling":true})), Some(PageMsg::Time { travelling: true, .. })));
+        assert_eq!(parse(&json!({"op":"nav"})), None, "a nav without a shot is dropped");
+        assert_eq!(parse(&json!({"nope":1})), None);
+        assert!(matches!(parse(&json!({"op":"error","message":"boom","source":"app.js","line":4})), Some(PageMsg::Error(m)) if m.contains("boom")));
+        assert!(matches!(parse(&json!({"op":"mystery"})), Some(PageMsg::Other(_))));
+    }
+}

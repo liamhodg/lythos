@@ -1,0 +1,36 @@
+[package]
+name = "lythos-stage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lythos stage: off-screen Chromium (CEF) behind the StageHost trait, serving a deck from memory over lys://"
+
+# This crate relaxes `unsafe_code` to deny for CEF's raw buffers; each exception is one
+# function with a SAFETY comment.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unreachable = "deny"
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "allow"
+type_complexity = "allow"
+
+[dependencies]
+cef = { version = "=151.8.1" }
+lythos-archive = { path = "../archive" }
+lythos-model = { path = "../model" }
+lythos-ui = { path = "../ui" }
+lythos-web = { path = "../web" }
+serde_json = "1"
+log = "0.4"
+
+# Shared GPU frames (IOSurface into wgpu's Metal device).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "IOSurfaceRef"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "objc2-io-surface", "MTLDevice", "MTLTexture", "MTLResource", "MTLPixelFormat"] }

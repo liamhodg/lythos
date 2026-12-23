@@ -1,0 +1,12 @@
+[package]
+name = "lythos-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lythos web assets: the deck runtime (lythos.js) that plays a saved deck in any browser"
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true

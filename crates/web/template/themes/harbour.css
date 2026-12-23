@@ -1,0 +1,8 @@
+#stage{font-size:36px}
+.h,.mega,.thmb .th{font-family:Georgia,'DejaVu Serif',serif;font-weight:700}
+.h,.h i,.sub{color:#094183}
+.p{color:var(--ink)}
+.p,.dl,.aff,.stat .l,.num .l{font-size:34px}
+.k{letter-spacing:.06em}
+.lbl{border-color:rgba(9,65,131,.35)}
+.lbl.e{background:#094183;color:#fff;border-color:#094183;font-style:normal}

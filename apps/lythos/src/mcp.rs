@@ -1,0 +1,121 @@
+//! `lythos mcp`: the engine's commands as Model Context Protocol tools over stdio, so another
+//! program can open a deck, edit it and export it. One tool per command id; the session lives for
+//! as long as the process, so `file.open` comes first and later calls edit what it opened.
+
+use std::io::{BufRead, Write};
+
+use lythos_engine::{Session, command_specs};
+use serde_json::{Value, json};
+
+const PROTOCOL: &str = "2024-11-05";
+
+/// The tool list: every command, its title, where it sits in the interface and its parameters.
+pub fn tools() -> Vec<Value> {
+    command_specs()
+        .iter()
+        .map(|c| {
+            json!({
+                "name": c.id,
+                "description": format!("{} ({}). Parameters: {}", c.label, c.menu.join(" > "), c.params),
+                "inputSchema": { "type": "object", "additionalProperties": true },
+            })
+        })
+        .collect()
+}
+
+fn reply(id: &Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn error(id: &Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+/// Handle one request. `None` for a notification, which gets no answer.
+pub fn handle(session: &mut Session, req: &Value) -> Option<Value> {
+    let id = req.get("id")?.clone();
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = req.get("params").cloned().unwrap_or(Value::Null);
+    Some(match method {
+        "initialize" => reply(
+            &id,
+            json!({ "protocolVersion": PROTOCOL, "capabilities": { "tools": {} }, "serverInfo": { "name": "lythos", "version": env!("CARGO_PKG_VERSION") } }),
+        ),
+        "ping" => reply(&id, json!({})),
+        "tools/list" => reply(&id, json!({ "tools": tools() })),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            if lythos_engine::find_command(name).is_none() {
+                return Some(error(&id, -32602, &format!("no tool named {name}")));
+            }
+            match session.execute(name, &args) {
+                Ok(v) => reply(
+                    &id,
+                    json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() }], "isError": false }),
+                ),
+                Err(e) => reply(&id, json!({ "content": [{ "type": "text", "text": e.to_string() }], "isError": true })),
+            }
+        }
+        _ => error(&id, -32601, &format!("method not found: {method}")),
+    })
+}
+
+/// Serve on stdin and stdout until stdin closes.
+pub fn serve() -> i32 {
+    let mut session = Session::new();
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout();
+    for line in stdin.lock().lines().map_while(Result::ok) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let answer = match serde_json::from_str::<Value>(&line) {
+            Ok(req) => handle(&mut session, &req),
+            Err(e) => Some(error(&Value::Null, -32700, &e.to_string())),
+        };
+        if let Some(a) = answer {
+            let _ = writeln!(out, "{a}");
+            let _ = out.flush();
+        }
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(s: &mut Session, method: &str, params: Value) -> Value {
+        handle(s, &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })).unwrap()
+    }
+
+    #[test]
+    fn the_server_lists_every_command_as_a_tool() {
+        let mut s = Session::new();
+        let init = call(&mut s, "initialize", json!({}));
+        assert_eq!(init["result"]["serverInfo"]["name"], "lythos");
+        let list = call(&mut s, "tools/list", json!({}));
+        let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert_eq!(names.len(), command_specs().len());
+        for id in ["file.open", "block.tex", "camera.edit", "shot.new", "export.html", "insert.equation"] {
+            assert!(names.contains(&id), "{id}");
+        }
+        assert!(handle(&mut s, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
+    }
+
+    #[test]
+    fn a_tool_call_edits_the_open_deck_and_a_bad_one_says_why() {
+        let mut s = Session::new();
+        let path = format!("{}/../../fixtures/free-decompression-v3.lys", env!("CARGO_MANIFEST_DIR"));
+        let r = call(&mut s, "tools/call", json!({ "name": "file.open", "arguments": { "path": path } }));
+        assert_eq!(r["result"]["isError"], false);
+        let r =
+            call(&mut s, "tools/call", json!({ "name": "block.text", "arguments": { "target": { "slide": 6, "block": 1 }, "html": "Reworded" } }));
+        assert_eq!(r["result"]["isError"], false);
+        let r = call(&mut s, "tools/call", json!({ "name": "block.text", "arguments": { "target": { "slide": 600, "block": 1 }, "html": "x" } }));
+        assert_eq!(r["result"]["isError"], true);
+        assert_eq!(call(&mut s, "tools/call", json!({ "name": "nope" }))["error"]["code"], -32602);
+        assert_eq!(call(&mut s, "bogus", json!({}))["error"]["code"], -32601);
+    }
+}

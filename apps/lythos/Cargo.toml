@@ -1,0 +1,47 @@
+[package]
+name = "lythos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lythos desktop app: a native editor for 3D camera decks"
+default-run = "lythos"
+
+[lints]
+workspace = true
+
+[package.metadata.cef.bundle]
+helper_name = "lythos-helper"
+
+[[bin]]
+name = "lythos"
+path = "src/main.rs"
+
+[[bin]]
+name = "lythos-helper"
+path = "src/bin/helper.rs"
+
+[[bin]]
+name = "lythos-bundle"
+path = "src/bin/bundle.rs"
+
+[dependencies]
+lythos-engine = { path = "../../crates/engine" }
+lythos-ui = { path = "../../crates/ui" }
+lythos-stage = { path = "../../crates/stage" }
+lythos-model = { path = "../../crates/model" }
+lythos-archive = { path = "../../crates/archive" }
+lythos-platform = { path = "../../crates/platform" }
+raw-window-handle = "0.6"
+eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "clipboard", "links", "wayland", "x11"] }
+egui = { workspace = true }
+cef = { version = "=151.8.1", features = ["build-util"] }
+rfd = { workspace = true }
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
+png = "0.17"
+semver = "1"
+log = "0.4"
+serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = "0.23.2"
+muda = { version = "0.21.2", default-features = false }

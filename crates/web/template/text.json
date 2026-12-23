@@ -1,0 +1,25 @@
+{
+ "_how_to_edit": [
+  "slides: one entry per slide, in playback order. Each block is shown in order: tag = the small section tag, title = the heading, text = a paragraph, html = anything else (equations, stats, theorem boxes). Text may contain HTML: <i>, <sub>, <sup>, and <span class=\"m\">…</span> for inline maths.",
+  "layout: lt = top-left, lb = bottom-left, ct = centred, rb = bottom-right, rt = top-right; add narrow to limit the width.",
+  "labels: text inside the 3D scenes and the inset charts. Change the value on the right, never the key on the left."
+ ],
+ "slides": [
+  {
+   "slide": 1,
+   "layout": "ct",
+   "blocks": [
+    {
+     "title": "Untitled"
+    },
+    {
+     "html": "<div class=\"sub\">Subtitle</div>"
+    },
+    {
+     "html": "<div class=\"auth\">Author</div>"
+    }
+   ]
+  }
+ ],
+ "labels": {}
+}

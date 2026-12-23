@@ -1,0 +1,419 @@
+//! The Code sidebar: the deck's scripts and styles as text, with find and replace and colouring.
+use crate::app::LythosApp;
+use crate::theme::{self, Tokens};
+use egui::{
+    Color32, FontId, RichText,
+    text::{CCursor, CCursorRange, LayoutJob, TextFormat},
+};
+use serde_json::json;
+use std::ops::Range;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Plain,
+    Comment,
+    Str,
+    Number,
+    Keyword,
+    Tag,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    Js,
+    Css,
+    Html,
+}
+
+pub fn lang_of(member: &str) -> Lang {
+    if member.ends_with(".css") {
+        Lang::Css
+    } else if member.ends_with(".html") {
+        Lang::Html
+    } else {
+        Lang::Js
+    }
+}
+
+#[rustfmt::skip]
+const KEYWORDS: &[&str] = &[
+    "const", "let", "var", "function", "return", "if", "else", "for", "while", "do",
+    "break", "continue", "new", "class", "extends", "import", "export", "from", "default", "async",
+    "await", "of", "in", "typeof", "instanceof", "this", "null", "undefined", "true", "false",
+    "switch", "case", "try", "catch", "finally", "throw", "static", "get", "set", "yield",
+    "void",
+];
+
+impl LythosApp {
+    /// Stash an unfinished draft with its own deck. A closed deck releases its buffer.
+    pub(crate) fn switch_code(&mut self, previous: u64, active: Option<u64>) {
+        let drafts = &mut self.code_drafts;
+        drafts.retain(|&uid, _| self.session.document(uid).is_some());
+        if self.session.document(previous).is_some() && !self.ui.code.member.is_empty() {
+            drafts.insert(previous, std::mem::take(&mut self.ui.code));
+        }
+        self.ui.code = active.and_then(|uid| drafts.remove(&uid)).unwrap_or_default();
+    }
+}
+
+/// Split `text` into coloured runs that cover it exactly.
+pub fn tokenize(text: &str, lang: Lang) -> Vec<(Range<usize>, Kind)> {
+    let b = text.as_bytes();
+    let mut out: Vec<(Range<usize>, Kind)> = Vec::new();
+    let push = |r: Range<usize>, k: Kind, out: &mut Vec<(Range<usize>, Kind)>| {
+        if r.start < r.end {
+            out.push((r, k));
+        }
+    };
+    let mut i = 0;
+    let mut plain = 0;
+    let find_from = |from: usize, pat: &str| text[from..].find(pat).map_or(text.len(), |p| from + p + pat.len());
+    while i < b.len() {
+        let c = b[i];
+        let start = i;
+        let tok: Option<(usize, Kind)> = if lang == Lang::Html {
+            if text[i..].starts_with("<!--") {
+                Some((find_from(i, "-->"), Kind::Comment))
+            } else if c == b'<' && b.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic() || *n == b'/' || *n == b'!') {
+                Some((find_from(i, ">"), Kind::Tag))
+            } else {
+                None
+            }
+        } else if text[i..].starts_with("/*") {
+            Some((find_from(i, "*/"), Kind::Comment))
+        } else if lang == Lang::Js && text[i..].starts_with("//") {
+            Some((text[i..].find('\n').map_or(text.len(), |p| i + p), Kind::Comment))
+        } else if c == b'"' || c == b'\'' || (c == b'`' && lang == Lang::Js) {
+            let mut j = i + 1;
+            while j < b.len() && b[j] != c && !(b[j] == b'\n' && c != b'`') {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            Some(((j + 1).min(text.len()), Kind::Str))
+        } else if c.is_ascii_digit() && !(i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) {
+            let mut j = i + 1;
+            while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'.') {
+                j += 1;
+            }
+            Some((j, Kind::Number))
+        } else if lang == Lang::Js && (c.is_ascii_alphabetic() || c == b'_' || c == b'$') {
+            let mut j = i + 1;
+            while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_' || b[j] == b'$') {
+                j += 1;
+            }
+            Some((j, if KEYWORDS.contains(&&text[i..j]) { Kind::Keyword } else { Kind::Plain }))
+        } else if lang == Lang::Css && c == b'#' {
+            let mut j = i + 1;
+            while j < b.len() && b[j].is_ascii_hexdigit() {
+                j += 1;
+            }
+            (j > i + 1).then_some((j, Kind::Number))
+        } else {
+            None
+        };
+        match tok {
+            Some((end, k)) => {
+                let end = end.max(i + 1);
+                let end = (end..=text.len()).find(|e| text.is_char_boundary(*e)).unwrap_or(text.len());
+                if k == Kind::Plain {
+                    i = end;
+                    continue;
+                }
+                push(plain..start, Kind::Plain, &mut out);
+                push(start..end, k, &mut out);
+                i = end;
+                plain = end;
+            }
+            None => {
+                i += 1;
+                while i < b.len() && !text.is_char_boundary(i) {
+                    i += 1;
+                }
+            }
+        }
+    }
+    push(plain..text.len(), Kind::Plain, &mut out);
+    out
+}
+
+/// Byte ranges of every match.
+pub fn find_all(text: &str, needle: &str, case: bool) -> Vec<Range<usize>> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    if !case {
+        return find_all(&text.to_ascii_lowercase(), &needle.to_ascii_lowercase(), true);
+    }
+    text.match_indices(needle).map(|(start, m)| start..start + m.len()).collect()
+}
+
+/// The match starting at or after `pos`, wrapping round.
+pub fn next_match(ms: &[Range<usize>], pos: usize) -> Option<Range<usize>> {
+    ms.iter().find(|m| m.start >= pos).or_else(|| ms.first()).cloned()
+}
+
+fn replace_all(text: &str, ms: &[Range<usize>], with: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for m in ms {
+        out.push_str(&text[at..m.start]);
+        out.push_str(with);
+        at = m.end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+fn colour(k: Kind, dark: bool, plain: Color32) -> Color32 {
+    let (l, d) = match k {
+        Kind::Plain => return plain,
+        Kind::Comment => (Color32::from_rgb(0x6A, 0x8A, 0x5E), Color32::from_rgb(0x7C, 0xA6, 0x68)),
+        Kind::Str => (Color32::from_rgb(0xA3, 0x4A, 0x1C), Color32::from_rgb(0xE0, 0x9A, 0x6B)),
+        Kind::Number => (Color32::from_rgb(0x1C, 0x6E, 0x8C), Color32::from_rgb(0x7F, 0xC8, 0xE6)),
+        Kind::Keyword => (Color32::from_rgb(0x9C, 0x2B, 0x7A), Color32::from_rgb(0xD8, 0x8B, 0xC9)),
+        Kind::Tag => (Color32::from_rgb(0x2B, 0x5C, 0xA8), Color32::from_rgb(0x82, 0xAA, 0xE8)),
+    };
+    if dark { d } else { l }
+}
+
+fn job(text: &str, lang: Lang, matches: &[Range<usize>], tk: &Tokens) -> LayoutJob {
+    let font = FontId::monospace(12.5);
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    let hl = if tk.dark { Color32::from_rgba_unmultiplied(0xE0, 0xB0, 0x30, 120) } else { Color32::from_rgba_unmultiplied(0xFF, 0xD2, 0x4A, 170) };
+    let mut mi = 0;
+    // Colouring a very large file would be felt on every keystroke, so it is left plain.
+    let toks = if text.len() > 250_000 { vec![(0..text.len(), Kind::Plain)] } else { tokenize(text, lang) };
+    for (r, k) in toks {
+        let mut at = r.start;
+        while at < r.end {
+            while mi < matches.len() && matches[mi].end <= at {
+                mi += 1;
+            }
+            let (end, bg) = match matches.get(mi) {
+                Some(m) if m.start <= at => (m.end.min(r.end), hl),
+                Some(m) if m.start < r.end => (m.start, Color32::TRANSPARENT),
+                _ => (r.end, Color32::TRANSPARENT),
+            };
+            job.append(
+                &text[at..end],
+                0.0,
+                TextFormat { font_id: font.clone(), color: colour(k, tk.dark, tk.text), background: bg, ..Default::default() },
+            );
+            at = end;
+        }
+    }
+    job
+}
+
+fn char_index(text: &str, byte: usize) -> usize {
+    text[..byte].chars().count()
+}
+
+/// What drawing the editor needs, worked out again only when the text, the search or the file
+/// kind changes: tokenising and searching a large file every frame would be felt.
+struct Drawn {
+    key: u64,
+    job: LayoutJob,
+    matches: Vec<Range<usize>>,
+}
+
+fn drawn(ui: &egui::Ui, text: &str, find: &str, case: bool, lang: Lang, tk: &Tokens) -> std::sync::Arc<Drawn> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (text, find, case, lang as u8, tk.dark).hash(&mut h);
+    let key = h.finish();
+    let id = egui::Id::unique("lythos-code-drawn");
+    if let Some(d) = ui.data(|d| d.get_temp::<std::sync::Arc<Drawn>>(id)).filter(|d| d.key == key) {
+        return d;
+    }
+    let matches = find_all(text, find, case);
+    let job = job(text, lang, &matches, tk);
+    let d = std::sync::Arc::new(Drawn { key, job, matches });
+    ui.data_mut(|m| m.insert_temp(id, d.clone()));
+    d
+}
+
+/// The sidebar: pick a member, edit, find and replace, Apply.
+pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
+    use lythos_chrome::{icons::Icon, widgets::small_button};
+    let members: Vec<String> = app
+        .session
+        .active()
+        .map(|d| {
+            d.archive
+                .iter()
+                .filter(|(k, e)| {
+                    (k.ends_with(".js") || k.ends_with(".css") || *k == "index.html") && !k.contains("lib/three") && e.bytes.len() < 400_000
+                })
+                .map(|(k, _)| k.to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    ui.set_max_width(ui.available_width());
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Code").font(theme::bold(14.0)).color(tk.text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if small_button(ui, Icon::Close, "Close", true, false).clicked() {
+                app.ui.code_open = false;
+            }
+        });
+    });
+    ui.add_space(6.0);
+    let mut pick: Option<String> = None;
+    let shown = if app.ui.code.member.is_empty() { "Choose a file".to_owned() } else { app.ui.code.member.clone() };
+    let combo = egui::ComboBox::from_id_salt("code-member").width(ui.available_width()).selected_text(shown).show_ui(ui, |ui| {
+        for m in &members {
+            if ui.selectable_label(*m == app.ui.code.member, m).clicked() {
+                pick = Some(m.clone());
+            }
+        }
+    });
+    combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "File"));
+    if let Some(m) = pick {
+        let text = app.session.active().and_then(|d| d.archive.get(&m)).map(|e| String::from_utf8_lossy(&e.bytes).into_owned()).unwrap_or_default();
+        app.ui.code.member = m;
+        app.ui.code.loaded = text.clone();
+        app.ui.code.buf = text;
+        app.ui.code.pos = 0;
+    }
+    if app.ui.code.member.is_empty() {
+        return;
+    }
+    let dirty = app.ui.code.buf != app.ui.code.loaded;
+    ui.horizontal(|ui| {
+        if ui.add_enabled(dirty, egui::Button::new("Apply")).clicked() {
+            let member = app.ui.code.member.clone();
+            let b64 = lythos_engine::cmd::base64_encode(app.ui.code.buf.as_bytes());
+            if app.run("archive.replace", json!({ "member": member, "base64": b64 })).is_some() {
+                app.ui.code.loaded = app.ui.code.buf.clone();
+            }
+        }
+        if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
+            app.ui.code.buf = app.ui.code.loaded.clone();
+        }
+    });
+    ui.add_space(4.0);
+
+    let editor_id = egui::Id::unique("lythos-code-editor").with((app.session.active().map(|d| d.uid), &app.ui.code.member));
+    let lang = lang_of(&app.ui.code.member);
+    let ms = drawn(ui, &app.ui.code.buf, &app.ui.code_find, app.ui.code_case, lang, tk).matches.clone();
+    let go_next = std::cell::Cell::new(false);
+    let replace_one = std::cell::Cell::new(false);
+    let replace_every = std::cell::Cell::new(false);
+    // Each row is two sides: the buttons on the right take what they need and the field on the
+    // left takes the rest. A row is one line high; nothing is sized from a guess.
+    let dim = tk.text_dim;
+    let small = |t: &str| RichText::new(t.to_owned()).font(theme::font(12.0)).color(dim);
+    egui::Sides::new().show(
+        ui,
+        |ui| {
+            let lid = ui.label(small("Find")).id;
+            let r = ui.add(egui::TextEdit::singleline(&mut app.ui.code_find).desired_width(ui.available_width().max(40.0))).labelled_by(lid);
+            if r.changed() {
+                app.ui.code.pos = 0;
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                go_next.set(true);
+            }
+        },
+        |ui| {
+            if ui.add_enabled(!ms.is_empty(), egui::Button::new("Next")).clicked() {
+                go_next.set(true);
+            }
+            ui.label(small(&format!("{} found", ms.len())));
+        },
+    );
+    egui::Sides::new().show(
+        ui,
+        |ui| {
+            let lid = ui.label(small("Replace")).id;
+            ui.add(egui::TextEdit::singleline(&mut app.ui.code_repl).desired_width(ui.available_width().max(40.0))).labelled_by(lid);
+        },
+        |ui| {
+            if ui.add_enabled(!ms.is_empty(), egui::Button::new("Replace all")).clicked() {
+                replace_every.set(true);
+            }
+            if ui.add_enabled(!ms.is_empty(), egui::Button::new("Replace")).clicked() {
+                replace_one.set(true);
+            }
+        },
+    );
+    let (mut go_next, replace_one, replace_every) = (go_next.get(), replace_one.get(), replace_every.get());
+    ui.checkbox(&mut app.ui.code_case, "Match case");
+    ui.add_space(4.0);
+
+    if replace_every {
+        app.ui.code.buf = replace_all(&app.ui.code.buf, &ms, &app.ui.code_repl);
+        app.ui.code.pos = 0;
+    } else if replace_one && let Some(m) = next_match(&ms, app.ui.code.pos) {
+        app.ui.code.buf.replace_range(m.clone(), &app.ui.code_repl);
+        app.ui.code.pos = m.start + app.ui.code_repl.len();
+        go_next = true;
+    }
+    if go_next && let Some(m) = next_match(&find_all(&app.ui.code.buf, &app.ui.code_find, app.ui.code_case), app.ui.code.pos) {
+        let (a, b) = (char_index(&app.ui.code.buf, m.start), char_index(&app.ui.code.buf, m.end));
+        app.ui.code.pos = m.end;
+        let ctx = ui.ctx().clone();
+        let mut st = egui::text_edit::TextEditState::load(&ctx, editor_id).unwrap_or_default();
+        st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
+        st.store(&ctx, editor_id);
+        ui.memory_mut(|m| m.request_focus(editor_id));
+    }
+
+    let d = drawn(ui, &app.ui.code.buf, &app.ui.code_find, app.ui.code_case, lang, tk);
+    let plain = tk.text;
+    let mut layouter = move |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
+        // While a key is being typed the text is a step ahead of the colouring: draw it plain
+        // for that frame rather than colour it by stale ranges.
+        let job = if d.job.text == text.as_str() {
+            d.job.clone()
+        } else {
+            let mut j = LayoutJob::default();
+            j.wrap.max_width = f32::INFINITY;
+            j.append(text.as_str(), 0.0, TextFormat { font_id: FontId::monospace(12.5), color: plain, ..Default::default() });
+            j
+        };
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+        let r = ui.add(
+            egui::TextEdit::multiline(&mut app.ui.code.buf)
+                .id(editor_id)
+                .code_editor()
+                .layouter(&mut layouter)
+                .desired_width(f32::INFINITY)
+                .desired_rows(40)
+                .lock_focus(true),
+        );
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "Code"));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_cover_the_text_exactly() {
+        for (t, l) in
+            [("const a = 'x'; // hi\nlet é = 12;", Lang::Js), ("a{color:#fff;/*c*/}", Lang::Css), ("<p class=\"a\">héllo</p><!-- c -->", Lang::Html)]
+        {
+            let toks = tokenize(t, l);
+            let joined: String = toks.iter().map(|(r, _)| &t[r.clone()]).collect();
+            assert_eq!(joined, t);
+        }
+        let toks = tokenize("const a = 1;", Lang::Js);
+        assert!(toks.iter().any(|(r, k)| *k == Kind::Keyword && r.len() == 5));
+        assert!(toks.iter().any(|(_, k)| *k == Kind::Number));
+    }
+
+    #[test]
+    fn find_and_replace() {
+        let ms = find_all("Aa aA", "aa", false);
+        assert_eq!(ms, vec![0..2, 3..5]);
+        assert_eq!(find_all("Aa aA", "aa", true), Vec::<Range<usize>>::new());
+        assert_eq!(replace_all("Aa aA", &ms, "x"), "x x");
+        assert_eq!(next_match(&ms, 1), Some(3..5));
+        assert_eq!(next_match(&ms, 4), Some(0..2));
+    }
+}

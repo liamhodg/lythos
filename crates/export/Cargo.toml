@@ -1,0 +1,19 @@
+[package]
+name = "lythos-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lythos export: PDF with a text layer, and the standalone HTML file that plays a deck anywhere"
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+lythos-archive = { path = "../archive" }
+lythos-model = { path = "../model" }
+lythos-web = { path = "../web" }
+pdf-writer = "0.14"
+flate2 = "1"
+jpeg-encoder = "0.6"
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }

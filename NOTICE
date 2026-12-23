@@ -1,0 +1,12 @@
+Lythos
+Copyright (c) 2026 Liam Hodgkinson.
+Licensed under the MIT License or the Apache License, Version 2.0, at your option
+(LICENSE-MIT, LICENSE-APACHE).
+
+Lythos's window is a fork of DeckCraft (Copyright (c) 2026 ArtCraft Team and the DeckCraft
+contributors, MIT OR Apache-2.0). It bundles or links third-party material under its own licences:
+Chromium Embedded Framework, KaTeX, Inter, egui and the craft-libs crates, and the fallback
+faces that egui ships, and three.js. The list, with sources, is in ATTRIBUTION.md.
+
+The example deck in fixtures/ is Copyright (c) Liam Hodgkinson and coauthors and is not covered by
+the licences above.

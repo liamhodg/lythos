@@ -1,0 +1,18 @@
+[package]
+name = "lythos-archive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reader and writer for .lys decks: an uncompressed POSIX tar held in memory"
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes = "1"
+indexmap = "2"
+thiserror = "2"
+zip = { version = "3", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"
