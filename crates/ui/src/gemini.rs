@@ -118,7 +118,8 @@ pub(crate) struct Picker {
 
 impl Picker {
     pub fn load(&mut self, path: Option<PathBuf>) {
-        self.selected = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).filter(|s| eligible(s)).unwrap_or_default();
+        self.selected =
+            path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| s.trim().to_owned()).filter(|s| eligible(s)).unwrap_or_default();
         self.preference = path;
     }
 

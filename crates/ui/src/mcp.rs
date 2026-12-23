@@ -270,7 +270,7 @@ static TOOLS: LazyLock<Value> = LazyLock::new(|| {
         { "name": "goto_slide", "description": "Show a shot, settled, by its index from list_slides.", "inputSchema": { "type": "object", "properties": { "index": { "type": "integer" } }, "required": ["index"] } },
         { "name": "screenshot", "description": "A picture of the stage as it is now. Use it after goto_slide or an edit to check the result.", "inputSchema": { "type": "object", "properties": { "wait_ms": { "type": "integer", "description": "Milliseconds to wait first so the page can settle (default 1200)." } } } },
         { "name": "render_shot", "description": "Look at a shot: shows it (index from list_slides, default the current one) at time t seconds (default its poster time), waits for the page to draw, and returns the picture with the stage's script errors. Use it after every change you want to check.", "inputSchema": { "type": "object", "properties": { "index": { "type": "integer" }, "t": { "type": "number" }, "wait_ms": { "type": "integer", "description": "Extra wait for the page to draw (default 2500)." } } } },
-        { "name": "frame_group", "description": "Aim the shot's camera at 3D groups: measures them at time t (default the poster time) and writes a two-key camera path that starts framed on them and pushes in slowly, leaving room for the card on the left (shift). Groups default to what the shot shows. Returns the measured bounds and the keys written; adjust with run_command camera.path if you want something else.", "inputSchema": { "type": "object", "properties": { "index": { "type": "integer" }, "groups": { "type": "array", "items": { "type": "string" } }, "t": { "type": "number" }, "shift": { "type": "number", "description": "How far the scene sits right of centre, -0.5..0.5 (default 0.2)." }, "dir": { "type": "array", "items": { "type": "number" }, "description": "Direction from the subject to the camera (default [0.12, 0.1, 1])." }, "margin": { "type": "number", "description": "1 fits tightly, larger leaves air (default 1.15)." }, "length": { "type": "number", "description": "Seconds of the push-in (default 10)." }, "push": { "type": "number", "description": "Fraction of the distance to close during the push (default 0.12; 0 holds still)." } } } },
+        { "name": "frame_group", "description": "Aim the shot's camera at 3D groups: measures them at time t (default the poster time) and writes a stage.json camera override (which supersedes the shot's JS cam function) that frames them beside the left card (shift). Groups default to what the shot shows. Use an elevated dir (y > 0.4) for surfaces or bowls so rims do not hide the interior; verify with render_shot.", "inputSchema": { "type": "object", "properties": { "index": { "type": "integer" }, "groups": { "type": "array", "items": { "type": "string" } }, "t": { "type": "number" }, "shift": { "type": "number", "description": "How far the scene sits right of centre, -0.5..0.5 (default 0.2)." }, "dir": { "type": "array", "items": { "type": "number" }, "description": "Direction from the subject to the camera (default [0.22, 0.42, 0.88], an elevated 3/4 view)." }, "margin": { "type": "number", "description": "1 fits tightly, larger leaves air (default 1.1)." }, "length": { "type": "number", "description": "Seconds of the push-in (default 10)." }, "push": { "type": "number", "description": "Fraction of the distance to close during the push (default 0.12; 0 holds still)." } } } },
         { "name": "set_equation", "description": "Typeset LaTeX into an equation block of a slide: creates a new display equation (omit block) or changes an existing one. Reports the typesetter's error if the source is wrong, and then changes nothing.", "inputSchema": { "type": "object", "properties": { "slide": { "type": "integer", "description": "Slide index from list_slides' `slide` minus one." }, "block": { "type": "integer" }, "tex": { "type": "string" } }, "required": ["slide", "tex"] } },
         { "name": "read_slide", "description": "The blocks of one slide's card: index, kind (tag, title, text, html, equation, image) and source. Inline maths shows as $tex$, an equation block as its LaTeX. Read it before changing text, and again after, to see what is really there.", "inputSchema": { "type": "object", "properties": { "slide": { "type": "integer", "description": "Slide index: list_slides' `slide` minus one." } }, "required": ["slide"] } },
         { "name": "set_text", "description": "Replace the content of a tag, title, text or html block. Write every formula as $tex$ (for example \"so $\\|f'\\|_\\infty^2 \\le 2\\|f\\|_\\infty\\|f''\\|_\\infty$ holds\"): each is typeset with KaTeX, never typed as Unicode look-alikes. A formula that does not typeset is reported and nothing changes. No styling in the text: use run_command block.style or block.part. Display equations are separate blocks: use set_equation for those.", "inputSchema": { "type": "object", "properties": { "slide": { "type": "integer" }, "block": { "type": "integer" }, "text": { "type": "string" } }, "required": ["slide", "block", "text"] } },
@@ -333,22 +333,31 @@ fn fit_camera(
         return None;
     }
     let mid = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
-    // Half extents as the camera sees them: across (x), up (y), and the depth that foreshortens.
-    let (hx, hy, hz) = ((hi[0] - lo[0]) / 2.0, (hi[1] - lo[1]) / 2.0, (hi[2] - lo[2]) / 2.0);
     let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
     if len < 1e-9 {
         return None;
     }
     let d = [dir[0] / len, dir[1] / len, dir[2] / len];
+    // Orthonormal camera basis (right, up_ax, d) so bounding spheres project tightly without cube inflation.
+    let rx_raw = [d[2], 0.0, -d[0]];
+    let rlen = (rx_raw[0] * rx_raw[0] + rx_raw[2] * rx_raw[2]).sqrt();
+    let right = if rlen > 1e-6 { [rx_raw[0] / rlen, 0.0, rx_raw[2] / rlen] } else { [1.0, 0.0, 0.0] };
+    let up_ax = [d[1] * right[2] - d[2] * right[1], d[2] * right[0] - d[0] * right[2], d[0] * right[1] - d[1] * right[0]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (mut across, mut up, mut front, mut radius) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    for (c, r) in spheres {
+        let rel = [c[0] - mid[0], c[1] - mid[1], c[2] - mid[2]];
+        across = across.max(dot(rel, right).abs() + *r);
+        up = up.max(dot(rel, up_ax).abs() + *r);
+        front = front.max(dot(rel, d));
+        radius = radius.max((rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt() + *r);
+    }
     let tv = (fov_deg.to_radians() / 2.0).tan();
     let th = tv * aspect;
     // The scene sits at 0.5 + shift of the width: it may use the room to the right edge, twice over.
     let room = (0.5 - shift.abs()).max(0.12) * 2.0;
-    let across = hx + hz * d[0].abs();
-    let up = hy + hz * d[1].abs();
-    let dist = ((across / (th * room)).max(up / (tv * 0.9)) + hz) * margin;
+    let dist = ((across / (th * room)).max(up / (tv * 0.9)) + front) * margin;
     let at = |k: f64| [mid[0] + d[0] * dist * k, mid[1] + d[1] * dist * k, mid[2] + d[2] * dist * k];
-    let radius = (hx * hx + hy * hy + hz * hz).sqrt();
     Some((at(1.0), at(1.0 - push), mid, radius))
 }
 
@@ -499,7 +508,7 @@ impl LythosApp {
                 }
                 let get = |k: &str, d: f64| args.get(k).and_then(Value::as_f64).unwrap_or(d);
                 let shift = get("shift", 0.2).clamp(-0.5, 0.5);
-                let margin = get("margin", 1.15).clamp(0.5, 4.0);
+                let margin = get("margin", 1.1).clamp(0.5, 4.0);
                 let length = get("length", 10.0).clamp(0.5, 120.0);
                 let push = get("push", 0.12).clamp(0.0, 0.6);
                 let dir = args
@@ -507,7 +516,7 @@ impl LythosApp {
                     .and_then(Value::as_array)
                     .filter(|a| a.len() == 3)
                     .map(|a| [a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0), a[2].as_f64().unwrap_or(1.0)])
-                    .unwrap_or([0.12, 0.1, 1.0]);
+                    .unwrap_or([0.22, 0.42, 0.88]);
                 let Some(fit) =
                     fit_camera(&spheres, 38.0, f64::from(1.0 / crate::app::height_over_width(self.session.active())), shift, margin, dir, push)
                 else {

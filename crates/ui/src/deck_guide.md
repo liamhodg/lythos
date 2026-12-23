@@ -104,3 +104,11 @@ export const one = {
 - The floor is at y = 0, the camera field of view is 38 degrees, the background and fog are set in `studio.js`. `lib/chart.js` draws an optional flat inset chart. Read it only if you want one.
 - Lythos refuses code that paints or writes words (`fillText`, `TextGeometry`, `innerHTML` or `textContent` with your own words) or sets text colour, size or face from script or a stylesheet.
 - `render_shot` with a `t` shows the scene at that moment and reports script errors, and `frame_group` aims a camera at groups for you.
+
+### Framing and visual checks for 3D scenes
+
+- **Camera precedence**: `frame_group` and `run_command camera.path` write a camera override into `stage.json` that supersedes the shot's JS `cam` function. Either set `cam` directly in `scenes/*.js` (and skip `frame_group`), or adjust the override via `frame_group` / `camera.path`.
+- **Fill the open half of the slide**: With a left-hand card (`lt`/`lb`), use `shift` around `0.2` so the 3D subject comfortably fills most of the right half with clean margins, neither clipped at the edges nor tiny in the distance.
+- **Choose an elevated 3/4 view for surfaces**: For bowls, loss landscapes, plots, or objects resting on the floor, place the camera well above the subject (around 25 to 40 degrees elevation, e.g. `dir: [0.3, 0.55, 0.8]` if calling `frame_group`) so foreground rims never hide balls, paths, or labels inside.
+- **Make motion unmistakably visible**: Give key moving markers generous size and high colour contrast against the surface, and loop continuous demonstrations smoothly over a short cycle (around 5 to 7 seconds) instead of letting them stop still right away.
+- **Inspect before finishing**: Call `render_shot` at two timestamps (for example `t: 0.5` and mid-motion `t: 3.0`) and inspect the images with `view_image`. If the scene is clipped, too small, or occluded, fix the camera or scale and render once more to confirm.
