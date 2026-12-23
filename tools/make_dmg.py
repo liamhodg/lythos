@@ -76,19 +76,23 @@ def main(app, out):
     size_mb = int(sum(f.stat().st_size for f in stage.rglob("*") if f.is_file()) / 1048576) + 160
     rw = work / "rw.dmg"
     run("hdiutil", "detach", f"/Volumes/{VOL}", "-force", check=False)
-    for attempt in range(5):
-        r = run("hdiutil", "create", "-srcfolder", str(stage), "-volname", VOL, "-fs", "HFS+", "-format", "UDRW", "-size", f"{size_mb}m", "-ov", str(rw), check=False)
-        if r.returncode == 0:
-            break
-        time.sleep(3 * (attempt + 1))   # "Resource busy": something still holds the files; wait and retry
-    else:
-        sys.exit("hdiutil create failed: " + r.stderr.strip())
+    # Create a blank writable image and populate it while mounted: `hdiutil create -srcfolder`
+    # frequently fails with "Resource busy" on macOS while Spotlight scans the copied bundle.
+    run("hdiutil", "create", "-size", f"{size_mb}m", "-fs", "HFS+", "-volname", VOL, "-ov", str(rw))
     attach = run("hdiutil", "attach", "-readwrite", "-noverify", "-noautoopen", str(rw))
     mount = next((ln.split("\t")[-1].strip() for ln in attach.stdout.splitlines() if "/Volumes/" in ln), f"/Volumes/{VOL}")
     disk = pathlib.Path(mount).name
     try:
+        (pathlib.Path(mount) / ".metadata_never_index").write_bytes(b"")
+        for item in stage.iterdir():
+            dest = pathlib.Path(mount) / item.name
+            if item.is_symlink():
+                dest.symlink_to(item.readlink())
+            elif item.is_dir():
+                shutil.copytree(item, dest, symlinks=True)
+            else:
+                shutil.copy2(item, dest)
         if icns.exists():
-            shutil.copy(icns, f"{mount}/.VolumeIcon.icns")
             run("SetFile", "-a", "C", mount, check=False)
             run("SetFile", "-a", "V", f"{mount}/.VolumeIcon.icns", check=False)
         script = f'''

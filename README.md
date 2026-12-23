@@ -10,13 +10,13 @@ I'm a maths guy, so equations have first-class LaTeX support. If you are interes
 
 ## What it looks like
 
-Here's a talk I did with my colleague Chris van der Heide for our NeurIPS 2026 oral with Siavesh Ameli ([Free Decompression with Algebraic Spectral Curves](https://arxiv.org/abs/2605.03634)), flying between slides and then clicking straight onto a title to retype it:
+Here's a talk I did with my colleague Chris van der Heide for our NeurIPS 2026 oral with Siavash Ameli ([Free Decompression with Algebraic Spectral Curves](https://arxiv.org/abs/2605.03634)), flying between slides and then clicking straight onto a title to retype it:
 
 <p align="center">
   <img src="docs/tour.webp" alt="The camera moving through a talk, then a title being retyped on the slide" width="900">
 </p>
 
-And here's an older recording of the chat putting together an animated slide (the provider and model menus look a bit different now, but the workflow is the same):
+And here's the chat putting together an animated slide with Gemini:
 
 <p align="center">
   <img src="docs/chat.webp" alt="The chat adding a gradient descent slide with a ball rolling down a loss surface" width="900">
@@ -35,7 +35,7 @@ If you'd rather watch them together, there's also [a video of both](docs/lythos.
 - Full-screen presentation mode, presenter view, and export to PDF, images or a single self-contained HTML file.
 
 > [!WARNING]
-> **Only Apple silicon macOS and x86-64 Linux builds have been tested.** The Windows code
+> **Only Apple Silicon macOS (M-series) and x86-64 Linux builds have been tested.** The Windows code
 > type-checks, but neither Windows nor Intel Macs have been built or run, so expect rough edges
 > there.
 
