@@ -10,7 +10,7 @@ I'm a maths guy, so equations have first-class LaTeX support. If you are interes
 
 ## What it looks like
 
-Here's a talk I did with my colleague Chris van der Heide for our NeurIPS 2026 oral ([Free Decompression with Algebraic Spectral Curves](https://arxiv.org/abs/2605.03634)), flying between slides and then clicking straight onto a title to retype it:
+Here's a talk I did with my colleague Chris van der Heide for our NeurIPS 2026 oral with Siavesh Ameli ([Free Decompression with Algebraic Spectral Curves](https://arxiv.org/abs/2605.03634)), flying between slides and then clicking straight onto a title to retype it:
 
 <p align="center">
   <img src="docs/tour.webp" alt="The camera moving through a talk, then a title being retyped on the slide" width="900">
