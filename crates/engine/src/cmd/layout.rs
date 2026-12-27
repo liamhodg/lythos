@@ -89,8 +89,12 @@ pub fn specs() -> Vec<CommandSpec> {
 
 /// The card being looked at: `slide` if given, else the card the current shot shows.
 pub(crate) fn current_slide(s: &Session, p: &Value, cmd: &str) -> Result<usize> {
-    if let Some(slide) = super::opt_usize_param(p, "slide", cmd)? {
-        return Ok(slide);
+    resolve_slide(s, super::opt_usize_param(p, "slide", cmd)?.map(crate::SlideIndex::new), cmd)
+}
+
+pub(super) fn resolve_slide(s: &Session, slide: Option<crate::SlideIndex>, cmd: &str) -> Result<usize> {
+    if let Some(slide) = slide {
+        return Ok(slide.get());
     }
     let d = s.doc()?;
     d.live.shots.get(d.live.cur).map(|sh| sh.card).ok_or_else(|| bad(cmd, "give `slide` (the stage has not reported its shots yet)"))

@@ -5,7 +5,7 @@ use egui::{
     Color32, FontId, RichText,
     text::{CCursor, CCursorRange, LayoutJob, TextFormat},
 };
-use serde_json::json;
+use lythos_engine::{Command, cmd::file::ArchiveOperation};
 use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -175,6 +175,8 @@ fn colour(k: Kind, dark: bool, plain: Color32) -> Color32 {
     if dark { d } else { l }
 }
 
+const LARGE_SCRIPT: usize = 250_000;
+
 fn job(text: &str, lang: Lang, matches: &[Range<usize>], tk: &Tokens) -> LayoutJob {
     let font = FontId::monospace(12.5);
     let mut job = LayoutJob::default();
@@ -182,7 +184,7 @@ fn job(text: &str, lang: Lang, matches: &[Range<usize>], tk: &Tokens) -> LayoutJ
     let hl = if tk.dark { Color32::from_rgba_unmultiplied(0xE0, 0xB0, 0x30, 120) } else { Color32::from_rgba_unmultiplied(0xFF, 0xD2, 0x4A, 170) };
     let mut mi = 0;
     // Colouring a very large file would be felt on every keystroke, so it is left plain.
-    let toks = if text.len() > 250_000 { vec![(0..text.len(), Kind::Plain)] } else { tokenize(text, lang) };
+    let toks = if text.len() > LARGE_SCRIPT { vec![(0..text.len(), Kind::Plain)] } else { tokenize(text, lang) };
     for (r, k) in toks {
         let mut at = r.start;
         while at < r.end {
@@ -281,11 +283,19 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     }
     let dirty = app.ui.code.buf != app.ui.code.loaded;
     ui.horizontal(|ui| {
-        if ui.add_enabled(dirty, egui::Button::new("Apply")).clicked() {
+        if ui.add_enabled(dirty && !app.edits_locked(), egui::Button::new("Apply")).clicked()
+            && app.commit_drafts()
+            && let Some(d) = app.session.active()
+        {
             let member = app.ui.code.member.clone();
-            let b64 = lythos_engine::cmd::base64_encode(app.ui.code.buf.as_bytes());
-            if app.run("archive.replace", json!({ "member": member, "base64": b64 })).is_some() {
-                app.ui.code.loaded = app.ui.code.buf.clone();
+            if d.archive.get(&member).is_none_or(|e| e.bytes.as_ref() != app.ui.code.loaded.as_bytes()) {
+                app.toast = Some(crate::toast::Toast::error("This file has changed since you opened it. Copy your edits before reloading it."));
+            } else {
+                let op = ArchiveOperation::Replace { member, bytes: app.ui.code.buf.as_bytes().to_vec() };
+                match app.session.execute_typed(d.context(), Command::Archive(op)) {
+                    Ok(_) => app.ui.code.loaded.clone_from(&app.ui.code.buf),
+                    Err(e) => app.toast = Some(crate::toast::Toast::error(e.to_string())),
+                }
             }
         }
         if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
@@ -376,16 +386,44 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
         ui.fonts_mut(|f| f.layout_job(job))
     };
     egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-        let r = ui.add(
-            egui::TextEdit::multiline(&mut app.ui.code.buf)
+        let buf = &mut app.ui.code.buf;
+        let large = buf.len() > LARGE_SCRIPT;
+        let editor = |ui: &mut egui::Ui| {
+            // TextEdit builds per-character accessibility runs for the entire
+            // file. While idle, expose one focusable field and its full value.
+            // Use the same widget id and layout for keyboard, pointer and IME.
+            let idle = large
+                && !ui.memory(|m| m.has_focus(editor_id))
+                && !ui.rect_contains_pointer(ui.clip_rect())
+                && !ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::AccessKitActionRequest(_) | egui::Event::Ime(_))));
+            if idle {
+                let galley = layouter(ui, buf, f32::INFINITY);
+                let size = galley.size().max(egui::vec2(ui.available_width(), 40. * ui.text_style_height(&egui::TextStyle::Monospace)));
+                let (_, rect) = ui.allocate_space(size);
+                let r = ui.interact(rect, editor_id, egui::Sense::click_and_drag());
+                ui.painter().galley(rect.min, galley, plain);
+                r.widget_info(|| {
+                    let mut info = egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "Code");
+                    info.current_text_value = Some(buf.clone());
+                    info
+                });
+                return;
+            }
+            let edit = egui::TextEdit::multiline(buf)
                 .id(editor_id)
                 .code_editor()
                 .layouter(&mut layouter)
                 .desired_width(f32::INFINITY)
                 .desired_rows(40)
-                .lock_focus(true),
-        );
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "Code"));
+                .lock_focus(true);
+            let r = ui.add(if large { edit.frame(egui::Frame::NONE).margin(0) } else { edit });
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "Code"));
+        };
+        if large {
+            egui::Frame::new().fill(tk.card).inner_margin(4).show(ui, editor);
+        } else {
+            ui.scope(editor);
+        }
     });
 }
 

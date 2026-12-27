@@ -12,7 +12,9 @@ pub mod labels;
 pub mod layout;
 pub mod nav;
 pub mod scene;
+mod schema;
 pub mod style;
+pub mod typed;
 
 use base64::{Engine as _, alphabet, engine::general_purpose};
 use serde::Serialize;
@@ -53,11 +55,7 @@ pub struct CommandInfo {
 
 impl CommandSpec {
     pub fn input_schema(&self) -> Value {
-        match self.id {
-            "block.text" => block::SetBlockText::schema(),
-            "camera.edit" => scene::CameraEdit::schema(),
-            _ => serde_json::json!({"type":"object","additionalProperties":true}),
-        }
+        schema::input(self.id)
     }
 
     pub fn info(&self, s: &Session) -> CommandInfo {
@@ -287,7 +285,7 @@ pub fn with_param(p: &Value, key: &str, v: Value) -> Value {
 
 /// Typed representation of the `{ set, unset }` property patch shared by block, style, shot, and
 /// 3D label mutation commands.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct SetUnset {
     /// Key-value pairs to assign or overwrite.
     pub set: serde_json::Map<String, Value>,

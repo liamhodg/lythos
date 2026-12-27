@@ -4,12 +4,13 @@
 
 Run `tools/check.sh` at the repository root. The script prints the toolchain, host and Git revision. It checks formatting, locked tests, Clippy with warnings denied, and documentation with warnings denied for the eight crates that run without CEF. UI tests use a fake stage and local loopback sockets. They need no provider account. The script defaults to two test threads to reduce competition between timed tests.
 
-Run `tools/check-sources.sh` to check the pinned Git revisions and bundled notices. The CI workflow runs the Rust check script on stable and checks the non-CEF crates on Rust 1.95.0. The desktop matrix builds the workspace on macOS, Linux and Windows and checks all targets with self-test enabled. The macOS job also runs tests, Clippy and documentation. Manual dispatch adds the packaged tests. A weekly job runs a longer generated history sequence. To reproduce a failing prefix, use the seed in the test output and set the step count to at least the reported step plus one.
+Run `tools/check-sources.sh` to check the pinned Git revisions and bundled notices. The CI workflow runs the Rust check script on stable and checks the non-CEF crates on Rust 1.95.0. The desktop matrix builds the workspace on macOS, Linux and Windows and checks all targets with self-test enabled. The macOS job also runs tests, Clippy and documentation. Manual dispatch adds the packaged tests. The weekly job runs longer generated history sequences and parser cases. Manual runs also collect engine timing samples. To reproduce a failing prefix, use the seed in the test output and set the step count to at least the reported step plus one.
 
 ```sh
 rustup toolchain install 1.95.0 --profile minimal
 cargo +1.95.0 check --locked --workspace --exclude lythos --exclude lythos-stage --all-targets
 cargo test --locked -p lythos-engine recovery
+LYTHOS_PARSER_CASES=10000 cargo test --locked -p lythos-model --test generated
 LYTHOS_SEQUENCE_STEPS=2000 cargo test --locked -p lythos-engine seeded_text_history
 cargo test --locked -p lythos-engine diagnostic_journal -- --nocapture
 ```
@@ -27,7 +28,7 @@ cargo run --locked -p lythos-engine --example offline -- target/offline
 NODE_PATH="$PWD/target/browser/node_modules" node tools/offline.cjs target/offline
 ```
 
-The 17 cases include a blank deck and an edited deck in each of Parchment, Harbour, Pinboard, Marigold and Bookends. The edited decks use the bundled KaTeX via Node, a one-pixel PNG, a 20° lens, a shared card and a hidden card. The tests save, reopen, export and reimport them, compare non-cache members, then use a separate temporary folder for each standalone HTML file. Three visible shots share two cards. The other seven cases cover speed, hidden first, all hidden, a hidden shot in a group, malformed stage JSON, missing text and a historical scene deck. The reference deck is `fixtures/free-decompression-v3.lys`, about 3 MiB with 12 members, 30 cards and 31 shots. Hidden material remains inside the exported file for reopening. Remove confidential content from the source deck before sharing.
+The 17 cases include a blank deck and an edited deck in each of Parchment, Harbour, Pinboard, Marigold and Bookends. The edited decks use the bundled KaTeX via Node, a one-pixel PNG, a 20° lens, a shared card and a hidden card. For each rich theme Chromium compares camera positions and targets at 49 times against Rust samples. The tests save, reopen, export and reimport the decks, compare non-cache members, then use a separate temporary folder for each standalone HTML file. Three visible shots share two cards. The other seven cases cover speed, hidden first, all hidden, a hidden shot in a group, malformed stage JSON, missing text and a historical scene deck. The reference deck is `fixtures/free-decompression-v3.lys`, about 3 MiB with 12 members, 30 cards and 31 shots. Hidden material remains inside the exported file for reopening. Remove confidential content from the source deck before sharing.
 
 ## Desktop
 

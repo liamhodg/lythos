@@ -12,7 +12,12 @@ fn has_css(app: &LythosApp) -> bool {
 }
 
 fn status(app: &LythosApp) -> String {
-    app.eq.latex.as_ref().map(|l| lythos_ui::equation::error_line(&l.status)).unwrap_or_default()
+    use lythos_ui::equation::{Status, error_line};
+    match app.eq.latex.as_ref().map(|l| &l.status) {
+        Some(Status::Ok { .. }) => "ready".into(),
+        Some(e @ Status::Err { .. }) => error_line(e),
+        _ => "waiting".into(),
+    }
 }
 
 fn settled(app: &LythosApp) -> bool {

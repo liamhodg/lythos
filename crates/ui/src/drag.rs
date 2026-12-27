@@ -471,7 +471,10 @@ mod tests {
         let mut app = LythosApp::new(Box::new(NullStage::with_log(log.clone())), Services::default());
         let path = format!("{}/../../fixtures/free-decompression-v3.lys", env!("CARGO_MANIFEST_DIR"));
         app.run("file.open", json!({ "path": path })).expect("open");
-        app.session.active_mut().expect("deck").card_check = false;
+        let mut deck = app.session.doc().expect("deck").clone();
+        deck.card_check = false;
+        app.session.close_document(0);
+        app.session.add_document(deck);
         let ctx = egui::Context::default();
         app.logic(&ctx);
         let uid = app.session.active().expect("deck").uid;

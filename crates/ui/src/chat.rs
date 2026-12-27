@@ -118,7 +118,7 @@ pub(crate) struct Embed {
 
 struct Proposal {
     expected: lythos_engine::EditContext,
-    files: Vec<Value>,
+    files: Vec<lythos_engine::cmd::file::MemberChange>,
     accepted: Vec<String>,
     refused: Vec<(String, Vec<String>)>,
 }
@@ -306,7 +306,7 @@ impl Chat {
                 ));
             }
             if proposed != live {
-                let change = if let Some(body) = proposed {
+                if let Some(body) = proposed {
                     if name == "stage.json" {
                         lythos_model::StageData::parse(std::str::from_utf8(body).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
                     }
@@ -315,14 +315,10 @@ impl Chat {
                         batch.refused.push((name, wrong));
                         continue;
                     }
-                    json!({"member":name,"base64":lythos_engine::cmd::base64_encode(body)})
-                } else {
-                    if name == "index.html" {
-                        return Err("The staged deck is missing index.html.".into());
-                    }
-                    json!({"member":name,"remove":true})
-                };
-                batch.files.push(change);
+                } else if name == "index.html" {
+                    return Err("The staged deck is missing index.html.".into());
+                }
+                batch.files.push(lythos_engine::cmd::file::MemberChange { member: name.clone(), body: bytes });
             }
             batch.accepted.push(name);
         }
@@ -471,14 +467,16 @@ impl LythosApp {
 
     /// `again` carries on in the same folder, with what was just written still in it.
     fn chat_run(&mut self, text: &str, attached: &[Attachment], shown: Option<&str>, again: bool) -> bool {
-        if self.chat.conflict.is_some() || !self.commit_burst() {
+        if self.chat.conflict.is_some() || !self.commit_drafts() {
             return false;
         }
-        let Some(d) = self.session.active_mut() else { return false };
-        if let Err(e) = d.sync_models() {
-            self.chat.log.push(Line::Error(e.to_string()));
-            return false;
-        }
+        let d = match self.session.synced_doc() {
+            Ok(d) => d,
+            Err(e) => {
+                self.chat.log.push(Line::Error(e.to_string()));
+                return false;
+            }
+        };
         let uid = d.uid;
         if self.chat.uid.get_or_insert(uid) != &uid {
             self.chat.reset_for(uid);
@@ -737,11 +735,10 @@ impl LythosApp {
         if self.session.active().map(|d| d.uid) != self.chat.uid {
             return Err("The open deck changed.".into());
         }
-        if !self.commit_burst() {
+        if !self.commit_drafts() {
             return Err("Resolve the unsaved text before applying file changes.".into());
         }
-        let d = self.session.doc_mut().map_err(|e| e.to_string())?;
-        d.sync_models().map_err(|e| e.to_string())?;
+        let d = self.session.synced_doc().map_err(|e| e.to_string())?;
         self.chat.proposal(d)
     }
 
@@ -774,7 +771,13 @@ impl LythosApp {
             self.end_edit();
             self.finish_edit();
             self.session
-                .execute_at(batch.expected, "archive.apply", &json!({"files": batch.files,"expected":batch.expected}))
+                .execute_typed(
+                    batch.expected,
+                    lythos_engine::Command::Archive(lythos_engine::cmd::file::ArchiveOperation::Apply {
+                        files: batch.files,
+                        expected: Some(batch.expected),
+                    }),
+                )
                 .map_err(|e| e.to_string())?;
         }
         let d = self.session.doc().map_err(|e| e.to_string())?;
@@ -812,7 +815,7 @@ impl LythosApp {
                 return Err(e);
             }
         }
-        if !self.commit_burst() {
+        if !self.commit_drafts() {
             return Err("Resolve the pending text edit first.".into());
         }
         self.end_edit();
@@ -830,8 +833,10 @@ impl LythosApp {
     fn refresh_files(&mut self) -> Result<(), String> {
         let uid = self.chat.uid;
         let Some(dir) = self.chat.dir.clone() else { return Ok(()) };
-        let Some(d) = self.session.active_mut().filter(|d| Some(d.uid) == uid) else { return Ok(()) };
-        d.sync_models().map_err(|e| e.to_string())?;
+        if !self.session.active().is_some_and(|d| Some(d.uid) == uid) {
+            return Ok(());
+        }
+        let d = self.session.synced_doc().map_err(|e| e.to_string())?;
         let mut members: std::collections::BTreeSet<String> = self.chat.baseline.keys().cloned().collect();
         members.extend(d.archive.iter().filter(|(name, e)| wanted(name, e.bytes.len())).map(|(name, _)| name.to_owned()));
         for member in members {

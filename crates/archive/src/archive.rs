@@ -195,10 +195,23 @@ impl Archive {
     /// they replace, and only then renamed over it. On any failure the temporary file is removed
     /// and the original is as it was.
     pub fn save(&self, path: &Path, save_time: u64) -> Result<(), ArchiveError> {
-        self.save_checked(path, save_time, |_| Ok(()))
+        self.save_guarded(path, save_time, |_, _| Ok(()))
     }
 
-    fn save_checked(&self, path: &Path, save_time: u64, check: impl Fn(SaveStep) -> std::io::Result<()>) -> Result<(), ArchiveError> {
+    /// As in [Self::save], with a final veto after disk verification. The guard
+    /// receives the resolved destination and the verified sibling, in that order.
+    /// A refusal removes the sibling and leaves the current destination alone.
+    pub fn save_guarded(&self, path: &Path, save_time: u64, guard: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> Result<(), ArchiveError> {
+        self.save_checked(path, save_time, |_| Ok(()), guard)
+    }
+
+    fn save_checked(
+        &self,
+        path: &Path,
+        save_time: u64,
+        check: impl Fn(SaveStep) -> std::io::Result<()>,
+        guard: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    ) -> Result<(), ArchiveError> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let fail = |what: &str, e: std::io::Error| ArchiveError::io(format!("{what} {}", path.display()), e);
@@ -239,6 +252,7 @@ impl Archive {
                 return Err(std::io::Error::other("the file written does not match the deck; nothing was replaced"));
             }
             check(SaveStep::Rename)?;
+            guard(&target, &tmp)?;
             std::fs::rename(&tmp, &target)?;
             // Make the rename itself durable (best effort: not every file system allows it).
             if let Ok(d) = std::fs::File::open(dir) {
@@ -315,7 +329,8 @@ mod tests {
         deck.set("index.html", "second", 2)?;
         use SaveStep::*;
         for stop in [Serialize, VerifyMemory, Write, Sync, VerifyDisk, Rename] {
-            let failed = deck.save_checked(&dest, 2, |step| if step == stop { Err(std::io::Error::other("simulated fault")) } else { Ok(()) });
+            let failed =
+                deck.save_checked(&dest, 2, |step| if step == stop { Err(std::io::Error::other("simulated fault")) } else { Ok(()) }, |_, _| Ok(()));
             assert!(failed.is_err_and(|e| e.to_string().contains("simulated fault")), "{stop:?}");
             assert_eq!(std::fs::read(&dest)?, original, "{stop:?}");
             assert_eq!(std::fs::read_dir(dir.path())?.count(), 1, "{stop:?}");

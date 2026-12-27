@@ -25,6 +25,17 @@ jobs:
         run: cargo +stable test --locked -p lythos-engine seeded_text_history
         env:
           LYTHOS_SEQUENCE_STEPS: "2000"
+      - if: github.event_name == 'schedule'
+        run: cargo +stable test --locked -p lythos-model --test generated
+        env:
+          LYTHOS_PARSER_CASES: "10000"
+      - if: github.event_name == 'workflow_dispatch'
+        run: cargo +stable run --release --locked -p lythos-engine --example measure > target/engine-timings.json
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-timings
+          path: target/engine-timings.json
   minimum:
     runs-on: macos-latest
     steps:
@@ -96,4 +107,6 @@ jobs:
           path: |
             target/smoke-*/*/result.json
             target/smoke-*/*/run.log
+            target/smoke-*/*/jank.json
+            target/smoke-*/*/interactive.json
             target/smoke-*/*/*.png

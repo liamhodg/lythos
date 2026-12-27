@@ -108,12 +108,14 @@ fn copy_style_carries_what_the_page_computes() {
     let mut app = selected_title_app();
     let look = |colour: &str| [("color".to_owned(), colour.to_owned())].into_iter().collect();
     let at = Rect { x: 0.0, y: 0.0, w: 100.0, h: 40.0 };
-    let d = app.session.active_mut().unwrap();
-    d.live.rects.card = Some(CardRect { slide: 6, rect: at });
-    d.live.rects.blocks = vec![
+    let d = app.session.active().unwrap();
+    let mut rects = d.live.rects.clone();
+    rects.card = Some(CardRect { slide: 6, rect: at });
+    rects.blocks = vec![
         BlockRect { index: 1, rect: at, font_px: Some(48.0), look: look("rgb(10, 20, 30)") },
         BlockRect { index: 4, rect: at, font_px: Some(20.0), look: look("rgb(0, 0, 0)") },
     ];
+    app.session.stage_rects(d.uid, rects);
     lythos_ui::arrange::toggle_painter(&mut app);
     app.run("select.set", json!({ "targets": [{ "kind": "block", "slide": 6, "block": 4 }] })).unwrap();
     lythos_ui::arrange::painter(&mut app, &egui::Context::default());

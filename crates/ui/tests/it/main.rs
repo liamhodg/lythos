@@ -107,7 +107,7 @@ fn live_app() -> (LythosApp, Log) {
     app.thumbs.gap = Some(std::time::Duration::ZERO);
     app.run("file.open", json!({ "path": fixture() })).expect("open");
     // These tests feed the page a handful of made-up shots, not the deck's own count of cards.
-    app.session.active_mut().expect("deck").card_check = false;
+    use_synthetic_cards(&mut app);
     let ctx = egui::Context::default();
     app.logic(&ctx);
     (app, log)
@@ -177,7 +177,8 @@ fn every_shot_gets_a_thumbnail_once_the_page_settles_each_one() {
     app.run("file.new", json!({})).unwrap();
     app.logic(&ctx);
     let first = app.session.document(uid).unwrap();
-    assert_eq!(lythos_engine::thumbs::stored(first).len(), 5);
+    assert_eq!(app.session.thumbnails(uid).len(), 5);
+    assert!(lythos_engine::thumbs::stored(first).is_empty(), "switching tabs must leave the archive alone");
     assert!(!first.is_dirty());
 }
 
@@ -253,6 +254,30 @@ fn ready_app() -> (LythosApp, Log) {
     say(&log, 1, ready(5));
     app.logic(&egui::Context::default());
     (app, log)
+}
+
+#[test]
+fn only_live_motion_uses_buffered_playback() {
+    let (mut app, log) = ready_app();
+    let ctx = egui::Context::default();
+    let check = |app: &mut LythosApp, playing| {
+        app.logic(&ctx);
+        assert_eq!(log.borrow().presentation, Some((PageId(1), playing)));
+    };
+    say(&log, 1, json!({"op": "time", "shot": 0, "t": 2.5, "phase": 2, "travelling": false}));
+    check(&mut app, true);
+    assert!(app.idle_repaint() <= std::time::Duration::from_millis(17));
+    app.ui.playing = false;
+    check(&mut app, false);
+    assert!(app.idle_repaint() >= std::time::Duration::from_millis(100));
+    app.ui.playing = true;
+    app.scene.camera = true;
+    check(&mut app, false);
+    app.scene.camera = false;
+    say(&log, 1, json!({"op": "time", "shot": 1, "t": 0.0, "phase": 1, "travelling": true}));
+    check(&mut app, true);
+    say(&log, 1, json!({"op": "time", "shot": 1, "t": 0.0, "phase": 1, "travelling": false}));
+    check(&mut app, false);
 }
 
 #[test]
@@ -1189,4 +1214,11 @@ fn the_thumbnail_pane_picks_several_slides_and_cuts_copies_and_pastes_them() {
     click_with(&mut h, "Slide 3", none);
     tap(&mut h, egui::Key::ArrowUp, cmd);
     assert_eq!(keys(h.state()), ["s0", "s2", "s1", "s3"]);
+}
+
+fn use_synthetic_cards(app: &mut LythosApp) {
+    let mut deck = app.session.doc().expect("deck").clone();
+    deck.card_check = false;
+    app.session.close_document(0);
+    app.session.add_document(deck);
 }

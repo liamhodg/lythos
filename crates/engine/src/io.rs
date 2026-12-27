@@ -99,6 +99,17 @@ pub fn file_stamp(_path: &str) -> Option<(u64, std::time::SystemTime)> {
     None
 }
 
+/// Inspect an authorized save destination, even under a write-only grant.
+/// A missing file and a failed metadata lookup have different conflict semantics.
+pub(crate) fn destination_stamp(path: &std::path::Path) -> std::io::Result<Option<(u64, std::time::SystemTime)>> {
+    crate::file_access::check_write_path(path).map_err(std::io::Error::other)?;
+    match std::fs::metadata(path) {
+        Ok(m) => Ok(Some((m.len(), m.modified()?))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The size in bytes of the file at `path`; `None` when it can't be read (or is outside the
 /// automation read root, so File › Info doesn't reveal files the agent may not read).
 #[cfg(not(target_arch = "wasm32"))]

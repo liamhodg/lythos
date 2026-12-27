@@ -29,6 +29,7 @@ mod chat_mcp;
 mod chrome;
 mod code;
 pub mod colour;
+mod documents;
 mod drag;
 pub mod equation;
 pub mod export_job;

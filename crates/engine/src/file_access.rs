@@ -202,7 +202,7 @@ pub fn check_write_path(path: &Path) -> Result<(), String> {
 
 /// `path` made absolute with its links followed; for a path that doesn't exist (yet), its nearest
 /// existing folder's links followed and the rest appended.
-fn resolve(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn resolve(path: &Path) -> Result<PathBuf, String> {
     if path.as_os_str().is_empty() {
         return Err("automation path rejected: path is empty".into());
     }
@@ -261,6 +261,20 @@ fn is_device_name(component: &str) -> bool {
     let numbered =
         |prefix: &str| stem.strip_prefix(prefix).is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
     matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$") || numbered("COM") || numbered("LPT")
+}
+
+/// Preserve an explicit user or automation scope across a worker boundary.
+/// Inherited process policy stays in force when the caller has no override.
+#[derive(Clone)]
+pub(crate) struct CapturedScope(Option<Scope>);
+
+impl CapturedScope {
+    pub(crate) fn current() -> Self {
+        Self(SCOPE.with(|s| s.borrow().clone()))
+    }
+    pub(crate) fn run<T>(&self, f: impl FnOnce() -> T) -> T {
+        with_scope(self.0.clone(), f)
+    }
 }
 
 #[cfg(test)]

@@ -21,6 +21,9 @@ pub(super) fn export_all(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui:
         1 if !app.export_busy() && t > run.mark + 2.0 => {
             eprintln!("[export] {} after {:.1} s", app.export_status().unwrap_or_default(), t - run.mark);
             let pdf = std::fs::read(run.dir.join("export.pdf")).unwrap_or_default();
+            if count(&pdf, b"/Count 31") > 0 {
+                eprintln!("[export] throughput {:.3} shots/s", 31.0 / (t - run.mark));
+            }
             eprintln!(
                 "[export] pdf: {} bytes · /Count 31: {} · '(Stieltjes' runs: {} · outlines: {}",
                 pdf.len(),

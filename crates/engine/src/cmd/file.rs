@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use lythos_archive::{Archive, convert};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, base64_decode, cmd, has_doc, str_of};
@@ -34,17 +35,57 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Template {
+    Theme(String),
+    From { from: String },
+}
+
+/// Opening a document works without an active document or an edit context.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum StartDocument {
+    New {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        template: Option<Template>,
+    },
+    Open {
+        path: String,
+    },
+    Recover {
+        file: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        original: Option<String>,
+    },
+}
+
+impl Session {
+    pub fn start_document(&mut self, request: StartDocument) -> Result<Value> {
+        match &request {
+            StartDocument::New { template } => self.dispatch("file.new", &request, |s, _| create(s, template.as_ref())),
+            StartDocument::Open { path } => self.dispatch("file.open", &request, |s, _| open_path(s, path)),
+            StartDocument::Recover { file, original } => self.dispatch("file.recover", &request, |s, _| recover_path(s, file, original.as_deref())),
+        }
+    }
+}
+
+fn new(s: &mut Session, p: &Value) -> Result<Value> {
+    let template =
+        Option::<Template>::deserialize(&p["template"]).map_err(|_| bad("file.new", "`template` is the name of a template, or {from: path}"))?;
+    create(s, template.as_ref())
+}
+
 /// File > New: one of the templates shipped in lythos-web, or `{from: path}`, which keeps that deck's
 /// engine and scenes and replaces its slides with one title slide.
-fn new(s: &mut Session, p: &Value) -> Result<Value> {
+fn create(s: &mut Session, template: Option<&Template>) -> Result<Value> {
     let now = now_secs();
     let title_slide = json!({ "slide": 1, "layout": "ct", "blocks": [{ "title": "Untitled" }] });
-    let archive = match p.get("template") {
-        None | Some(Value::Null) => from_theme(&lythos_web::THEMES[0], now)?,
-        Some(Value::String(t)) if t == "blank" => from_theme(&lythos_web::THEMES[0], now)?,
-        Some(Value::String(t)) => from_theme(lythos_web::theme(t).ok_or_else(|| bad("file.new", "no such template"))?, now)?,
-        Some(Value::Object(o)) => {
-            let from = o.get("from").and_then(Value::as_str).ok_or_else(|| bad("file.new", "`template.from` is the path of a deck"))?;
+    let archive = match template {
+        None => from_theme(&lythos_web::THEMES[0], now)?,
+        Some(Template::Theme(t)) if t == "blank" => from_theme(&lythos_web::THEMES[0], now)?,
+        Some(Template::Theme(t)) => from_theme(lythos_web::theme(t).ok_or_else(|| bad("file.new", "no such template"))?, now)?,
+        Some(Template::From { from }) => {
             let bytes = io::read_file(from).map_err(EngineError::Other)?;
             let (mut a, _) = Archive::from_bytes(&bytes)?;
             if !a.contains("index.html") {
@@ -58,12 +99,11 @@ fn new(s: &mut Session, p: &Value) -> Result<Value> {
             a.source = None;
             a
         }
-        Some(_) => return Err(bad("file.new", "`template` is the name of a template, or {from: path}")),
     };
     let title = s.next_untitled();
     let mut doc = DocState::new(archive, Default::default(), None, title, false);
     // One slide over a deck's many scenes is the point of "New from a deck".
-    doc.card_check = p.get("template").is_none_or(|t| !t.is_object());
+    doc.card_check = !matches!(template, Some(Template::From { .. }));
     let i = s.add_document(doc);
     Ok(summary(s, i))
 }
@@ -94,7 +134,11 @@ fn summary(s: &Session, index: usize) -> Value {
 }
 
 fn open(s: &mut Session, p: &Value) -> Result<Value> {
-    let doc = load(str_of(p, "path", "file.open")?)?;
+    open_path(s, str_of(p, "path", "file.open")?)
+}
+
+fn open_path(s: &mut Session, path: &str) -> Result<Value> {
+    let doc = load(path)?;
     if let Some(path) = &doc.path {
         s.recent.touch(path, &doc.title, now_secs());
     }
@@ -147,66 +191,15 @@ fn load(path: &str) -> Result<DocState> {
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.active.and_then(|i| s.docs.get_mut(i)).ok_or(EngineError::NoDocument)?;
-    let target = match p.get("path").and_then(Value::as_str) {
-        Some(t) => t.to_owned(),
-        None => match (&d.path, d.imported) {
-            (Some(path), false) => path.clone(),
-            _ => return Err(bad("file.save", "this deck has no .lys path yet; give `path`")),
-        },
-    };
-    if !target.to_ascii_lowercase().ends_with(".lys") {
-        return Err(bad("file.save", "the path must end in .lys"));
-    }
-    file_access::check_write(&target).map_err(EngineError::Other)?;
-    if s.recovery.owns_path(&target) {
-        return Err(bad("file.save", "choose a destination outside the active recovery copies"));
-    }
-    // Someone else (a second window, a script, a sync tool) changed this very file since it was
-    // read or last written here: say so rather than overwrite their work.
-    let same_file = d.path.as_deref().is_some_and(|p| io::canonical(p) == io::canonical(&target));
-    if same_file
-        && !p.get("overwrite").and_then(Value::as_bool).unwrap_or(false)
-        && let (Some(was), Some(now)) = (d.disk_stamp, io::file_stamp(&target))
-        && was != now
-    {
-        return Err(EngineError::DiskConflict);
-    }
-    let now = now_secs();
-    let uid = d.uid;
-    let cache = s.thumbs.get(&uid);
-    d.sync_models()?;
-    // Save-only changes must not leak back into the open deck when the write fails.
-    let before = d.archive.clone();
-    let mut write = || -> Result<()> {
-        // Runtime upgrades belong to edits that require them. A routine save
-        // must also leave a deck's own equation assets alone.
-        if d.is_dirty() {
-            super::equation::prune_katex(d)?;
-        }
-        if let Some(cache) = cache {
-            crate::thumbs::store(d, cache, now)?;
-        }
-        Ok(d.archive.save(Path::new(&target), now)?)
-    };
-    if let Err(error) = write() {
-        d.archive = before;
-        return Err(error);
-    }
-    d.disk_stamp = io::file_stamp(&target);
-    d.archive.mark_saved(now);
-    d.archive.source = Some(Path::new(&target).to_owned());
-    d.path = Some(target.clone());
-    d.imported = false;
-    d.saved_revision = d.revision;
-    let (files, bytes) = (d.archive.len(), d.archive.total_bytes());
-    s.recent.touch(&io::canonical(&target), &d.title(), now);
-    s.recovery.forget(uid);
-    Ok(json!({ "path": target, "files": files, "bytes": bytes }))
+    let request = crate::save::SaveRequest::decode(p)?;
+    s.save_now(&request)
 }
 
 fn close(s: &mut Session, _: &Value) -> Result<Value> {
     if let Some(i) = s.active_index() {
+        if s.saving(s.documents()[i].uid) {
+            return Err(EngineError::SaveBusy);
+        }
         s.close_document(i);
     }
     Ok(Value::Null)
@@ -247,34 +240,137 @@ pub(super) fn payload(p: &Value, cmd: &str) -> Result<Option<Vec<u8>>> {
     Ok(None)
 }
 
-fn replace(s: &mut Session, p: &Value) -> Result<Value> {
-    let member = str_of(p, "member", "archive.replace")?;
-    let bytes = payload(p, "archive.replace")?.ok_or_else(|| bad("archive.replace", "give `from` or `base64`"))?;
-    if !s.doc()?.archive.contains(member) {
-        return Err(bad("archive.replace", format!("{member} is not in the archive; use archive.add")));
+/// Validated changes use raw bytes. Only an explicit replay consumer needs
+/// a materialized base64 string. Diagnostics stream the encoded length.
+#[derive(Debug)]
+pub struct MemberChange {
+    pub member: String,
+    pub body: Option<Vec<u8>>,
+}
+
+fn serialize_bytes<S: serde::Serializer>(bytes: &[u8], serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    serializer.collect_str(&base64::display::Base64Display::new(bytes, &base64::engine::general_purpose::STANDARD))
+}
+
+impl Serialize for MemberChange {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Write<'a> {
+            member: &'a str,
+            #[serde(serialize_with = "serialize_bytes")]
+            base64: &'a [u8],
+        }
+        #[derive(Serialize)]
+        struct Remove<'a> {
+            member: &'a str,
+            remove: bool,
+        }
+        match &self.body {
+            Some(body) => Write { member: &self.member, base64: body }.serialize(serializer),
+            None => Remove { member: &self.member, remove: true }.serialize(serializer),
+        }
     }
-    change(s, "archive.replace", &format!("Replace {member}"), [(member, Some(bytes))])
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum ArchiveOperation {
+    Add {
+        member: String,
+        #[serde(rename = "base64", serialize_with = "serialize_bytes")]
+        bytes: Vec<u8>,
+    },
+    Replace {
+        member: String,
+        #[serde(rename = "base64", serialize_with = "serialize_bytes")]
+        bytes: Vec<u8>,
+    },
+    Remove {
+        member: String,
+    },
+    Apply {
+        files: Vec<MemberChange>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expected: Option<crate::EditContext>,
+    },
+    Extract {
+        member: String,
+        to: String,
+    },
+}
+
+impl ArchiveOperation {
+    pub(super) fn id(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "archive.add",
+            Self::Replace { .. } => "archive.replace",
+            Self::Remove { .. } => "archive.remove",
+            Self::Apply { .. } => "archive.apply",
+            Self::Extract { .. } => "archive.extract",
+        }
+    }
+
+    pub(super) fn run(self, s: &mut Session) -> Result<Value> {
+        let id = self.id();
+        match self {
+            Self::Add { member, bytes } => {
+                if s.doc()?.archive.contains(&member) {
+                    return Err(bad(id, format!("{member} is already in the archive; use archive.replace")));
+                }
+                change(s, id, &format!("Add {member}"), [MemberChange { member, body: Some(bytes) }])
+            }
+            Self::Replace { member, bytes } => {
+                if !s.doc()?.archive.contains(&member) {
+                    return Err(bad(id, format!("{member} is not in the archive; use archive.add")));
+                }
+                change(s, id, &format!("Replace {member}"), [MemberChange { member, body: Some(bytes) }])
+            }
+            Self::Remove { member } => change(s, id, &format!("Remove {member}"), [MemberChange { member, body: None }]),
+            Self::Extract { member, to } => {
+                let d = s.synced_doc()?;
+                let e = d.archive.get(&member).ok_or_else(|| bad(id, format!("{member} is not in the archive")))?;
+                io::write_file(&to, &e.bytes).map_err(EngineError::Other)?;
+                Ok(json!({"member":member,"to":to,"bytes":e.bytes.len()}))
+            }
+            Self::Apply { files, expected } => {
+                if let Some(context) = expected {
+                    s.require_context(context)?;
+                }
+                let count = files.len();
+                let label = match files.as_slice() {
+                    [] => return Ok(json!({"applied":0})),
+                    [file] => format!("Change {}", file.member),
+                    _ => format!("Change {count} files"),
+                };
+                change(s, id, &label, files)?;
+                Ok(json!({"applied":count}))
+            }
+        }
+    }
+}
+
+fn replace(s: &mut Session, p: &Value) -> Result<Value> {
+    let member = str_of(p, "member", "archive.replace")?.to_owned();
+    let bytes = payload(p, "archive.replace")?.ok_or_else(|| bad("archive.replace", "give `from` or `base64`"))?;
+    ArchiveOperation::Replace { member, bytes }.run(s)
 }
 
 fn add(s: &mut Session, p: &Value) -> Result<Value> {
-    let member = str_of(p, "member", "archive.add")?;
+    let member = str_of(p, "member", "archive.add")?.to_owned();
     let bytes = payload(p, "archive.add")?.unwrap_or_default();
-    if s.doc()?.archive.contains(member) {
-        return Err(bad("archive.add", format!("{member} is already in the archive; use archive.replace")));
-    }
-    change(s, "archive.add", &format!("Add {member}"), [(member, Some(bytes))])
+    ArchiveOperation::Add { member, bytes }.run(s)
 }
 
 fn remove(s: &mut Session, p: &Value) -> Result<Value> {
-    let member = str_of(p, "member", "archive.remove")?;
-    change(s, "archive.remove", &format!("Remove {member}"), [(member, None)])
+    ArchiveOperation::Remove { member: str_of(p, "member", "archive.remove")?.to_owned() }.run(s)
 }
 
 /// Apply a whole batch before reparsing, so intermediate states never affect the selection.
-fn change<'a>(s: &mut Session, cmd: &str, label: &str, changes: impl IntoIterator<Item = (&'a str, Option<Vec<u8>>)>) -> Result<Value> {
+fn change(s: &mut Session, cmd: &str, label: &str, changes: impl IntoIterator<Item = MemberChange>) -> Result<Value> {
     s.edit(label, |d| {
         let mut reparse = false;
-        for (member, data) in changes {
+        for MemberChange { member, body: data } in changes {
+            let member = member.as_str();
             match data {
                 Some(bytes) => d.archive.set(member, bytes, now_secs())?,
                 None if member == "index.html" => return Err(bad(cmd, "index.html cannot be removed; a deck needs its page")),
@@ -308,6 +404,9 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         .map(<crate::EditContext as serde::Deserialize>::deserialize)
         .transpose()
         .map_err(|e| bad("archive.apply", format!("expected: {e}")))?;
+    if let Some(context) = expected {
+        s.require_context(context)?;
+    }
     let files = p.get("files").and_then(Value::as_array).ok_or_else(|| bad("archive.apply", "give `files`"))?;
     let mut changes = Vec::with_capacity(files.len());
     for (i, f) in files.iter().enumerate() {
@@ -320,39 +419,28 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             (false, None, Some(body)) => Some(base64_decode(body).ok_or_else(|| bad("archive.apply", format!("files[{i}].base64 is invalid")))?),
             _ => return Err(bad("archive.apply", format!("files[{i}] must specify one of remove, from or base64"))),
         };
-        changes.push((member, data));
+        changes.push(MemberChange { member: member.to_owned(), body: data });
     }
-    if expected.is_some_and(|e| s.active().map(DocState::context) != Some(e)) {
-        return Err(EngineError::Stale);
-    }
-    let label = match changes.as_slice() {
-        [] => return Ok(json!({ "applied": 0 })),
-        [(member, _)] => format!("Change {member}"),
-        _ => format!("Change {} files", files.len()),
-    };
-    change(s, "archive.apply", &label, changes)?;
-    Ok(json!({ "applied": files.len() }))
+    ArchiveOperation::Apply { files: changes, expected }.run(s)
 }
 
 fn extract(s: &mut Session, p: &Value) -> Result<Value> {
-    let member = str_of(p, "member", "archive.extract")?;
-    let to = str_of(p, "to", "archive.extract")?;
-    let d = s.doc_mut()?;
-    d.sync_models()?;
-    let e = d.archive.get(member).ok_or_else(|| bad("archive.extract", format!("{member} is not in the archive")))?;
-    io::write_file(to, &e.bytes).map_err(EngineError::Other)?;
-    Ok(json!({ "member": member, "to": to, "bytes": e.bytes.len() }))
+    ArchiveOperation::Extract { member: str_of(p, "member", "archive.extract")?.to_owned(), to: str_of(p, "to", "archive.extract")?.to_owned() }
+        .run(s)
 }
 
 /// Open an AutoRecover copy as an unsaved deck: Save goes back to where the deck was saved from,
 /// or asks for a path when it never was. The copy is adopted until save or discard, so this needs the
 /// authority to delete it and its note, and takes nothing that is not a recovery copy.
 fn recover(s: &mut Session, p: &Value) -> Result<Value> {
-    let file = str_of(p, "file", "file.recover")?;
+    recover_path(s, str_of(p, "file", "file.recover")?, super::str_param(p, "original"))
+}
+
+fn recover_path(s: &mut Session, file: &str, original: Option<&str>) -> Result<Value> {
     let entry = recovery_entry(s, file)?;
     let mut doc = load(file)?;
     doc.revision += 1;
-    doc.path = p.get("original").and_then(Value::as_str).map(str::to_owned);
+    doc.path = original.map(str::to_owned);
     doc.imported = doc.path.is_none();
     doc.title = entry.title.trim_end_matches(" (imported)").to_owned();
     doc.disk_stamp = doc.path.as_deref().and_then(|path| original_stamp(&entry, path));

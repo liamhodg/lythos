@@ -81,7 +81,7 @@ fn closing_a_deck_leaves_the_copies_of_another_run_with_the_same_document_number
     let (mut first, mut second) = (opened(dir.path()), opened(dir.path()));
     for (s, name) in [(&mut first, "a"), (&mut second, "b")] {
         // Document numbers start again at 1 in each process.
-        s.documents_mut()[0].uid = 1;
+        super::fixture_with(s, |d| d.uid = 1);
         edit(s, name);
         copy_of(s, 0);
     }

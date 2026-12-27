@@ -8,6 +8,12 @@ use serde_json::Value;
 /// Commands whose replies or temporary effects belong to a particular page.
 /// Keep the shim's field names in one place for editor and background pages.
 pub(crate) enum StageCommand<'a> {
+    BeginEdit { id: u64, slide: usize, block: usize, kind: &'a str, point: Option<(i32, i32)> },
+    EndEdit { id: u64 },
+    RenderTex { id: u64, tex: &'a str, display: bool, macros: &'a Value },
+    InsertHtml { html: &'a str, back: usize },
+    Goto { shot: usize, travel: bool, time: Option<f64> },
+    Time(f64),
     Sample { id: u64, shot: usize, poster: f64 },
     Frame { id: u64, show: &'a [String] },
     ReadCamera { id: u64 },
@@ -20,6 +26,25 @@ impl StageCommand<'_> {
     pub(crate) fn wire(self) -> Value {
         use serde_json::json;
         match self {
+            Self::BeginEdit { id, slide, block, kind, point } => {
+                let mut msg = json!({"op":"edit.begin","editId":id,"slide":slide,"block":block,"kind":kind});
+                if let Some((x, y)) = point {
+                    msg["x"] = json!(x);
+                    msg["y"] = json!(y);
+                }
+                msg
+            }
+            Self::EndEdit { id } => json!({"op":"edit.end","editId":id}),
+            Self::RenderTex { id, tex, display, macros } => json!({"op":"tex.render","id":id,"tex":tex,"display":display,"macros":macros}),
+            Self::InsertHtml { html, back } => json!({"op":"edit.insertHtml","html":html,"back":back}),
+            Self::Goto { shot, travel, time } => {
+                let mut msg = json!({"op":"goto","shot":shot,"travel":travel});
+                if let Some(t) = time {
+                    msg["t"] = if t == 0.0 { json!(0) } else { json!(t) };
+                }
+                msg
+            }
+            Self::Time(t) => json!({"op":"time","t":t}),
             Self::Sample { id, shot, poster } => json!({"op":"cam.sample","id":id,"shot":shot,"poster":poster,"ts":[0.0]}),
             Self::Frame { id, show } => json!({"op":"cam.frame","id":id,"show":show}),
             Self::ReadCamera { id } => json!({"op":"cam.get","id":id}),
@@ -400,6 +425,21 @@ mod tests {
         let settle = StageCommand::Settle { id: 8, shot: 3, t: 2.5 }.wire();
         assert_eq!(settle, json!({"op":"settle","id":8,"shot":3,"t":2.5}));
         assert_eq!(parse(&json!({"op":"settled","id":settle["id"]})), Some(PageMsg::Settled { id: 8, texts: vec![] }));
+    }
+
+    #[test]
+    fn editing_and_typesetting_messages_preserve_origin_and_optional_coordinates() {
+        let begin = StageCommand::BeginEdit { id: 9, slide: 4, block: 1, kind: "title", point: Some((10, 20)) }.wire();
+        assert_eq!(begin, json!({"op":"edit.begin","editId":9,"slide":4,"block":1,"kind":"title","x":10,"y":20}));
+        assert_eq!(StageCommand::EndEdit { id: 9 }.wire(), json!({"op":"edit.end","editId":9}));
+        let request = StageCommand::RenderTex { id: 7, tex: "x", display: false, macros: &json!({}) }.wire();
+        assert_eq!(request, json!({"op":"tex.render","id":7,"tex":"x","display":false,"macros":{}}));
+        assert!(matches!(
+            parse(&json!({"op":"tex.result","id":request["id"],"ok":true,"html":"x","ms":1})),
+            Some(PageMsg::TexResult(TexResult { id: 7, outcome: Ok(_), .. }))
+        ));
+        assert_eq!(StageCommand::Goto { shot: 3, travel: false, time: None }.wire(), json!({"op":"goto","shot":3,"travel":false}));
+        assert_eq!(StageCommand::Goto { shot: 1, travel: true, time: Some(0.) }.wire(), json!({"op":"goto","shot":1,"travel":true,"t":0}));
     }
 
     #[test]

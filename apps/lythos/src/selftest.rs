@@ -14,6 +14,7 @@ mod playback;
 mod rendering;
 
 mod chat;
+mod interactive;
 mod jank;
 mod script;
 
@@ -36,6 +37,8 @@ pub struct Run {
     pub note: String,
     pub listed0: u64,
     reported_transport: bool,
+    timings: jank::Timings,
+    samples: interactive::Samples,
 }
 
 impl Run {
@@ -92,6 +95,7 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
         Ok("blank") => export::blank(app, run, t, ctx),
         Ok("freezex") => export::freezex(app, run, t, ctx),
         Ok("chaos3d") => chaos3d::tick(app, run, t, ctx),
+        Ok("interactive") => interactive::tick(app, run, t, ctx),
         Ok("jank") => jank::tick(app, run, t, ctx),
         Ok("resize") => rendering::resize(app, run, t, ctx),
         Ok("align") => editing::align(app, run, t, ctx),

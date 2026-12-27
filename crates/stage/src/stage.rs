@@ -119,6 +119,7 @@ impl StageHost for CefStage {
     }
 
     fn resize(&mut self, page: PageId, size: StageSize) {
+        self.present_frame(page, false);
         if let Some(p) = self.pages.get(&page) {
             *p.osr.view.lock().unwrap_or_else(|e| e.into_inner()) = view_of(size);
         }
@@ -126,6 +127,12 @@ impl StageHost for CefStage {
             // The device scale factor comes from screen_info, which is only asked again on this.
             h.notify_screen_info_changed();
             h.was_resized();
+        }
+    }
+
+    fn present_frame(&mut self, page: PageId, playing: bool) {
+        if let Some(gpu) = self.pages.get(&page).and_then(|p| p.osr.gpu.as_ref()) {
+            gpu.lock().unwrap_or_else(|e| e.into_inner()).present(playing);
         }
     }
 
@@ -144,14 +151,15 @@ impl StageHost for CefStage {
         let p = self.pages.get(&page)?;
         if let Some(gpu) = &p.osr.gpu {
             let g = gpu.lock().unwrap_or_else(|e| e.into_inner());
-            return g.texture.as_ref().map(|t| (g.generation, t.width(), t.height()));
+            return g.current().map(|(generation, t)| (generation, t.width(), t.height()));
         }
         let buf = p.osr.frame.lock().unwrap_or_else(|e| e.into_inner());
         (buf.w > 0).then_some((buf.generation, buf.w, buf.h))
     }
 
     fn gpu_frame(&self, page: PageId) -> Option<lythos_ui::wgpu::Texture> {
-        self.pages.get(&page)?.osr.gpu.as_ref()?.lock().unwrap_or_else(|e| e.into_inner()).texture.clone()
+        let gpu = self.pages.get(&page)?.osr.gpu.as_ref()?;
+        gpu.lock().unwrap_or_else(|e| e.into_inner()).current().map(|(_, texture)| texture.clone())
     }
 
     fn take_dirty(&mut self, page: PageId) -> Option<[u32; 4]> {
@@ -205,6 +213,7 @@ impl StageHost for CefStage {
     }
 
     fn reload(&mut self, page: PageId) {
+        self.present_frame(page, false);
         if let Some(p) = self.pages.get(&page) {
             p.browser.reload_ignore_cache();
         }

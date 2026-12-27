@@ -117,6 +117,19 @@ impl Thumbs {
         !self.queue.is_empty() || !self.stale.is_empty() || self.pending.is_some()
     }
 
+    /// Finish the shot already in flight. Leave the thumbnail renderer asleep
+    /// between shots while the user is editing, even during a full refresh.
+    pub(crate) fn delay(&self, now: Instant) -> Option<Duration> {
+        if self.pending.is_some() {
+            return None;
+        }
+        self.next_at?.checked_duration_since(now).filter(|d| !d.is_zero())
+    }
+
+    fn defer_until(&mut self, at: Instant) {
+        self.next_at = Some(self.next_at.map_or(at, |t| t.max(at)));
+    }
+
     /// For a save: the thumbnails that are current, encoded.
     pub fn export(&mut self) -> lythos_engine::thumbs::ThumbCache {
         let mut cache = lythos_engine::thumbs::ThumbCache::default();
@@ -180,6 +193,7 @@ impl Thumbs {
         for s in shots {
             if s < self.images.len() {
                 self.stale.insert(s, now);
+                self.defer_until(now + REFRESH_AFTER);
                 if let Some(f) = self.fps.get_mut(s) {
                     *f = None;
                 }
@@ -257,7 +271,7 @@ impl Thumbs {
                         *slot = Some(ctx.load_texture(format!("shot-{shot}"), img, egui::TextureOptions::LINEAR));
                     }
                     self.pending = None;
-                    self.next_at = Some(Instant::now() + self.gap.unwrap_or(GAP));
+                    self.defer_until(Instant::now() + self.gap.unwrap_or(GAP));
                     if self.awake {
                         stage.set_active(page, false);
                         self.awake = false;
@@ -277,8 +291,8 @@ impl Thumbs {
                 self.finished_after = self.finished_after.or(Some(Duration::ZERO));
             }
         }
-        if self.pending.is_none() && self.next_at.is_some_and(|t| Instant::now() < t) {
-            ctx.request_repaint_after(self.gap.unwrap_or(GAP));
+        if let Some(delay) = self.delay(Instant::now()) {
+            ctx.request_repaint_after(delay);
             return true;
         }
         if self.pending.is_none()
@@ -325,6 +339,22 @@ fn encode_jpeg(img: &egui::ColorImage) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn edits_defer_queued_thumbnails_but_let_the_current_shot_finish() {
+        let mut t = Thumbs::default();
+        t.start(3, 0);
+        t.mark_stale([2]);
+        let edited = t.stale[&2];
+        assert_eq!(t.delay(edited), Some(REFRESH_AFTER));
+        t.pending = Some(Pending::Capturing { shot: 0, min_generation: 1 });
+        assert_eq!(t.delay(edited), None);
+        t.pending = None;
+        t.defer_until(edited + GAP);
+        assert_eq!(t.delay(edited + GAP), Some(REFRESH_AFTER - GAP));
+        assert_eq!(t.delay(edited + REFRESH_AFTER), None);
+        assert!(t.wants_page());
+    }
+
     #[test]
     fn deleting_slides_while_pictures_are_in_flight_leaves_no_stale_index() {
         let mut t = Thumbs::default();

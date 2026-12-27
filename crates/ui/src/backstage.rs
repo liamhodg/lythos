@@ -123,10 +123,10 @@ fn rail(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
         app.ui.backstage = false;
     }
     if rail_item(ui, t, "Save", false) {
-        app.save(false);
+        app.request_save(false);
     }
     if rail_item(ui, t, "Save As", false) {
-        app.save(true);
+        app.request_save(true);
     }
     if rail_item(ui, t, "Import", page == Page::Import) {
         app.ui.backstage_page = Page::Import;

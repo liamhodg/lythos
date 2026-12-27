@@ -1,31 +1,47 @@
-//! Equations in the interface: the LaTeX panel with its status line, completion
+//! Equations in the interface: the LaTeX panel with completion
 //! and templates, typesetting through the stage page, inline maths, and macros.
 //!
 //! KaTeX runs in the stage page, so typesetting is a round trip over the bridge: `tex.render` out,
 //! `tex.result` back. A formula that typesets cleanly goes to the engine as `block.tex` with the
-//! HTML the page produced; one that does not changes nothing but the status line.
+//! HTML the page produced; an incomplete expression leaves the preview intact.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::stage::PageId;
 use egui::text::{CCursor, CCursorRange, LayoutJob};
 use egui::{Color32, RichText, Stroke, TextFormat, vec2};
+use lythos_engine::{
+    Command, EditContext,
+    cmd::{
+        block::BlockTarget,
+        equation::{Equation, TexEdit},
+    },
+};
 use lythos_model::Kind;
 use serde_json::{Value, json};
 
 use crate::app::LythosApp;
-use crate::bridge::TexResult;
+use crate::bridge::{StageCommand, TexResult};
 use crate::tex_commands::COMMANDS;
 use crate::theme::{self, Tokens};
 use crate::toast::Toast;
 
 /// Height of the LaTeX panel when it opens.
-pub const PANEL_HEIGHT: f32 = 180.0;
+pub const PANEL_HEIGHT: f32 = 80.0;
+const PANEL_INSET: i8 = 6;
+const HEADER_HEIGHT: f32 = 20.0;
+const ACTIONS_WIDTH: f32 = 140.0;
+const COLUMN_GAP: f32 = 12.0;
 
 /// Typing within this long of the last typeset formula joins its undo step.
 const BURST: Duration = Duration::from_secs(1);
 
-/// What the status line says.
+// Keep the bridge responsive to every edit. Only the presentation of a parse
+// failure waits for a pause, since unfinished commands are normal while typing.
+const HINT_DELAY: Duration = Duration::from_millis(850);
+
+/// Current render state, including timing for diagnostics and automation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     Idle,
@@ -40,7 +56,10 @@ pub struct Latex {
     pub slide: usize,
     pub block: usize,
     pub source: String,
+    context: EditContext,
+    committed: String,
     pub status: Status,
+    parse_error_at: Option<Instant>,
     pub height: f32,
     /// The source last sent for typesetting.
     sent: String,
@@ -70,19 +89,24 @@ impl Latex {
         self.in_flight.is_none() && self.source == self.sent
     }
 
-    fn new(slide: usize, block: usize, source: String, sent: String, converting: bool) -> Self {
+    fn new(context: EditContext, slide: usize, block: usize, source: String, sent: String, converting: bool) -> Self {
+        // The same text widget is reused for different equations.
+        let caret = source.chars().count();
         Latex {
+            context,
+            committed: source.clone(),
             slide,
             block,
             prev: source.clone(),
             source,
             status: Status::Idle,
+            parse_error_at: None,
             height: PANEL_HEIGHT,
             sent,
             in_flight: None,
             last_run: None,
-            caret: 0,
-            select: None,
+            caret,
+            select: Some((caret, caret)),
             focus: true,
             pick: 0,
             converting,
@@ -93,7 +117,7 @@ impl Latex {
 
 /// What an answer from the page is for.
 #[derive(Clone, Debug)]
-pub enum Job {
+enum Job {
     /// The LaTeX panel's current source.
     Panel(String),
     /// One distinct formula of a macro change; the key is `d|tex` or `i|tex`.
@@ -174,11 +198,18 @@ pub struct Popover {
     pub error: Option<String>,
 }
 
-/// Everything the equation features keep between frames.
+struct Pending {
+    job: Job,
+    page: PageId,
+    context: EditContext,
+    editor: Option<(u64, u64)>,
+    sent: Instant,
+}
+
 #[derive(Default)]
 pub struct EqState {
     pub latex: Option<Latex>,
-    pub jobs: HashMap<u64, Job>,
+    jobs: HashMap<u64, Pending>,
     next: u64,
     pub macro_job: Option<MacroJob>,
     pub content_job: Option<ContentJob>,
@@ -198,16 +229,134 @@ fn macros_json(app: &LythosApp) -> Value {
     serde_json::to_value(m.unwrap_or_default()).unwrap_or(Value::Null)
 }
 
+const TYPESET_TIMEOUT: Duration = Duration::from_secs(10);
+
+impl EqState {
+    pub(crate) fn has_draft(&self) -> bool {
+        self.content_job.is_some() || self.macro_job.is_some() || self.latex.as_ref().is_some_and(|l| !l.converting && l.source != l.committed)
+    }
+
+    fn cancel_content(&mut self) {
+        self.content_job = None;
+        self.jobs.retain(|_, p| !matches!(p.job, Job::Content(_)));
+    }
+
+    fn cancel_macros(&mut self) {
+        self.macro_job = None;
+        self.jobs.retain(|_, p| !matches!(p.job, Job::Macro(_)));
+    }
+
+    fn drop_panel(&mut self) {
+        self.jobs.retain(|_, p| !matches!(p.job, Job::Panel(_)));
+        self.latex = None;
+    }
+
+    fn reject(&mut self, id: u64, job: Job, reason: &str) {
+        match job {
+            Job::Panel(_) => {
+                if let Some(l) = self.latex.as_mut().filter(|l| l.in_flight == Some(id)) {
+                    l.in_flight = None;
+                    l.status = Status::Err { message: reason.into(), pos: None, len: 0 };
+                }
+            }
+            Job::Macro(_) => self.cancel_macros(),
+            Job::Content(_) => self.cancel_content(),
+            Job::Inline { .. } => {
+                if let Some(p) = self.popover.as_mut() {
+                    p.error = Some(reason.into())
+                }
+            }
+        }
+    }
+}
+
 impl LythosApp {
-    /// Ask the stage page to typeset `tex`; the answer arrives as a `tex.result`.
     fn tex_request(&mut self, job: Job, tex: &str, display: bool) -> Option<u64> {
-        let (_, page) = self.live?;
+        self.render_tex(job, tex, display, &macros_json(self))
+    }
+
+    fn render_tex(&mut self, job: Job, tex: &str, display: bool, macros: &Value) -> Option<u64> {
+        let (uid, page) = self.live?;
+        let context = self.session.active()?.context();
+        if context.document.get() != uid {
+            return None;
+        }
+        let editor = if matches!(job, Job::Inline { .. }) {
+            self.eq.jobs.retain(|_, p| !matches!(p.job, Job::Inline { .. }));
+            Some(self.editing.as_ref()?.version())
+        } else {
+            None
+        };
         self.eq.next += 1;
         let id = self.eq.next;
-        let msg = json!({ "op": "tex.render", "id": id, "tex": tex, "display": display, "macros": macros_json(self) });
+        // A keystroke in the native panel is activity even when the stage
+        // itself is waiting for a key and would otherwise paint at 10 Hz.
+        self.page_busy();
+        let msg = StageCommand::RenderTex { id, tex, display, macros }.wire();
+        self.eq.jobs.insert(id, Pending { job, page, context, editor, sent: Instant::now() });
         self.stage.send(page, &msg);
-        self.eq.jobs.insert(id, job);
         Some(id)
+    }
+
+    // Save, tab switch, export, history and staged file application all require
+    // the currently visible source. Pending KaTeX can never acknowledge a save.
+    pub(crate) fn commit_drafts(&mut self) -> bool {
+        if !self.commit_burst() {
+            return false;
+        }
+        if self.eq.content_job.is_some()
+            || self.eq.macro_job.is_some()
+            || self.eq.latex.as_ref().is_some_and(|l| !l.converting && l.source != l.committed && !l.settled())
+        {
+            let msg = "Waiting for equations to finish typesetting. Try again when the preview is ready.";
+            self.toast = Some(Toast::info(msg));
+            if self.errors.last().is_none_or(|m| m != msg) {
+                self.errors.push(msg.into());
+            }
+            return false;
+        }
+        self.keep_equation_source()
+    }
+
+    fn keep_equation_source(&mut self) -> bool {
+        let Some(l) = self.eq.latex.as_ref().filter(|l| !l.converting && l.source != l.committed) else { return true };
+        let edit = TexEdit {
+            target: Some(BlockTarget::at(l.slide, l.block)),
+            tex: l.source.clone(),
+            keep_html: true,
+            coalesce: l.last_run.is_some_and(|t| t.elapsed() < BURST),
+            ..Default::default()
+        };
+        self.apply_panel(l.context, edit)
+    }
+
+    fn apply_panel(&mut self, context: EditContext, edit: TexEdit) -> bool {
+        if self.edits_locked() {
+            self.toast = Some(Toast::info("Leave fullscreen to edit the equation."));
+            return false;
+        }
+        match self.session.execute_typed(context, Command::Equation(Equation::Edit(edit))) {
+            Ok(_) => {
+                if let (Some(l), Some(d)) = (self.eq.latex.as_mut(), self.session.active()) {
+                    l.committed.clone_from(&l.source);
+                    l.context = d.context();
+                    l.last_run = Some(Instant::now());
+                }
+                true
+            }
+            Err(error) => {
+                let message = format!("Equation unsaved. {error} Copy the source or choose Revert.");
+                if let Some(l) = self.eq.latex.as_mut() {
+                    l.parse_error_at = None;
+                    l.status = Status::Err { message: message.clone(), pos: None, len: 0 };
+                }
+                if self.errors.last() != Some(&message) {
+                    self.errors.push(message.clone());
+                }
+                self.toast = Some(Toast::error(message));
+                false
+            }
+        }
     }
 
     /// Open the LaTeX panel on an equation block, with the block's own source.
@@ -216,16 +365,23 @@ impl LythosApp {
             return;
         }
         self.close_latex();
+        if self.eq.latex.is_some() {
+            return;
+        }
+        let Some(d) = self.session.active() else { return };
         let Some(b) = self.session.block(slide, block) else {
             return;
         };
         let src = b.tex.clone().unwrap_or_default();
-        self.eq.latex = Some(Latex::new(slide, block, src.clone(), src, false));
+        self.eq.latex = Some(Latex::new(d.context(), slide, block, src.clone(), src, false));
         self.run("select.set", json!({ "targets": [{ "kind": "block", "slide": slide, "block": block }] }));
     }
 
     /// Insert > Equation: a display equation after the selected block, with the panel open.
     pub fn insert_equation(&mut self) {
+        if !self.commit_drafts() {
+            return;
+        }
         if let Some(r) = self.run("insert.equation", json!({}))
             && let (Some(slide), Some(block)) = (r["slide"].as_u64(), r["block"].as_u64())
         {
@@ -239,7 +395,11 @@ impl LythosApp {
         let Some(r) = self.run("equation.convert", json!({ "target": { "slide": slide, "block": block } })) else { return };
         let tex = r["tex"].as_str().unwrap_or("").to_owned();
         self.close_latex();
-        self.eq.latex = Some(Latex::new(slide, block, tex, String::new(), true));
+        if self.eq.latex.is_some() {
+            return;
+        }
+        let Some(d) = self.session.active() else { return };
+        self.eq.latex = Some(Latex::new(d.context(), slide, block, tex, String::new(), true));
     }
 
     /// Accept a Convert proposal: the block becomes an equation.
@@ -249,24 +409,19 @@ impl LythosApp {
             self.toast = Some(Toast::error("The LaTeX does not typeset yet."));
             return;
         };
-        let (slide, block) = (l.slide, l.block);
-        self.run("block.tex", json!({ "target": { "slide": slide, "block": block }, "tex": tex, "html": html, "display": true }));
-        self.eq.latex = None;
+        let edit = TexEdit { target: Some(BlockTarget::at(l.slide, l.block)), tex, html: Some(html), display: Some(true), ..Default::default() };
+        if self.apply_panel(l.context, edit) {
+            self.eq.drop_panel();
+        }
     }
 
-    /// Done: leave the panel. A source in error stays in the block beside its last good render.
+    /// Done keeps the source even if the latest render is missing or invalid.
     pub fn close_latex(&mut self) {
-        let Some(l) = self.eq.latex.take() else { return };
-        if l.converting {
-            return;
-        }
-        let stored = self.session.block(l.slide, l.block).and_then(|b| b.tex.clone());
-        if matches!(l.status, Status::Err { .. }) && stored.as_deref() != Some(l.source.as_str()) {
-            self.run("block.tex", json!({ "target": { "slide": l.slide, "block": l.block }, "tex": l.source, "keep_html": true, "coalesce": true }));
+        if self.keep_equation_source() {
+            self.eq.drop_panel();
         }
     }
 
-    /// Copy LaTeX: the source of the selected equation, as plain text.
     pub fn copy_latex(&mut self, ctx: &egui::Context) {
         let src = match (&self.eq.latex, crate::format::text_target(self)) {
             (Some(l), _) => Some(l.source.clone()),
@@ -284,38 +439,74 @@ impl LythosApp {
 
     /// Per-frame equation work: send the panel's source for typesetting when it changed.
     pub fn equation_pump(&mut self) {
+        self.equation_pump_at(Instant::now());
+    }
+
+    /// The host may drive deadlines with the same clock as its event loop.
+    pub fn equation_pump_at(&mut self, now: Instant) {
+        let expired: Vec<_> =
+            self.eq.jobs.iter().filter(|(_, p)| now.saturating_duration_since(p.sent) >= TYPESET_TIMEOUT).map(|(id, _)| *id).collect();
+        for id in expired {
+            if let Some(p) = self.eq.jobs.remove(&id) {
+                let reason = "Typesetting timed out. Edit the source to retry.";
+                self.eq.reject(id, p.job, reason);
+                self.toast = Some(Toast::error(reason));
+            }
+        }
         let Some(l) = self.eq.latex.as_ref() else { return };
         if l.in_flight.is_some() || l.source == l.sent {
             return;
         }
+        if self.session.active().is_none_or(|d| d.context() != l.context) {
+            if let Some(l) = self.eq.latex.as_mut() {
+                l.sent.clone_from(&l.source);
+                l.parse_error_at = None;
+                l.status = Status::Err { message: "Deck changed. Copy the source or choose Revert.".to_owned(), pos: None, len: 0 };
+            }
+            return;
+        }
         let (slide, block, src) = (l.slide, l.block, l.source.clone());
         let display = is_display(self, slide, block);
-        let id = self.tex_request(Job::Panel(src.clone()), &src, display);
-        if let Some(l) = self.eq.latex.as_mut() {
+        if let Some(id) = self.tex_request(Job::Panel(src.clone()), &src, display)
+            && let Some(l) = self.eq.latex.as_mut()
+        {
             l.sent = src;
-            l.in_flight = id;
-            if id.is_some() {
-                l.status = Status::Pending;
-            }
+            l.in_flight = Some(id);
+            l.parse_error_at = None;
+            l.status = Status::Pending;
         }
     }
 
-    /// The page's answer to a typesetting request.
     pub fn on_tex_result(&mut self, r: TexResult) {
-        let Some(job) = self.eq.jobs.remove(&r.id) else { return };
+        let Some(Pending { job, page, context, editor, sent }) = self.eq.jobs.remove(&r.id) else { return };
+        if self.live != Some((context.document.get(), page))
+            || self.session.active().is_none_or(|d| d.context() != context)
+            || editor.is_some_and(|v| self.editing.as_ref().map(crate::app::Editing::version) != Some(v))
+            || sent.elapsed() >= TYPESET_TIMEOUT
+        {
+            let reason = "The equation reply no longer matches the current edit. Please retry.";
+            self.eq.reject(r.id, job, reason);
+            self.toast = Some(Toast::error(reason));
+            return;
+        }
         match job {
             Job::Panel(src) => self.panel_result(&src, r),
             Job::Macro(key) => self.macro_result(&key, r),
-            Job::Inline { tex, back } => self.inline_result(&tex, back, r),
+            Job::Inline { tex, back } => {
+                if back != 0 || self.eq.popover.as_ref().is_some_and(|p| p.source == tex) {
+                    self.inline_result(&tex, back, r);
+                }
+            }
             Job::Content(tex) => self.content_result(&tex, r),
         }
     }
 
     fn panel_result(&mut self, src: &str, r: TexResult) {
         let Some(l) = self.eq.latex.as_mut() else { return };
-        if l.in_flight == Some(r.id) {
-            l.in_flight = None;
+        if l.in_flight != Some(r.id) {
+            return;
         }
+        l.in_flight = None;
         if l.source != src {
             // Typed on since: the pump asks again for the newer source.
             return;
@@ -328,11 +519,15 @@ impl LythosApp {
                     return;
                 }
                 let coalesce = l.last_run.is_some_and(|t| t.elapsed() < BURST);
-                l.last_run = Some(Instant::now());
-                let target = json!({ "slide": l.slide, "block": l.block });
-                self.run("block.tex", json!({ "target": target, "tex": src, "html": html, "coalesce": coalesce }));
+                let edit =
+                    TexEdit { target: Some(BlockTarget::at(l.slide, l.block)), tex: src.into(), html: Some(html), coalesce, ..Default::default() };
+                let context = l.context;
+                self.apply_panel(context, edit);
             }
-            Err(message) => l.status = Status::Err { message, pos: r.pos, len: r.len },
+            Err(message) => {
+                l.parse_error_at = Some(Instant::now());
+                l.status = Status::Err { message, pos: r.pos, len: r.len };
+            }
         }
     }
 
@@ -345,7 +540,7 @@ impl LythosApp {
                     return;
                 }
                 let markup = lythos_model::inline_html(tex, &html);
-                self.stage.send(page, &json!({ "op": "edit.insertHtml", "html": markup, "back": back }));
+                self.stage.send(page, &StageCommand::InsertHtml { html: &markup, back }.wire());
                 self.eq.popover = None;
             }
             Err(message) => {
@@ -394,6 +589,7 @@ impl LythosApp {
     /// The Content field was changed: formulas written as `$…$` are typeset first, then the text
     /// is saved as one change. Text without any is saved at once.
     pub fn commit_content(&mut self, slide: usize, block: usize, kind: Kind, source: &str) {
+        self.eq.cancel_content();
         let cmd = if kind == Kind::Html { "block.html" } else { "block.text" };
         let parts = split_dollars(source);
         if !parts.iter().any(|p| matches!(p, Part::Tex(_))) {
@@ -448,7 +644,7 @@ impl LythosApp {
                 self.content_finish();
             }
             Err(message) => {
-                self.eq.content_job = None;
+                self.eq.cancel_content();
                 self.toast = Some(Toast::error(format!("“{tex}” does not typeset: {message}. Nothing was changed.")));
             }
         }
@@ -492,6 +688,7 @@ impl LythosApp {
             }
         }
         let macros = if macros.is_empty() { Value::Null } else { Value::Object(macros) };
+        self.eq.cancel_macros();
         self.eq.macro_job = Some(MacroJob { macros, convert: false, todo, done: serde_json::Map::new(), waiting: None });
         self.macro_step();
     }
@@ -505,14 +702,10 @@ impl LythosApp {
         // The new macros apply to the render, so the page gets them with each request.
         if let Some((display, tex)) = job.todo.last().cloned() {
             let key = format!("{}|{tex}", if display { "d" } else { "i" });
-            let (_, page) = match self.live {
-                Some(l) => l,
-                None => return,
+            let Some(id) = self.render_tex(Job::Macro(key), &tex, display, &job.macros) else {
+                self.toast = Some(Toast::error("The stage is not ready to typeset equations."));
+                return;
             };
-            self.eq.next += 1;
-            let id = self.eq.next;
-            self.stage.send(page, &json!({ "op": "tex.render", "id": id, "tex": tex, "display": display, "macros": job.macros.clone() }));
-            self.eq.jobs.insert(id, Job::Macro(key));
             job.waiting = Some(id);
             self.eq.macro_job = Some(job);
             return;
@@ -542,12 +735,16 @@ impl LythosApp {
             return;
         }
         let macros = macros_json(self);
+        self.eq.cancel_macros();
         self.eq.macro_job = Some(MacroJob { macros, convert: true, todo, done: serde_json::Map::new(), waiting: None });
         self.macro_step();
     }
 
     fn macro_result(&mut self, key: &str, r: TexResult) {
         let Some(job) = self.eq.macro_job.as_mut() else { return };
+        if job.waiting != Some(r.id) {
+            return;
+        }
         job.waiting = None;
         match r.outcome {
             Ok(html) => {
@@ -673,7 +870,7 @@ fn highlight(src: &str, tk: &Tokens, err: Option<(usize, usize)>, pair: Option<(
         let matched = pair.is_some_and(|(a, b)| start == a || start == b);
         let mut f = TextFormat { font_id: font.clone(), color: colour, ..Default::default() };
         if in_err {
-            f.underline = Stroke::new(1.5, Color32::from_rgb(0xD6, 0x39, 0x31));
+            f.underline = Stroke::new(1.0, tk.text_dim);
         }
         if matched {
             f.background = tk.selected;
@@ -686,7 +883,7 @@ fn highlight(src: &str, tk: &Tokens, err: Option<(usize, usize)>, pair: Option<(
 /// The error's character range in the source, widened to a visible length.
 fn err_range(status: &Status, len: usize) -> Option<(usize, usize)> {
     match status {
-        Status::Err { pos: Some(p), len: l, .. } => Some((*p, (*p + (*l).max(1)).min(len.max(*p + 1)))),
+        Status::Err { pos: Some(p), len: l, .. } => Some((*p, p.saturating_add((*l).max(1)).min(len))),
         _ => None,
     }
 }
@@ -699,14 +896,37 @@ pub fn error_line(status: &Status) -> String {
             // KaTeX appends “ at position N: <context>”; the panel shows N on its own.
             let base = m.split(" at position ").next().unwrap_or(m);
             match pos {
-                Some(p) => format!("{base}, at {}", p + 1),
+                Some(p) => format!("{base}, at {}", p.saturating_add(1)),
                 None => base.to_owned(),
             }
         }
-        Status::Ok { ms } => format!("Typeset in {} ms", ms.round().max(1.0)),
-        Status::Pending => "Typesetting…".to_owned(),
-        Status::Idle => "Type LaTeX; it typesets as you go.".to_owned(),
+        Status::Idle | Status::Ok { .. } | Status::Pending => String::new(),
     }
+}
+
+/// Keep the parser's detail available on hover without putting raw KaTeX
+/// output or surrounding source into the panel heading.
+fn parse_hint(message: &str, pos: Option<usize>) -> String {
+    let subject = if message.contains("Undefined control sequence") { "command" } else { "expression" };
+    match pos {
+        Some(p) => format!("Check the {subject} near character {}", p.saturating_add(1)),
+        None => format!("Check the {subject}"),
+    }
+}
+
+fn panel_hint(l: &Latex, ctx: &egui::Context, now: Instant) -> Option<String> {
+    let Status::Err { message, pos, .. } = &l.status else { return None };
+    // An operational problem, such as a failed save, needs immediate attention.
+    let Some(at) = l.parse_error_at else { return Some(message.clone()) };
+    if !l.settled() {
+        return None;
+    }
+    let remaining = HINT_DELAY.saturating_sub(now.saturating_duration_since(at));
+    if !remaining.is_zero() {
+        ctx.request_repaint_after(remaining);
+        return None;
+    }
+    Some(parse_hint(message, *pos))
 }
 
 /// Insert `text` at the caret of the panel, selecting the first `\square` placeholder in it.
@@ -735,15 +955,15 @@ fn next_placeholder(src: &str, caret: usize) -> Option<(usize, usize)> {
     Some((next, next + "\\square".len()))
 }
 
-/// The LaTeX panel as a bottom overlay (180 px), for fullscreen where nothing is docked.
+/// The LaTeX panel as a bottom overlay, for fullscreen where nothing is docked.
 pub fn overlay(app: &mut LythosApp, ctx: &egui::Context, tk: &Tokens) {
     egui::Area::new(egui::Id::unique("lythos-latex-overlay"))
         .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, 0.0))
         .show(ctx, |ui| {
-            egui::Frame::new().fill(tk.canvas).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+            egui::Frame::new().fill(tk.canvas).inner_margin(egui::Margin::symmetric(12, PANEL_INSET)).show(ui, |ui| {
                 ui.set_width(ctx.content_rect().width() - 24.0);
-                ui.set_height(PANEL_HEIGHT);
+                ui.set_height(PANEL_HEIGHT - 2.0 * f32::from(PANEL_INSET));
                 panel_body(app, ui, tk);
             });
         });
@@ -752,55 +972,48 @@ pub fn overlay(app: &mut LythosApp, ctx: &egui::Context, tk: &Tokens) {
 /// The LaTeX panel, in place of the bottom strip.
 pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     let Some(height) = app.eq.latex.as_ref().map(|l| l.height) else { return };
-    egui::Panel::bottom("lythos-latex")
+    egui::Panel::bottom("lythos-latex-strip")
         .default_size(height)
-        .size_range(120.0..=420.0)
+        .size_range(PANEL_HEIGHT..=420.0)
         .resizable(true)
-        .frame(egui::Frame::new().fill(tk.canvas).inner_margin(egui::Margin::symmetric(12, 8)))
+        .frame(egui::Frame::new().fill(tk.canvas).inner_margin(egui::Margin::symmetric(12, PANEL_INSET)))
         .show(ui, |ui| panel_body(app, ui, tk));
 }
 
-/// The panel: a title line with the status at its right, the editor on the left, the last good
-/// render and the Revert and Done buttons on the right.
+/// Place the source and preview headings on the same line.
 fn panel_body(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
-    let Some((slide, block, converting, status)) = app.eq.latex.as_ref().map(|l| (l.slide, l.block, l.converting, l.status.clone())) else { return };
-    let mut title = egui::Id::unique("latex-title");
-    ui.horizontal(|ui| {
-        title = ui.label(RichText::new("LaTeX").font(theme::bold(12.0)).color(tk.text)).id;
-        let what = if converting {
-            "converted from hand-written markup · review, then accept".to_owned()
-        } else {
-            format!("display equation · slide {}, block {}", slide + 1, block + 1)
-        };
-        ui.label(RichText::new(what).font(theme::font(11.0)).color(tk.text_dim));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let colour = if matches!(status, Status::Err { .. }) { Color32::from_rgb(0xB3, 0x30, 0x1A) } else { tk.text_dim };
-            ui.label(RichText::new(error_line(&status)).font(theme::font(12.0)).color(colour));
-        });
-    });
-    ui.add_space(4.0);
-    let side = 270.0;
-    let main_w = (ui.max_rect().width() - side - 14.0).max(200.0);
-    let h = ui.available_height().max(100.0);
+    let width = ui.available_width();
+    let preview_w = (width * 0.22).clamp(128.0, 270.0);
+    let main_w = (width - preview_w - ACTIONS_WIDTH - 2.0 * COLUMN_GAP).max(1.0);
+    let h = ui.available_height();
     ui.horizontal_top(|ui| {
-        ui.allocate_ui(vec2(main_w, h), |ui| {
+        ui.spacing_mut().item_spacing = vec2(COLUMN_GAP, 4.0);
+        let column = egui::Layout::top_down(egui::Align::Min);
+        ui.allocate_ui_with_layout(vec2(main_w, h), column, |ui| {
             ui.set_width(main_w);
-            // A column: the completion chips go under the editor, not beside it.
-            ui.vertical(|ui| panel_editor(app, ui, tk, title));
+            panel_editor(app, ui, tk);
         });
-        ui.add_space(8.0);
-        ui.allocate_ui(vec2(side, h), |ui| {
-            ui.set_width(side);
-            render_column(app, ui, tk);
+        ui.allocate_ui_with_layout(vec2(preview_w, h), column, |ui| {
+            ui.set_width(preview_w);
+            ui.horizontal(|ui| {
+                ui.set_min_height(HEADER_HEIGHT);
+                ui.label(RichText::new("Preview").font(theme::bold(12.0)).color(tk.text));
+            });
+            preview(app, ui, tk);
+        });
+        // Actions have their own horizontal space, even at minimum height.
+        // Align their centres with the two fields, below the heading.
+        ui.allocate_ui_with_layout(vec2(ACTIONS_WIDTH, h), column, |ui| {
+            ui.set_width(ACTIONS_WIDTH);
+            ui.add_space(HEADER_HEIGHT + ui.spacing().item_spacing.y);
+            panel_actions(app, ui, tk);
         });
     });
 }
 
-/// "Last good render": the equation as the stage draws it, cut from the stage's frame.
-fn render_column(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
-    let Some((slide, block, converting)) = app.eq.latex.as_ref().map(|l| (l.slide, l.block, l.converting)) else { return };
-    let clean = app.eq.latex.as_ref().is_some_and(|l| l.clean.as_ref().is_some_and(|(t, _)| *t == l.source));
-    ui.label(RichText::new("Last good render").font(theme::font(11.0)).color(tk.text_dim));
+/// The last good preview is a crop of the stage frame.
+fn preview(app: &LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
+    let Some((slide, block)) = app.eq.latex.as_ref().map(|l| (l.slide, l.block)) else { return };
     let crop = app.session.active().and_then(|d| {
         let r = crate::bridge::rect_of(&d.live.rects, &lythos_engine::Target::Block { slide, block })?;
         let size = app.live_size_now(d);
@@ -810,8 +1023,7 @@ fn render_column(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
             egui::Rect::from_min_max(egui::pos2((r.x / w) as f32, (r.y / h) as f32), egui::pos2(((r.x + r.w) / w) as f32, ((r.y + r.h) / h) as f32));
         Some((tex, uv, (r.w / r.h.max(1.0)) as f32))
     });
-    let box_w = ui.available_width();
-    let (frame, _) = ui.allocate_exact_size(vec2(box_w, 62.0), egui::Sense::hover());
+    let (frame, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
     ui.painter().rect(frame, 6.0, Color32::from_rgb(0xF4, 0xEC, 0xDC), egui::Stroke::new(1.0, tk.card_border), egui::StrokeKind::Inside);
     match crop {
         Some((tex, uv, aspect)) => {
@@ -824,57 +1036,74 @@ fn render_column(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
             ui.painter().text(frame.center(), egui::Align2::CENTER_CENTER, "shown on the stage", theme::font(11.0), tk.text_faint);
         }
     }
-    ui.add_space(2.0);
-    let (mut done, mut revert, mut accept) = (false, false, false);
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if converting {
-                accept = ui
-                    .add_enabled(
-                        clean,
-                        egui::Button::new(RichText::new("Accept").color(tk.accent_text).font(theme::bold(13.0)))
-                            .fill(tk.accent)
-                            .min_size(vec2(64.0, 24.0)),
-                    )
-                    .clicked();
-            } else {
-                done = ui
-                    .add(
-                        egui::Button::new(RichText::new("Done").color(tk.accent_text).font(theme::bold(13.0)))
-                            .fill(tk.accent)
-                            .min_size(vec2(64.0, 24.0)),
-                    )
-                    .on_hover_text("Escape, or click the stage")
-                    .clicked();
-            }
-            revert = ui.add(egui::Button::new("Revert").min_size(vec2(64.0, 24.0))).clicked();
-        });
-    });
+}
+
+fn panel_actions(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
+    let Some(l) = app.eq.latex.as_ref() else { return };
+    let (slide, block, converting) = (l.slide, l.block, l.converting);
+    let clean = l.clean.as_ref().is_some_and(|(t, _)| *t == l.source);
+    let (confirm, revert) = ui
+        .allocate_ui_with_layout(ui.available_size(), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let label = if converting { "Accept" } else { "Done" };
+            let confirm = ui.add_enabled(
+                !converting || clean,
+                egui::Button::new(RichText::new(label).color(tk.accent_text).font(theme::bold(13.0))).fill(tk.accent).min_size(vec2(68.0, 28.0)),
+            );
+            let confirm = if converting { confirm } else { confirm.on_hover_text("Escape, or click the stage") };
+            let revert = ui.add(egui::Button::new("Revert").min_size(vec2(64.0, 28.0)));
+            (confirm.clicked(), revert.clicked())
+        })
+        .inner;
     if revert {
+        if app.eq.latex.as_ref().is_some_and(|l| app.session.active().is_none_or(|d| d.context() != l.context)) {
+            app.eq.drop_panel();
+            return;
+        }
         let stored = if converting { String::new() } else { app.session.block(slide, block).and_then(|b| b.tex.clone()).unwrap_or_default() };
         if let Some(l) = app.eq.latex.as_mut() {
             l.source = stored.clone();
             l.prev = stored;
+            l.caret = l.source.chars().count();
+            l.select = Some((l.caret, l.caret));
+            l.focus = true;
             l.status = Status::Idle;
             l.sent = String::new();
         }
     }
-    if accept {
+    if confirm && converting {
         app.accept_conversion();
-    } else if done {
+    } else if confirm {
         app.close_latex();
     }
 }
 
-fn panel_editor(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, title: egui::Id) {
+pub(crate) fn latex_source_id() -> egui::Id {
+    egui::Id::unique("lythos-latex-source")
+}
+
+fn latex_caret(ui: &mut egui::Ui, tk: &Tokens) {
+    let cursor = &mut ui.visuals_mut().text_cursor;
+    cursor.blink = false;
+    cursor.stroke = Stroke::new(2.0, tk.caret);
+}
+
+fn panel_editor(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     let Some(mut l) = app.eq.latex.take() else { return };
-    let id = egui::Id::unique("lythos-latex-source");
+    let id = latex_source_id();
     let ctx = ui.ctx().clone();
+    // The panel can appear between a double press on the stage and its
+    // release. egui otherwise treats the release as a click outside the field.
+    if app.eq.swallow_click && ctx.input(|i| i.pointer.primary_released()) {
+        l.focus = true;
+    }
     // The caret and any selection we were asked to apply.
-    if let Some((a, b)) = l.select.take() {
+    let selection = l.select.take();
+    if let Some((a, b)) = selection {
         let mut st = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
         st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
         st.store(&ctx, id);
+        l.caret = b;
     }
     let prefix = command_prefix(&l.source, l.caret);
     let comps = prefix.as_ref().map(|(_, p)| completions(p)).unwrap_or_default();
@@ -896,34 +1125,86 @@ fn panel_editor(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, title: egui
             }
         });
     }
-    let err = err_range(&l.status, l.source.chars().count());
+    let hint = panel_hint(&l, &ctx, Instant::now());
+    let title = ui
+        .horizontal(|ui| {
+            ui.set_min_height(HEADER_HEIGHT);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let title = ui.label(RichText::new("LaTeX").font(theme::bold(12.0)).color(tk.text)).id;
+            if let Some(message) = &hint {
+                ui.add(egui::Label::new(RichText::new(message).font(theme::font(12.0)).color(tk.text_dim)).truncate())
+                    .on_hover_text(error_line(&l.status));
+            } else if focused && !comps.is_empty() {
+                // Suggestions share the heading so a backslash cannot resize the dock.
+                egui::ScrollArea::horizontal()
+                    .min_scrolled_width(0.0)
+                    .max_height(HEADER_HEIGHT)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if let Some(index) = completion_items(ui, tk, &comps, l.pick) {
+                                l.pick = index;
+                                l.focus = true;
+                                accept = true;
+                            }
+                        });
+                    });
+            } else if l.converting {
+                ui.add(egui::Label::new(RichText::new("Review conversion").font(theme::font(11.0)).color(tk.text_dim)).truncate());
+            }
+            title
+        })
+        .inner;
+    let err = hint.and_then(|_| err_range(&l.status, l.source.chars().count()));
     let pair = matching(&l.source, l.caret);
     let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+        let err = err.filter(|_| text.as_str() == l.sent);
         let mut job = highlight(text.as_str(), tk, err, pair, 14.0);
         job.wrap.max_width = wrap;
         ui.fonts_mut(|f| f.layout_job(job))
     };
-    let avail = ui.available_height() - 32.0;
+    let avail = ui.available_height();
     let out = egui::ScrollArea::vertical()
-        .max_height(avail.max(40.0))
+        .min_scrolled_height(0.0)
+        .max_height(avail)
+        .animated(false)
         .show(ui, |ui| {
-            egui::TextEdit::multiline(&mut l.source)
+            latex_caret(ui, tk);
+            let editor = egui::TextEdit::multiline(&mut l.source)
                 .id(id)
                 .code_editor()
                 .desired_width(f32::INFINITY)
-                .desired_rows(3)
+                .desired_rows(2)
+                .min_size(vec2(0.0, avail))
+                .margin(egui::Margin::symmetric(7, 4))
                 .layouter(&mut layouter)
-                .hint_text("Type LaTeX, e.g. f(x) = \\int_0^\\infty e^{-tx}\\,dt")
-                .show(ui)
+                .hint_text("Type LaTeX, e.g. f(x) = \\int_0^\\infty e^{-tx}\\,dt");
+            // Treat the opening click as part of this focus request. Restore
+            // normal click-away behavior immediately after drawing the field.
+            if l.focus {
+                ui.memory_mut(|m| {
+                    m.request_focus_with_filter(id, editor.get_event_filter());
+                    m.set_focus_surrender(id, egui::SurrenderFocusOn::Never);
+                });
+            }
+            let out = editor.show(ui);
+            if l.focus {
+                ui.memory_mut(|m| m.set_focus_surrender(id, m.options.input_options.surrender_focus_on));
+            }
+            // TextEdit scrolls on keystrokes, but a selection set before show()
+            // is already in its state and won't register as a cursor movement.
+            if selection.is_some()
+                && let Some(range) = out.cursor_range
+            {
+                let rect = out.galley.pos_from_cursor(range.primary).translate(out.galley_pos.to_vec2());
+                ui.scroll_to_rect(rect.expand(2.0), None);
+            }
+            out
         })
         .inner;
     egui::Response::clone(&out.response).labelled_by(title);
-    if l.focus {
-        out.response.request_focus();
-        l.focus = false;
-    }
+    l.focus = false;
     l.caret = out.cursor_range.map_or(l.caret, |c| c.primary.index.into());
-    let mut state = out.state.clone();
     // Completion accepted, or a bracket closed for the user, or Tab to the next placeholder.
     if accept && let (Some((from, _)), Some((name, _))) = (prefix.as_ref(), comps.get(l.pick)) {
         let chars: Vec<char> = l.source.chars().collect();
@@ -933,8 +1214,7 @@ fn panel_editor(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, title: egui
         l.caret = from + name.chars().count();
         l.source = s;
         l.prev = l.source.clone();
-        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(l.caret))));
-        state.store(&ctx, id);
+        l.select = Some((l.caret, l.caret));
         l.pick = 0;
     } else if out.response.changed() {
         if let Some((at, close)) = auto_close(&l.prev, &l.source) {
@@ -943,23 +1223,20 @@ fn panel_editor(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, title: egui
             s.push_str(&close);
             s.extend(&chars[at..]);
             l.source = s;
-            state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(at))));
-            state.store(&ctx, id);
+            l.select = Some((at, at));
             l.caret = at;
+        } else if out.galley.text().is_empty() && !l.source.is_empty() {
+            // The first paste over the hint uses the empty layout for one pass.
+            l.select = Some((l.caret, l.caret));
         }
         l.prev = l.source.clone();
         l.pick = 0;
     } else if tab_next && let Some((a, b)) = next_placeholder(&l.source, l.caret) {
-        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
-        state.store(&ctx, id);
+        l.select = Some((a, b));
     }
-    // The row's place is kept whether or not there is anything to show, so the panel never changes height.
-    ui.allocate_ui(vec2(ui.available_width(), 24.0), |ui| {
-        ui.set_min_height(24.0);
-        if !comps.is_empty() && focused {
-            completion_row(ui, tk, &comps, l.pick);
-        }
-    });
+    if l.select.is_some() {
+        ctx.request_repaint();
+    }
     let escape = focused && ctx.input(|i| i.key_pressed(egui::Key::Escape));
     app.eq.latex = Some(l);
     if escape {
@@ -967,16 +1244,22 @@ fn panel_editor(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, title: egui
     }
 }
 
-fn completion_row(ui: &mut egui::Ui, tk: &Tokens, comps: &[(&str, &str)], pick: usize) {
-    ui.horizontal_wrapped(|ui| {
-        for (i, (name, glyph)) in comps.iter().enumerate() {
-            let label = if glyph.is_empty() { (*name).to_owned() } else { format!("{glyph}  {name}") };
-            let t = RichText::new(label).font(egui::FontId::monospace(12.0)).color(if i == pick { tk.accent_text } else { tk.text });
-            let b = egui::Button::new(t).fill(if i == pick { tk.accent } else { tk.card }).min_size(vec2(0.0, 20.0));
-            ui.add(b);
+fn completion_items(ui: &mut egui::Ui, tk: &Tokens, comps: &[(&str, &str)], pick: usize) -> Option<usize> {
+    let mut chosen = None;
+    for (i, (name, glyph)) in comps.iter().enumerate() {
+        let label = if glyph.is_empty() { (*name).to_owned() } else { format!("{glyph}  {name}") };
+        let t = RichText::new(label).font(egui::FontId::monospace(12.0)).color(if i == pick { tk.accent_text } else { tk.text });
+        let b = egui::Button::new(t).fill(if i == pick { tk.accent } else { tk.card }).min_size(vec2(0.0, HEADER_HEIGHT));
+        let r = ui.add(b);
+        if r.clicked() {
+            chosen = Some(i);
         }
-        ui.label(RichText::new("Tab or Enter accepts").font(theme::font(11.0)).color(tk.text_faint));
-    });
+        if i == pick && !ui.clip_rect().contains_rect(r.rect) {
+            r.scroll_to_me(None);
+        }
+    }
+    ui.label(RichText::new("Tab or Enter accepts").font(theme::font(11.0)).color(tk.text_faint));
+    chosen
 }
 
 // ---------------------------------------------------------------- the Equation tab
@@ -1347,15 +1630,26 @@ pub fn inline_popover(app: &mut LythosApp, ctx: &egui::Context, tk: &Tokens) {
     let Some(mut p) = app.eq.popover.take() else { return };
     let (mut commit, mut cancel) = (false, false);
     egui::Window::new("Inline maths").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 140.0)).show(ctx, |ui| {
+        latex_caret(ui, tk);
         let lid = ui.label(RichText::new("LaTeX for the inline equation").font(theme::font(11.0)).color(tk.text_dim)).id;
         let r = ui.add(egui::TextEdit::singleline(&mut p.source).code_editor().desired_width(360.0).hint_text("x^2 + y^2")).labelled_by(lid);
         r.request_focus();
+        if r.changed() {
+            p.error = None;
+        }
         let comps = command_prefix(&p.source, p.source.chars().count()).map(|(_, w)| completions(&w)).unwrap_or_default();
         if !comps.is_empty() {
-            completion_row(ui, tk, &comps, usize::MAX);
+            ui.horizontal_wrapped(|ui| {
+                if let Some(i) = completion_items(ui, tk, &comps, usize::MAX)
+                    && let Some((from, _)) = command_prefix(&p.source, p.source.chars().count())
+                {
+                    p.source = p.source.chars().take(from).chain(comps[i].0.chars()).collect();
+                    p.error = None;
+                }
+            });
         }
         if let Some(e) = &p.error {
-            ui.label(RichText::new(e).font(theme::font(12.0)).color(Color32::from_rgb(0xD6, 0x39, 0x31)));
+            ui.label(RichText::new(parse_hint(e, None)).font(theme::font(12.0)).color(tk.text_dim)).on_hover_text(e);
         }
         commit = ctx.input(|i| i.key_pressed(egui::Key::Enter));
         cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -1435,7 +1729,6 @@ pub fn pane_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, slide: usiz
     });
     ui.add_space(4.0);
     ui.label(RichText::new("Source").font(theme::bold(12.0)).color(tk.text));
-    let status = app.eq.latex.as_ref().filter(|l| l.slide == slide && l.block == block).map(|l| error_line(&l.status));
     let shown: String = if src.is_empty() { "(empty: Edit LaTeX)".into() } else { src.chars().take(240).collect() };
     egui::Frame::new().fill(tk.card).stroke(egui::Stroke::new(1.0, tk.card_border)).corner_radius(5).inner_margin(egui::Margin::same(6)).show(
         ui,
@@ -1450,7 +1743,6 @@ pub fn pane_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, slide: usiz
             }
         },
     );
-    ui.label(RichText::new(status.unwrap_or_else(|| "Last version that typeset.".into())).font(theme::font(11.0)).color(tk.text_faint));
     ui.add_space(6.0);
     let t = crate::pane::target(app);
     if let Some(t) = t {
@@ -1515,11 +1807,30 @@ mod tests {
     }
 
     #[test]
-    fn the_status_line_words_errors_with_a_position() {
+    fn parser_hints_wait_for_a_pause_and_belong_only_to_the_current_input() {
+        let context = EditContext { document: lythos_engine::DocumentId::new(1), revision: lythos_engine::Revision::new(2) };
+        let mut l = Latex::new(context, 0, 0, r"\fra".into(), r"\fra".into(), false);
+        let at = Instant::now();
+        let ctx = egui::Context::default();
+        l.status = Status::Err { message: r"KaTeX parse error: Undefined control sequence: \fra".into(), pos: Some(0), len: 4 };
+        l.parse_error_at = Some(at);
+        assert_eq!(panel_hint(&l, &ctx, at + HINT_DELAY - Duration::from_millis(1)), None);
+        assert_eq!(panel_hint(&l, &ctx, at + HINT_DELAY).as_deref(), Some("Check the command near character 1"));
+        l.source.push('c');
+        assert_eq!(panel_hint(&l, &ctx, at + HINT_DELAY), None);
+        l.parse_error_at = None;
+        l.status = Status::Err { message: "Equation unsaved".into(), pos: None, len: 0 };
+        assert_eq!(panel_hint(&l, &ctx, at).as_deref(), Some("Equation unsaved"));
+    }
+
+    #[test]
+    fn diagnostics_keep_the_position_and_skip_transient_status() {
         let e =
             Status::Err { message: "KaTeX parse error: Undefined control sequence: \\fra at position 8: m(z)=\\fra".into(), pos: Some(7), len: 4 };
         assert_eq!(error_line(&e), "Undefined control sequence: \\fra, at 8");
-        assert_eq!(error_line(&Status::Ok { ms: 2.4 }), "Typeset in 2 ms");
+        for status in [Status::Ok { ms: 2.4 }, Status::Idle, Status::Pending] {
+            assert!(error_line(&status).is_empty());
+        }
     }
 }
 

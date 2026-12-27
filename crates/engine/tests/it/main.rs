@@ -9,6 +9,7 @@ mod recovery;
 mod save;
 mod scene;
 mod stress;
+mod typed;
 
 use lythos_engine::file_access::{AutomationRoots, confine};
 use lythos_engine::{EngineError, Session};
@@ -17,6 +18,14 @@ use std::path::PathBuf;
 
 fn fixture() -> String {
     format!("{}/../../fixtures/free-decompression-v3.lys", env!("CARGO_MANIFEST_DIR"))
+}
+
+// Assemble exceptional test inputs before opening them as live documents.
+fn fixture_with(s: &mut Session, change: impl FnOnce(&mut lythos_engine::DocState)) {
+    let mut deck = s.doc().unwrap().clone();
+    change(&mut deck);
+    s.close_document(s.active_index().unwrap());
+    s.add_document(deck);
 }
 
 fn opened() -> Session {
@@ -212,7 +221,7 @@ fn undo_history_is_capped_at_200_steps() {
 #[test]
 fn pending_text_edits_count_toward_the_undo_byte_budget() {
     let mut s = opened();
-    s.doc_mut().unwrap().history.byte_limit = 1;
+    fixture_with(&mut s, |d| d.history.byte_limit = 1);
     for title in ["First", "Second", "Third"] {
         s.execute("block.text", &json!({"target": {"slide": 6, "block": 1}, "html": title})).unwrap();
     }
@@ -943,7 +952,7 @@ fn formatting_a_selection_the_text_no_longer_has_is_refused_not_a_crash() {
     assert!(s.doc().unwrap().selection.targets.is_empty(), "the selection went with the block");
     assert!(s.execute("format.bold", &json!({})).is_err());
     // However a selection comes to be stale, the command says so.
-    s.doc_mut().unwrap().selection = kept;
+    fixture_with(&mut s, |d| d.selection = kept);
     assert!(s.execute("format.bold", &json!({})).is_err());
     s.execute("edit.delete", &json!({})).unwrap();
     assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides[slide].blocks.len(), 1, "nothing else was deleted");
@@ -1113,14 +1122,6 @@ fn rejected_edits_preserve_redo_and_queued_effects() {
     let before = observe(&s);
     assert!(s.execute("archive.apply", &json!({"files":[{"member":"first"},{"member":"index.html","remove":true}]})).is_err());
     assert_eq!(observe(&s), before);
-    let result: lythos_engine::Result<()> = s.edit("fail", |d| {
-        d.text_mut()?.slides.clear();
-        d.touch_text();
-        d.selection.shot = 5;
-        Err(EngineError::Other("injected failure".into()))
-    });
-    assert!(result.is_err());
-    assert_eq!(observe(&s), before);
 }
 
 #[test]
@@ -1258,11 +1259,13 @@ fn stable_command_history_policies_and_schemas() {
 fn model_publication_failure_keeps_the_previous_revision() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
-    let archive = &mut s.doc_mut().unwrap().archive;
-    assert!(!archive.contains("stage.json"));
-    for i in archive.len()..lythos_archive::MAX_MEMBERS {
-        archive.set(&format!("members/{i}"), vec![], 1).unwrap();
-    }
+    fixture_with(&mut s, |d| {
+        let archive = &mut d.archive;
+        assert!(!archive.contains("stage.json"));
+        for i in archive.len()..lythos_archive::MAX_MEMBERS {
+            archive.set(&format!("members/{i}"), vec![], 1).unwrap();
+        }
+    });
     let before = observe(&s);
     let error = s.execute("design.camera", &json!({"move":"cut"})).unwrap_err();
     assert!(matches!(error, EngineError::Archive(lythos_archive::ArchiveError::TooManyMembers { .. })));

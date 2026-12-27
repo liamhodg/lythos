@@ -17,35 +17,55 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(untagged)]
+pub enum Export {
+    Folder { to: String, confirmed: bool },
+    Zip { to: String },
+    Html { to: String },
+}
+
+impl Export {
+    pub(super) fn id(&self) -> &'static str {
+        match self {
+            Self::Folder { .. } => "export.folder",
+            Self::Zip { .. } => "export.zip",
+            Self::Html { .. } => "export.html",
+        }
+    }
+
+    pub(super) fn write(&self, s: &mut Session) -> Result<Value> {
+        let (Self::Folder { to, .. } | Self::Zip { to } | Self::Html { to }) = self;
+        file_access::check_write(to).map_err(EngineError::Other)?;
+        let d = s.synced_doc()?;
+        let bytes = match self {
+            Self::Folder { confirmed, .. } => {
+                lythos_archive::convert::export_folder(&d.archive, Path::new(to), *confirmed)?;
+                return Ok(json!({ "to": to, "files": d.archive.len() }));
+            }
+            Self::Zip { .. } => {
+                let wrapper = Path::new(to).file_stem().map_or_else(|| "deck".to_owned(), |n| n.to_string_lossy().into_owned());
+                lythos_archive::convert::export_zip(&d.archive, &wrapper)?
+            }
+            Self::Html { .. } => lythos_export::html::standalone(&d.archive).map_err(EngineError::Other)?,
+        };
+        io::write_file(to, &bytes).map_err(EngineError::Other)?;
+        Ok(json!({ "to": to, "bytes": bytes.len() }))
+    }
+}
+
 fn to(p: &Value, cmd: &str) -> Result<String> {
-    let t = p.get("to").and_then(Value::as_str).ok_or_else(|| bad(cmd, "`to` is required"))?;
-    file_access::check_write(t).map_err(EngineError::Other)?;
-    Ok(t.to_owned())
+    p.get("to").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| bad(cmd, "`to` is required"))
 }
 
 fn folder(s: &mut Session, p: &Value) -> Result<Value> {
-    let dir = to(p, "export.folder")?;
-    let d = s.doc_mut()?;
-    d.sync_models()?;
-    lythos_archive::convert::export_folder(&d.archive, Path::new(&dir), p.get("confirmed").and_then(Value::as_bool).unwrap_or(false))?;
-    Ok(json!({ "to": dir, "files": d.archive.len() }))
+    Export::Folder { to: to(p, "export.folder")?, confirmed: super::bool_or(p, "confirmed", false) }.write(s)
 }
 
 fn zip(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = to(p, "export.zip")?;
-    let d = s.doc_mut()?;
-    d.sync_models()?;
-    let wrapper = Path::new(&path).file_stem().map_or_else(|| "deck".to_owned(), |n| n.to_string_lossy().into_owned());
-    let bytes = lythos_archive::convert::export_zip(&d.archive, &wrapper)?;
-    io::write_file(&path, &bytes).map_err(EngineError::Other)?;
-    Ok(json!({ "to": path, "bytes": bytes.len() }))
+    Export::Zip { to: to(p, "export.zip")? }.write(s)
 }
 
 fn html(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = to(p, "export.html")?;
-    let d = s.doc_mut()?;
-    d.sync_models()?;
-    let bytes = lythos_export::html::standalone(&d.archive).map_err(EngineError::Other)?;
-    io::write_file(&path, &bytes).map_err(EngineError::Other)?;
-    Ok(json!({ "to": path, "bytes": bytes.len() }))
+    Export::Html { to: to(p, "export.html")? }.write(s)
 }

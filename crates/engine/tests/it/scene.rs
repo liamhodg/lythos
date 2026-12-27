@@ -432,7 +432,7 @@ fn slides_can_be_copied_cut_pasted_and_handled_several_at_once() {
     other.execute("file.new", &json!({})).unwrap();
     let uid = other.doc().unwrap().uid;
     let intro = ShotInfo { key: "intro".into(), poster: 7.0, ..Default::default() };
-    other.active_mut().unwrap().live.shots = vec![intro];
+    other.stage_ready(uid, vec![intro], 3, vec![]);
     other.stage_nav(uid, 0);
     other.execute("shot.paste", &json!({ "text": text })).unwrap();
     assert_eq!(slides(&other).len(), 3);

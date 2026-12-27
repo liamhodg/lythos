@@ -24,37 +24,90 @@ impl Gpu {
     }
 }
 
-/// One page's frame on the GPU.
+/// Chromium sometimes delivers two paints in one pump and none in the next.
+/// Preserve the first paint until the window draws it. A longer stall can
+/// overwrite old paints, but can never build up more than one frame of lag.
+struct Frames<T> {
+    latest: Option<T>,
+    previous: Option<T>,
+    received: u64,
+    displayed: u64,
+    playing: bool,
+}
+
+impl<T> Frames<T> {
+    fn new() -> Self {
+        Self { latest: None, previous: None, received: 0, displayed: 0, playing: false }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn target(&mut self, allocate: impl FnOnce() -> T) -> &T {
+        // Reuse a single texture until a paint would overwrite an unseen one.
+        if self.received != self.displayed {
+            std::mem::swap(&mut self.latest, &mut self.previous);
+        }
+        self.received += 1;
+        if !self.playing {
+            self.displayed = self.received;
+        }
+        self.latest.get_or_insert_with(allocate)
+    }
+
+    fn present(&mut self, playing: bool) {
+        let buffered = playing && self.received - self.displayed >= 2;
+        self.displayed = self.received - u64::from(buffered);
+        self.playing = playing;
+        if !playing {
+            self.previous = None;
+        }
+    }
+
+    fn current(&self) -> Option<&T> {
+        if self.displayed == self.received { self.latest.as_ref() } else { self.previous.as_ref() }
+    }
+}
+
+/// One live page's owned GPU textures. Never retain a Chromium IOSurface.
 pub struct GpuFrame {
     pub gpu: Gpu,
-    pub texture: Option<wgpu::Texture>,
-    /// Rises with every frame received.
-    pub generation: u64,
+    frames: Frames<wgpu::Texture>,
 }
 
 impl GpuFrame {
     pub fn new(gpu: Gpu) -> Arc<Mutex<GpuFrame>> {
-        Arc::new(Mutex::new(GpuFrame { gpu, texture: None, generation: 0 }))
+        Arc::new(Mutex::new(GpuFrame { gpu, frames: Frames::new() }))
+    }
+
+    pub fn present(&mut self, playing: bool) {
+        self.frames.present(playing);
+    }
+
+    pub fn current(&self) -> Option<(u64, &wgpu::Texture)> {
+        Some((self.frames.displayed, self.frames.current()?))
     }
 
     #[cfg(target_os = "macos")]
     /// Our texture for frames of this size, made again when the size changes.
     fn target(&mut self, w: u32, h: u32) -> wgpu::Texture {
-        if let Some(t) = self.texture.as_ref().filter(|t| t.width() == w && t.height() == h) {
-            return t.clone();
+        if self.frames.latest.as_ref().is_some_and(|t| t.width() != w || t.height() != h) {
+            // A frame of the old size must never reappear after a resize.
+            self.frames.present(false);
+            self.frames.latest = None;
         }
-        let t = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("lythos stage (shared)"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Bgra8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[wgpu::TextureFormat::Bgra8UnormSrgb],
-        });
-        self.texture = Some(t.clone());
-        t
+        self.frames
+            .target(|| {
+                self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("lythos stage (shared)"),
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Bgra8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[wgpu::TextureFormat::Bgra8UnormSrgb],
+                })
+            })
+            .clone()
     }
 
     #[cfg(target_os = "macos")]
@@ -72,12 +125,11 @@ impl GpuFrame {
         if let Err(e) = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted), timeout: None }) {
             log::warn!("waiting for the stage copy: {e}");
         }
-        self.generation += 1;
     }
 
     /// Bring `buf` up to date with the texture, for the callers that need the pixels themselves.
     pub fn read_back(&self, buf: &mut FrameBuf) {
-        let Some(texture) = self.texture.as_ref().filter(|_| buf.generation != self.generation) else { return };
+        let Some((generation, texture)) = self.current().filter(|(g, _)| *g != buf.generation) else { return };
         let (w, h) = (texture.width(), texture.height());
         let row = w * 4;
         let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -108,7 +160,7 @@ impl GpuFrame {
         for line in mapped.chunks_exact(padded as usize) {
             buf.bgra.extend_from_slice(&line[..row as usize]);
         }
-        (buf.w, buf.h, buf.generation) = (w, h, self.generation);
+        (buf.w, buf.h, buf.generation) = (w, h, generation);
     }
 }
 
@@ -120,7 +172,6 @@ mod imp {
     use std::ffi::c_void;
     use std::ptr::NonNull;
 
-    use lythos_ui::wgpu;
     use objc2_io_surface::IOSurfaceRef;
     use objc2_metal::{MTLDevice, MTLPixelFormat, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage};
     use wgpu::hal::api::Metal;
@@ -196,5 +247,82 @@ mod imp {
 mod imp {
     pub fn supported(_: &lythos_ui::wgpu::Device) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Frames;
+    use std::cell::Cell;
+
+    // Give each fake texture a pixel identifying the paint that last wrote it.
+    // A correct generation alone would not catch an overwritten texture.
+    fn paint(frames: &mut Frames<Cell<u64>>, pixel: u64) {
+        frames.target(Cell::default).set(pixel);
+    }
+
+    fn check(frames: &Frames<Cell<u64>>, expected: u64) {
+        assert_eq!(frames.displayed, expected);
+        assert_eq!(frames.current().map(Cell::get), Some(expected));
+    }
+
+    #[test]
+    fn paired_paints_fill_the_next_empty_tick_in_order() {
+        let mut frames = Frames::new();
+        frames.present(true);
+        let mut incoming = 0;
+        for (tick, count) in [1, 2, 1, 0, 2, 0, 1, 2, 1, 1, 0].into_iter().enumerate() {
+            for _ in 0..count {
+                incoming += 1;
+                paint(&mut frames, incoming);
+            }
+            frames.present(true);
+            check(&frames, tick as u64 + 1);
+        }
+        frames.present(true);
+        check(&frames, incoming);
+    }
+
+    #[test]
+    fn a_backlog_only_keeps_the_last_two_paints_and_reuses_their_storage() {
+        let mut frames = Frames::new();
+        frames.present(true);
+        let mut allocations = 0;
+        for pixel in 1..=100 {
+            frames
+                .target(|| {
+                    allocations += 1;
+                    Cell::new(0)
+                })
+                .set(pixel);
+        }
+        assert_eq!(allocations, 2);
+        frames.present(true);
+        check(&frames, 99);
+        frames.present(true);
+        check(&frames, 100);
+    }
+
+    #[test]
+    fn steady_playback_needs_one_texture_and_stopping_publishes_the_last_paint() {
+        let mut frames = Frames::new();
+        frames.present(true);
+        for i in 1..=10 {
+            paint(&mut frames, i);
+            frames.present(true);
+            check(&frames, i);
+            assert!(frames.previous.is_none());
+        }
+        paint(&mut frames, 11);
+        paint(&mut frames, 12);
+        frames.present(true);
+        check(&frames, 11);
+        frames.present(false);
+        check(&frames, 12);
+        assert!(frames.previous.is_none());
+        paint(&mut frames, 13);
+        paint(&mut frames, 14);
+        check(&frames, 14);
+        assert!(frames.previous.is_none());
     }
 }

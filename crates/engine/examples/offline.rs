@@ -70,6 +70,30 @@ fn rich_cases(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
     }
     let html = String::from_utf8(output.stdout)?;
+    // Use the Rust evaluator as the oracle for the actual exported JavaScript
+    // player. Include a hold, both interpolation modes and drift past the end.
+    let camera: lythos_model::CamOverride = serde_json::from_value(json!({
+        "mode":"keys","fov":20,"drift":[0.125,-0.5,0.75],
+        "keys":[
+            {"t":0.25,"pos":[1,2,30],"target":[0,0,0]},
+            {"t":1.25,"pos":[5,8,24],"target":[1,2,-3],"ease":"smooth"},
+            {"t":4.0,"pos":[-5,9,18],"target":[-2,3,6],"ease":"linear"}
+        ]
+    }))?;
+    let keys: Vec<_> = camera
+        .keys
+        .as_ref()
+        .ok_or("missing camera keys")?
+        .iter()
+        .map(|k| lythos_engine::camera::Key { t: k.t, pos: k.pos, target: k.target, linear: k.ease.as_deref() == Some("linear") })
+        .collect();
+    let mut samples = vec![];
+    for tick in 0..=48 {
+        let t = f64::from(tick) / 8.0;
+        let expected = lythos_engine::camera::eval(&keys, camera.drift.unwrap_or_default(), t).ok_or("empty path")?;
+        samples.push(json!({"t":t,"pos":expected.pos,"target":expected.target}));
+    }
+    std::fs::write(dir.join("camera-samples.json"), serde_json::to_vec(&samples)?)?;
     for theme in ["parchment", "harbour", "pinboard", "marigold", "bookends"] {
         let mut s = Session::new();
         s.execute("file.new", &json!({"template":theme}))?;
@@ -79,7 +103,7 @@ fn rich_cases(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
             {"slide":3,"layout":"ct","blocks":[{"title":"Conclusion"}]}
         ]});
         let stage = json!({"lythos":1,"order":["intro","continued","private","last"],"shots":{
-            "intro":{"still":true,"cam":{"mode":"keys","fov":20,"keys":[{"t":0,"pos":[1,2,30],"target":[0,0,0]}]}},
+            "intro":{"still":true,"cam":camera},
             "continued":{"base":"intro","same":true,"still":true},
             "private":{"base":"intro","same":false,"hidden":true},
             "last":{"base":"intro","same":false,"still":true,"travel":{"dur":0.1}}

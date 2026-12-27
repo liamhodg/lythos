@@ -15,6 +15,8 @@ Each linked test name is also a Cargo filter. For example, run `cargo test --loc
 
 `Archive::save` verifies the new archive, writes a sibling, synchronizes it and verifies readback before replacing the existing file. The file command updates the path, saved revision and recovery ownership after success. Directory synchronization is best effort where unsupported.
 
+- [a_concurrent_external_write_vetoes_the_final_rename_even_with_overwrite](../crates/engine/src/save.rs) changes the destination during a verified save.
+- [completion_preserves_a_newer_revision_and_its_recovery_pair](../crates/engine/src/save.rs) edits again before collecting the receipt.
 - [every_save_boundary_preserves_the_previous_file](../crates/archive/src/archive.rs) injects failures at serialization, memory verification, write, sync, readback and rename. The test checks the bytes and sibling cleanup before retrying.
 - [a_failed_save_names_the_problem_keeps_the_deck_open_and_unsaved_and_the_original_intact](../crates/engine/tests/it/save.rs) checks the document state.
 - [failed_save_and_backup_preserve_the_adopted_copy_and_retry_is_delayed](../crates/engine/tests/it/recovery.rs) checks the last usable backup.
@@ -23,6 +25,7 @@ Each linked test name is also a Cargo filter. For example, run `cargo test --loc
 
 The engine swaps content and selection. Revisions advance. Undo after Save As keeps the new destination. The newest history entry may exceed the byte budget alone.
 
+- [equation_typing_never_merges_across_blocks_saves_or_history_navigation](../crates/engine/tests/it/equations.rs) checks the boundaries of a typing burst.
 - [seeded_text_history_matches_the_reference_model](../crates/engine/tests/it/stress.rs) compares generated edit sequences against an independent history model.
 - [undo_and_redo_restore_the_exact_bytes](../crates/engine/tests/it/main.rs) and [undo_and_redo_keep_the_save_as_path_and_count_as_edits](../crates/engine/tests/it/save.rs) check the byte and path rules.
 

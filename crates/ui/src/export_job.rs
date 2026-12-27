@@ -169,12 +169,10 @@ impl LythosApp {
             return;
         }
         self.export_note = None;
-        if !self.commit_burst() {
+        if !self.commit_drafts() {
             return;
         }
-        if let Some(d) = self.session.active_mut()
-            && let Err(e) = d.sync_models()
-        {
+        if let Err(e) = self.session.synced_doc() {
             self.toast = Some(crate::toast::Toast::error(format!("Cannot export: {e}")));
             return;
         }

@@ -5,6 +5,10 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -54,11 +58,84 @@ struct Track {
     status: Status,
 }
 
+impl Track {
+    fn due(&mut self, d: &DocState, now: Instant) -> bool {
+        let revision = d.revision;
+        // An earlier save can complete after a backup of newer edits. Keep
+        // that backup, then refresh its destination and stamp on the next cycle.
+        let changed_destination = self.current.as_ref().is_some_and(|e| e.original != d.path || e.stamp != d.disk_stamp);
+        let seen = self.seen.get_or_insert((revision, now));
+        if seen.0 != revision {
+            *seen = (revision, now);
+        }
+        self.wrote.is_none_or(|(rev, time)| (rev != revision || changed_destination) && now.duration_since(time) >= SPACING)
+            && now.duration_since(seen.1) >= QUIET
+            && self.retry.is_none_or(|when| now >= when)
+    }
+
+    fn finish(&mut self, revision: u64, now: Instant, result: Result<Entry, String>) -> Result<(), String> {
+        match result {
+            Ok(entry) => {
+                self.status = Status { last_success: Some(entry.written), error: None };
+                self.wrote = Some((revision, now));
+                self.retry = None;
+                if let Some(prev) = self.current.replace(entry) {
+                    discard(&prev);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                self.status.error = Some(e.clone());
+                self.retry = Some(now + Duration::from_secs(15));
+                Err(e)
+            }
+        }
+    }
+}
+
+struct Backup {
+    archive: crate::archive::Archive,
+    title: String,
+    path: Option<String>,
+    stamp: Option<(u64, SystemTime)>,
+}
+
+impl Backup {
+    fn freeze(d: &mut DocState) -> Result<Self, String> {
+        d.sync_models().map_err(|e| e.to_string())?;
+        Ok(Self { archive: d.archive.clone(), title: d.title(), path: d.path.clone(), stamp: d.disk_stamp })
+    }
+}
+
+struct BackupJob {
+    context: crate::EditContext,
+    obsolete: Arc<AtomicBool>,
+    worker: std::thread::JoinHandle<Result<BackupReceipt, String>>,
+}
+
+/// A clean save or an explicit discard can retire a running job, even after its
+/// worker has returned. Ordinary teardown deliberately leaves its pair intact.
+struct BackupReceipt {
+    entry: Option<Entry>,
+    obsolete: Arc<AtomicBool>,
+}
+
+impl Drop for BackupReceipt {
+    fn drop(&mut self) {
+        if self.obsolete.load(Ordering::Acquire)
+            && let Some(entry) = self.entry.as_ref()
+        {
+            discard(entry);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Recovery {
     /// Where copies go. Headless hosts can leave this unset.
     pub dir: Option<PathBuf>,
     tracks: HashMap<u64, Track>,
+    pending: Option<BackupJob>,
 }
 
 /// `<app data>/Lythos/recover`: the folder for this platform.
@@ -108,34 +185,63 @@ impl Recovery {
         let mut out = Vec::new();
         let Some(dir) = self.dir.as_deref() else { return out };
         for d in docs.iter_mut().filter(|d| d.is_dirty()) {
-            let t = self.tracks.entry(d.uid).or_default();
-            let seen = t.seen.get_or_insert((d.revision, now));
-            if seen.0 != d.revision {
-                *seen = (d.revision, now);
-            }
-            let due = t.wrote.is_none_or(|(rev, time)| rev != d.revision && now.duration_since(time) >= SPACING);
-            if !due || now.duration_since(seen.1) < QUIET || t.retry.is_some_and(|when| now < when) {
+            if self.pending.as_ref().is_some_and(|j| j.context.document.get() == d.uid) {
                 continue;
             }
-            let result = publish(dir, d, t.current.as_ref(), |_| Ok(()));
+            let t = self.tracks.entry(d.uid).or_default();
+            if !t.due(d, now) {
+                continue;
+            }
+            let result = Backup::freeze(d).and_then(|snapshot| publish(dir, &snapshot, t.current.as_ref(), |_| Ok(())));
+            out.push((d.uid, t.finish(d.revision, now, result)));
+        }
+        out
+    }
+
+    /// One background writer for all open decks. Keep observing dirty revisions
+    /// while it runs, so another deck's quiet period starts at its last edit.
+    pub(crate) fn pump(&mut self, docs: &mut [DocState], now: Instant) -> bool {
+        if self.pending.as_ref().is_some_and(|j| j.worker.is_finished())
+            && let Some(job) = self.pending.take()
+        {
+            let uid = job.context.document.get();
+            let result = job
+                .worker
+                .join()
+                .map_err(|_| "Backup worker stopped unexpectedly".to_string())
+                .and_then(|r| r)
+                .and_then(|mut receipt| receipt.entry.take().ok_or_else(|| "No backup receipt".to_string()));
+            if let Some(t) = self.tracks.get_mut(&uid) {
+                let _ = t.finish(job.context.revision.get(), now, result);
+            }
+        }
+        let Some(dir) = self.dir.as_ref() else { return self.pending.is_some() };
+        for d in docs.iter_mut().filter(|d| d.is_dirty()) {
+            let t = self.tracks.entry(d.uid).or_default();
+            if !t.due(d, now) || self.pending.is_some() {
+                continue;
+            }
+            let obsolete = Arc::new(AtomicBool::new(false));
+            let canceled = Arc::clone(&obsolete);
+            let dest = dir.clone();
+            let old = t.current.clone();
+            let result = Backup::freeze(d).and_then(|snapshot| {
+                std::thread::Builder::new()
+                    .name("lythos-backup".into())
+                    .spawn(move || {
+                        let entry = publish(&dest, &snapshot, old.as_ref(), |_| Ok(()))?;
+                        Ok(BackupReceipt { entry: Some(entry), obsolete: canceled })
+                    })
+                    .map_err(|e| e.to_string())
+            });
             match result {
-                Ok(entry) => {
-                    t.status = Status { last_success: Some(entry.written), error: None };
-                    t.wrote = Some((d.revision, now));
-                    t.retry = None;
-                    if let Some(prev) = t.current.replace(entry) {
-                        discard(&prev);
-                    }
-                    out.push((d.uid, Ok(())));
-                }
-                Err(e) => {
-                    t.status.error = Some(e.clone());
-                    t.retry = Some(now + Duration::from_secs(15));
-                    out.push((d.uid, Err(e)));
+                Ok(worker) => self.pending = Some(BackupJob { context: d.context(), obsolete, worker }),
+                Err(error) => {
+                    let _ = t.finish(d.revision, now, Err(error));
                 }
             }
         }
-        out
+        self.pending.is_some()
     }
 
     /// Saving over an adopted generation would delete the just-saved deck on cleanup.
@@ -146,6 +252,13 @@ impl Recovery {
 
     /// Called only after a save or explicit discard. Dropping a session preserves its copies.
     pub fn forget(&mut self, uid: u64) {
+        if self.pending.as_ref().is_some_and(|j| j.context.document.get() == uid)
+            && let Some(job) = self.pending.take()
+        {
+            job.obsolete.store(true, Ordering::Release);
+            // Dropping the handle delivers cleanup to the receipt, even if it
+            // finishes later. No blocking join on the UI thread.
+        }
         if let Some(entry) = self.tracks.remove(&uid).and_then(|t| t.current) {
             discard(&entry);
         }
@@ -161,10 +274,9 @@ enum Step {
     Verified,
 }
 
-fn publish(dir: &Path, d: &mut DocState, previous: Option<&Entry>, check: impl Fn(Step) -> Result<(), String>) -> Result<Entry, String> {
+fn publish(dir: &Path, d: &Backup, previous: Option<&Entry>, check: impl Fn(Step) -> Result<(), String>) -> Result<Entry, String> {
     let err = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(err)?;
-    d.sync_models().map_err(|e| e.to_string())?;
     let now = crate::now_secs();
     let token = new_token();
     let file = dir.join(format!("{token}.lys"));
@@ -178,10 +290,10 @@ fn publish(dir: &Path, d: &mut DocState, previous: Option<&Entry>, check: impl F
         identity: Some(previous.and_then(|e| e.identity.clone()).unwrap_or(token)),
         generation: previous.map_or(1, |e| e.generation.saturating_add(1)),
         file,
-        title: d.title(),
+        title: d.title.clone(),
         original: d.path.clone(),
         written: now,
-        stamp: d.disk_stamp,
+        stamp: d.stamp,
     };
     let mut f = std::fs::File::create_new(&tmp).map_err(err)?;
     f.write_all(&serde_json::to_vec(&entry).map_err(|e| e.to_string())?).map_err(err)?;
@@ -237,6 +349,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_retired_worker_cannot_recreate_a_clean_decks_recovery_offer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = crate::Session::new();
+        s.recovery.dir = Some(dir.path().to_owned());
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        s.execute("block.text", &serde_json::json!({"slide":0,"block":0,"html":"old"})).unwrap();
+        let uid = s.doc().unwrap().uid;
+        let now = Instant::now();
+        assert!(!s.pump_recovery(now));
+        assert!(s.pump_recovery(now + QUIET));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !s.recovery.pending.as_ref().unwrap().worker.is_finished() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(list(dir.path()).len(), 1);
+        s.execute("file.save_as", &serde_json::json!({"path":dir.path().join("saved.lys")})).unwrap();
+        assert!(!s.pump_recovery(now + QUIET));
+        assert!(s.recovery.status(uid).is_none());
+        assert!(list(dir.path()).is_empty());
+    }
+
+    #[test]
     fn restart_at_each_publication_boundary_finds_a_complete_deck() {
         for stop in [Step::BeforeDeck, Step::DeckSaved, Step::NoteWritten, Step::NotePublished, Step::Verified] {
             let tmp = tempfile::tempdir().unwrap();
@@ -244,9 +379,9 @@ mod tests {
             let mut s = crate::Session::new();
             s.execute("file.new", &serde_json::json!({})).unwrap();
             let d = s.doc_mut().unwrap();
-            let old = publish(dir, d, None, |_| Ok(())).unwrap();
+            let old = publish(dir, &Backup::freeze(d).unwrap(), None, |_| Ok(())).unwrap();
             d.archive.set("edit", vec![1], 0).unwrap();
-            let attempt = publish(dir, d, Some(&old), |step| if step == stop { Err("interrupted".into()) } else { Ok(()) });
+            let attempt = publish(dir, &Backup::freeze(d).unwrap(), Some(&old), |step| if step == stop { Err("interrupted".into()) } else { Ok(()) });
             assert!(attempt.is_err());
             let offers = list(dir);
             assert_eq!(offers.len(), 1, "{stop:?}");

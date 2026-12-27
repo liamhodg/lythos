@@ -17,6 +17,9 @@ CHECKS = {
     "recovery_b": r"\[recovery\] adopted unsaved edit",
     "recovery_c": r"\[recovery\] verified saved edit",
     "roundtrip": r"\[roundtrip\] after in-place redraw: .*Some.*errors \[\]",
+    "interactive": r"\[interactive\] done",
+    "jank": r"\[jank\] done",
+    "savecheck": r"\[savecheck\] saved: true .*dirty after: false",
     "edit": r"\[edit\] engine title after ending: .*second line.*editing false",
     "equations": r"stored html has KaTeX: true",
     "scene": r"\[scene\] shot.new: Some",
@@ -82,6 +85,9 @@ def run(exe, root, mode):
     transport = re.search(r"\[selftest\] frame transport (cpu|gpu)", text)
     if mode == "crash":
         passed = passed and renderer is not None and "[crash] reloaded at shot 6" in text
+    if mode == "savecheck":
+        passed = (passed and 'title Some("Typed, then saved while editing")' in text
+                  and "[savecheck] stray temp files: []" in text)
     if mode == "present":
         passed = passed and "[present] editing is back: true" in text
     if mode == "export":
@@ -92,6 +98,23 @@ def run(exe, root, mode):
                   frame_transport=transport.group(1) if transport else None, renderer_interrupted=renderer,
                   profile="release" if "release" in exe.parts else "debug" if "debug" in exe.parts else "unknown",
                   cpu_frames_requested="LYTHOS_CPU_FRAMES" in env, log=str(log))
+    if mode == "equations":
+        passed = report["passed"] = (passed and "error status: Undefined control sequence" in text
+                                      and 'block kinds: ["Tag", "Title", "Tex", "Tex"' in text)
+    if mode == "interactive" and passed:
+        metrics = json.loads((out / "interactive.json").read_text())
+        report["timings"] = metrics["summary"]
+        passed = report["passed"] = (metrics["shot_time"] > 1 and metrics["summary"]["paint"]["samples"] > 0
+                                      and metrics["summary"]["equation"]["samples"] > 0
+                                      and metrics["summary"]["save_receipt"]["samples"] == 12)
+    if mode == "jank" and passed:
+        metrics = json.loads((out / "jank.json").read_text())
+        report["timings"] = metrics["summary"]
+        passed = report["passed"] = (metrics["summary"]["frame"]["samples"] > 0
+                                      and metrics["summary"]["next_paint"]["samples"] > 0)
+    if mode == "export":
+        rate = re.search(r"throughput ([0-9.]+) shots/s", text)
+        report["shots_per_second"] = float(rate.group(1)) if rate else None
     print(json.dumps(report), flush=True)
     (out / "result.json").write_text(json.dumps(report, indent=2))
     return passed

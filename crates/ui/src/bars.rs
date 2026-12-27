@@ -28,6 +28,15 @@ pub struct BarState {
     pub errors_open: bool,
 }
 
+impl BarState {
+    pub(crate) fn written(&mut self, doc: &lythos_engine::DocState) {
+        if let Some((_, time)) = doc.disk_stamp {
+            self.disk.insert(doc.uid, time);
+        }
+        self.changed.retain(|&uid| uid != doc.uid);
+    }
+}
+
 fn mtime(path: &str) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
@@ -37,6 +46,9 @@ impl LythosApp {
     pub fn bars_pump(&mut self, ctx: &egui::Context) {
         let Some(d) = self.session.active() else { return };
         let uid = d.uid;
+        if self.session.saving(uid) {
+            return;
+        }
         self.bars.started.entry(uid).or_insert_with(Instant::now);
         let Some(path) = d.path.as_deref().filter(|_| !d.imported) else { return };
         let check = ctx.input(|i| i.focused) && self.bars.checked.is_none_or(|c| c.elapsed() > DISK_CHECK);
@@ -228,6 +240,10 @@ impl LythosApp {
         let Some(index) = self.session.active_index() else { return };
         let current = &self.session.documents()[index];
         let uid = current.uid;
+        if self.session.saving(uid) {
+            self.toast = Some(crate::toast::Toast::info("Wait for this save to finish before reloading."));
+            return;
+        }
         let Some(path) = current.path.as_ref() else { return };
         if self.run("file.open", json!({ "path": path })).is_some() {
             self.session.close_document(index);

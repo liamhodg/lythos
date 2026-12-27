@@ -34,6 +34,18 @@ async function test(browser, dir, name) {
       assert.equal(await page.evaluate(() => window.__lys.cur), 0);
       assert.deepEqual(await page.evaluate(() => window.__lys.shots.map(s => s.key)), ['intro','continued','last']);
       assert.equal(await page.evaluate(() => window.__lys.shots[0].__fov), 20);
+      const samples = JSON.parse(fs.readFileSync(path.join(dir, 'camera-samples.json'), 'utf8'));
+      assert.equal(samples.length, 49);
+      const rendered = await page.evaluate(times => times.map(t =>
+        window.__lys.shots[0].cam(t).flatMap(v => [v.x, v.y, v.z])), samples.map(s => s.t));
+      samples.forEach(({t, pos, target}, i) => {
+        const expected = [...pos, ...target];
+        assert.equal(rendered[i].length, 6);
+        expected.forEach((component, j) => {
+          assert.ok(Math.abs(rendered[i][j] - component) < 1e-9,
+            `camera t=${t} coordinate ${j}: player ${rendered[i][j]}, engine ${component}`);
+        });
+      });
       await page.waitForFunction(() => window.__lys.renderer.info.render.frame > 0);
       await page.locator('.card.on img').evaluate(img => img.decode());
       assert.equal(await page.locator('.card.on img').evaluate(img => img.naturalWidth), 1);

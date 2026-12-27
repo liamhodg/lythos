@@ -480,3 +480,23 @@ fn messages_written_while_chat_works_queue_and_stop_hands_them_back() {
     assert!(h.state().chat.queue.is_empty());
     assert_eq!(h.state().chat.input, "first");
 }
+
+#[test]
+fn a_large_idle_script_can_receive_keyboard_focus_and_edits() {
+    let mut app = super::app_with_deck();
+    app.ui.code_open = true;
+    app.ui.code.member = "app.js".into();
+    let source = "// editable source line\n".repeat(11_000);
+    app.ui.code.loaded = source.clone();
+    app.ui.code.buf = source;
+    let mut h = super::harness(app);
+    h.run();
+    let role = egui::accesskit::Role::MultilineTextInput;
+    h.get_by_role_and_label(role, "Code").focus();
+    h.step();
+    h.get_by_role_and_label(role, "Code").type_text("inserted text");
+    h.step();
+    h.step();
+    assert!(h.state().ui.code.buf.contains("inserted text"));
+    assert!(!h.state().ui.code.loaded.contains("inserted text"));
+}

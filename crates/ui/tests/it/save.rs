@@ -18,7 +18,7 @@ fn app_on(path: &std::path::Path, services: Services) -> (LythosApp, Rc<RefCell<
     let log = Rc::new(RefCell::new(NullLog::default()));
     let mut app = LythosApp::new(Box::new(NullStage::with_log(log.clone())), services);
     app.run("file.open", json!({ "path": path })).expect("open");
-    app.session.active_mut().expect("deck").card_check = false;
+    super::use_synthetic_cards(&mut app);
     let ctx = egui::Context::default();
     app.logic(&ctx);
     say(&log, 1, ready(8));
@@ -85,8 +85,26 @@ fn command_s_saves_the_deck() {
         modifiers: egui::Modifiers::COMMAND,
     });
     h.run();
+    assert!(h.state().session.saves_pending());
+    wait_for_saves(h.state_mut());
     assert_eq!(saved_title(&path), "Saved by the keyboard");
     assert!(!h.state().session.active().unwrap().is_dirty());
+}
+
+#[test]
+fn saving_with_the_keyboard_keeps_the_latex_insertion_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = app_on(&temp_deck(dir.path()), Services::default());
+    app.insert_equation();
+    let mut h = super::harness(app);
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    h.run_steps(4);
+    assert!(h.state().session.saves_pending());
+    wait_for_saves(h.state_mut());
+    h.event(egui::Event::Text("x".to_owned()));
+    h.step();
+    assert_eq!(h.state().eq.latex.as_ref().unwrap().source, "x");
 }
 
 #[test]
@@ -284,4 +302,72 @@ fn browser_only_draft_rejects_late_input_and_recovers_after_correction() {
     assert!(app.save(false));
     assert_eq!(saved_title(&path), "fixed");
     assert_eq!(app.session.doc().unwrap().history.undo.len(), 1);
+}
+
+fn wait_for_saves(app: &mut LythosApp) {
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.session.saves_pending() {
+        assert!(std::time::Instant::now() < deadline, "save timed out");
+        app.logic(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn background_save_acknowledges_only_its_revision_after_switching_decks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = temp_deck(dir.path());
+    let (mut app, _) = app_on(&path, Services::default());
+    app.run("block.text", json!({"slide":6,"block":1,"html":"Written revision"})).unwrap();
+    let ctx = app.session.doc().unwrap().context();
+    assert!(app.request_save(false));
+    app.run("block.text", json!({"slide":6,"block":1,"html":"Newer revision"})).unwrap();
+    assert!(!app.request_save(false));
+    app.run("file.new", json!({})).unwrap();
+    let other = app.session.doc().unwrap().context();
+    wait_for_saves(&mut app);
+    assert_eq!(app.session.doc().unwrap().context(), other);
+    assert!(app.session.doc().unwrap().path.is_none());
+    assert_eq!(saved_title(&path), "Written revision");
+    let d = app.session.document(ctx.document.get()).unwrap();
+    assert_eq!(d.saved_revision, ctx.revision.get());
+    assert!(d.is_dirty());
+    assert_eq!(d.block(6, 1).unwrap().title.as_deref(), Some("Newer revision"));
+    assert_eq!(app.session.journal.back().unwrap().context, Some(ctx));
+}
+
+#[test]
+fn failed_background_save_reports_the_source_without_changing_another_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = temp_deck(dir.path());
+    let target = dir.path().join("unwritable.lys");
+    std::fs::create_dir(&target).unwrap();
+    let (mut app, _) = app_on(&path, Services { pick_save: Some(Box::new(move |_| Some(target.clone()))), ..Default::default() });
+    app.run("block.text", json!({"slide":6,"block":1,"html":"Still here"})).unwrap();
+    assert!(app.request_save(true));
+    assert!(app.run("file.close", json!({})).is_none());
+    app.run("file.new", json!({})).unwrap();
+    wait_for_saves(&mut app);
+    let failed = app.save_error.unwrap();
+    assert!(failed.contains("talk") && failed.contains("unwritable.lys"), "{failed}");
+    assert!(app.session.documents()[0].is_dirty());
+    assert_eq!(app.session.documents()[0].path.as_deref(), path.canonicalize().unwrap().to_str());
+    assert!(app.session.doc().unwrap().path.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn save_as_never_substitutes_a_different_filename_for_invalid_utf8() {
+    use std::os::unix::ffi::OsStringExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = temp_deck(dir.path());
+    let chosen = dir.path().join(std::ffi::OsString::from_vec(b"notes-\xff.lys".to_vec()));
+    let other = PathBuf::from(chosen.to_string_lossy().into_owned());
+    std::fs::write(&other, b"do not replace").unwrap();
+    let (mut app, _) = app_on(&path, Services { pick_save: Some(Box::new(move |_| Some(chosen.clone()))), ..Default::default() });
+    assert!(!app.request_save(true));
+    assert!(app.save_error.as_deref().unwrap().contains("UTF-8"));
+    assert!(!app.session.saves_pending());
+    assert_eq!(std::fs::read(other).unwrap(), b"do not replace");
 }

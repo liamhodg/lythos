@@ -262,3 +262,268 @@ fn text_with_formulas_is_edited_as_dollar_source_and_saved_typeset() {
     assert_eq!(eqs.iter().map(|e| e.tex.as_str()).collect::<Vec<_>>(), ["x^2", "y^3"]);
     assert!(saved.contains(", and ") && saved.ends_with(" too"));
 }
+
+#[test]
+fn old_and_duplicate_content_replies_cannot_complete_a_new_batch() {
+    let (mut app, log) = slide_7_app();
+    let before = tex_of(&app, 6, 4);
+    let steps = undo_steps(&mut app);
+    app.commit_content(6, 4, lythos_model::Kind::Text, "$old$");
+    app.commit_content(6, 4, lythos_model::Kind::Text, "$first$ and $second$");
+    let ids: Vec<_> = renders(&log).iter().map(|r| r["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids.len(), 3);
+    for i in [0, 2, 2] {
+        answer(&mut app, &log, ids[i], json!({"ok":true,"html":"<span>second</span>","ms":1}));
+        assert_eq!(tex_of(&app, 6, 4), before);
+    }
+    answer(&mut app, &log, ids[1], json!({"ok":true,"html":"<span>first</span>","ms":1}));
+    let saved = tex_of(&app, 6, 4).text.unwrap();
+    assert_eq!(lythos_ui::equation::to_source(&saved), "$first$ and $second$");
+    assert_eq!(undo_steps(&mut app), steps + 1);
+}
+
+#[test]
+fn a_late_panel_reply_cannot_replace_a_newer_edit_at_the_same_position() {
+    let (mut app, log) = slide_7_app();
+    let (slide, block) = insert(&mut app);
+    type_source(&mut app, "draft");
+    let id = renders(&log)[0]["id"].as_u64().unwrap();
+    app.run("block.tex", json!({"slide":slide,"block":block,"tex":"newer","html":"<span>newer</span>"})).unwrap();
+    let steps = undo_steps(&mut app);
+    answer(&mut app, &log, id, json!({"ok":true,"html":"<span>draft</span>","ms":1}));
+    app.close_latex();
+    assert_eq!(app.eq.latex.as_ref().unwrap().source, "draft");
+    assert_eq!(tex_of(&app, slide, block).tex.as_deref(), Some("newer"));
+    assert_eq!(undo_steps(&mut app), steps);
+}
+
+#[test]
+fn timeout_keeps_source_and_allows_save_without_accepting_a_late_render() {
+    let (mut app, log) = slide_7_app();
+    let (slide, block) = insert(&mut app);
+    type_source(&mut app, "unsent");
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("draft.lys");
+    assert!(app.run("file.save_as", json!({"path":out})).is_none());
+    assert!(!out.exists());
+    app.equation_pump_at(std::time::Instant::now() + std::time::Duration::from_secs(11));
+    app.run("file.save_as", json!({"path":out})).unwrap();
+    let mut reopened = lythos_engine::Session::new();
+    reopened.execute("file.open", &json!({"path":out})).unwrap();
+    assert_eq!(reopened.block(slide, block).unwrap().tex.as_deref(), Some("unsent"));
+    answer(&mut app, &log, 1, json!({"ok":true,"html":"<span>late reply</span>","ms":1}));
+    assert!(!tex_of(&app, slide, block).html.unwrap().contains("late reply"));
+    assert!(!app.session.active().unwrap().is_dirty());
+}
+
+#[test]
+fn inline_reply_cannot_insert_at_a_different_edit_sequence() {
+    let (mut app, log) = slide_7_app();
+    app.begin_edit(6, 4, None);
+    say(&log, 1, json!({"op":"text.input","slide":6,"block":4,"html":"$x$","sequence":1}));
+    say(&log, 1, json!({"op":"edit.dollar","tex":"x","back":3}));
+    app.logic(&egui::Context::default());
+    let id = renders(&log)[0]["id"].as_u64().unwrap();
+    say(&log, 1, json!({"op":"text.input","slide":6,"block":4,"html":"$x$ and more","sequence":2}));
+    answer(&mut app, &log, id, json!({"ok":true,"html":"<span>x</span>","ms":1}));
+    assert!(sent_ops(&log, "edit.insertHtml").is_empty());
+    assert_eq!(app.editing.as_ref().unwrap().html, "$x$ and more");
+}
+
+#[test]
+fn preview_and_actions_have_separate_space_even_in_the_shortest_equation_panel() {
+    for (width, height) in [(1400., 80.), (900., 80.), (680., 80.), (1100., 180.), (1100., 420.)] {
+        for converting in [true, false] {
+            let (mut app, log) = slide_7_app();
+            if converting {
+                app.convert_equation(6, 2);
+                app.equation_pump();
+                let id = renders(&log)[0]["id"].as_u64().unwrap();
+                answer(&mut app, &log, id, json!({"ok":true,"html":"<span>x</span>","ms":1}));
+            } else {
+                insert(&mut app);
+            }
+            if height == 80. {
+                assert_eq!(app.eq.latex.as_ref().unwrap().height, height);
+            } else {
+                app.eq.latex.as_mut().unwrap().height = height;
+            }
+            let mut h =
+                egui_kittest::Harness::builder().with_size(egui::vec2(width, 900.)).build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
+            h.run();
+            let preview = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgb(0xF4, 0xEC, 0xDC) => Some(r.rect),
+                    _ => None,
+                })
+                .expect("the last good render has a visible frame");
+            let primary = if converting { "Accept" } else { "Done" };
+            assert!(h.query_by_label_contains("Typeset in").is_none());
+            let accept = h.get_by_label(primary).rect();
+            let revert = h.get_by_label("Revert").rect();
+            let caption = h.get_by_label("Preview").rect();
+            assert!(caption.max.y <= preview.top());
+            assert!(preview.width() >= 128. && preview.height() >= 36.);
+            let source = h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect();
+            assert!(source.max.x + 6.0 <= preview.left());
+            assert!((source.min.y - preview.top()).abs() <= 2.);
+            if height == 80. {
+                assert!(caption.min.y > 780. && preview.height() <= 48.);
+            }
+            for button in [accept, revert] {
+                assert!(button.min.x >= preview.right() + 6.0, "{primary} row collides with preview at {width} x {height}");
+                assert!(button.max.y <= 900.0 && button.max.x <= width);
+                assert!(button.min.y >= preview.top() && button.max.y <= preview.bottom());
+            }
+            assert!(revert.max.x < accept.min.x);
+            h.get_by_label(primary).click();
+            h.step();
+            h.step();
+            assert!(h.state().eq.latex.is_none(), "{primary} is clickable");
+            if converting {
+                assert_eq!(tex_of(h.state(), 6, 2).kind(), lythos_model::Kind::Tex);
+            }
+        }
+    }
+}
+
+#[test]
+fn long_equations_and_completions_stay_in_the_compact_strip() {
+    let (mut app, _) = slide_7_app();
+    insert(&mut app);
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(680., 768.)).build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
+    h.run();
+    let initial = h.get_by_label("Preview").rect();
+    let field = egui::accesskit::Role::MultilineTextInput;
+    h.get_by_role(field).type_text(r"\fra");
+    for _ in 0..4 {
+        h.step();
+    }
+    let suggestion = h.get_by_label_contains(r"\frac");
+    assert!(suggestion.rect().max.y <= h.get_by_role(field).rect().min.y);
+    suggestion.click();
+    for _ in 0..4 {
+        h.step();
+    }
+    assert_eq!(h.state().eq.latex.as_ref().unwrap().source, r"\frac");
+    assert!(visible_caret(&h).is_some());
+    h.get_by_role(field).type_text(&"x+y+z\n".repeat(16));
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(h.state().eq.latex.as_ref().unwrap().source.lines().count() >= 16);
+    assert_eq!(initial, h.get_by_label("Preview").rect());
+    assert!(visible_caret(&h).is_some(), "the caret scrolled into view");
+    assert!(h.get_by_label("Done").rect().max.y < 768.);
+}
+
+// Focus alone is insufficient. The stroke must survive the field and scroll area clips.
+fn visible_caret(h: &egui_kittest::Harness<'_, LythosApp>) -> Option<egui::Pos2> {
+    let field = h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect();
+    let color = lythos_ui::theme::Tokens::for_brightness(h.state().ui.brightness).caret;
+    h.output().shapes.iter().find_map(|s| {
+        let egui::Shape::LineSegment { points: [top, bottom], stroke } = &s.shape else { return None };
+        let clip = s.clip_rect.intersect(field);
+        let height = bottom.y.min(clip.bottom()) - top.y.max(clip.top());
+        (top.x == bottom.x && clip.x_range().contains(top.x) && height >= 12. && stroke.color == color && stroke.width >= 1.).then_some(*top)
+    })
+}
+
+#[test]
+fn latex_caret_stays_visible_while_focused_and_moves_with_the_insertion_point() {
+    use lythos_ui::theme::Brightness;
+    let field = egui::accesskit::Role::MultilineTextInput;
+    for brightness in [Brightness::Light, Brightness::Dark] {
+        let (mut app, _) = slide_7_app();
+        app.ui.theme_mode = 0;
+        app.ui.brightness = brightness;
+        insert(&mut app);
+        let mut h = super::harness(app);
+        h.step();
+        let start = visible_caret(&h).expect("empty field");
+        h.get_by_role(field).hover();
+        h.step();
+        assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Text);
+        h.event(egui::Event::Text("a+b".to_owned()));
+        h.run_steps(2);
+        let end = visible_caret(&h).expect("after typing");
+        assert!(end.x > start.x);
+        // Sample a full idle second at the harness's four frames per second.
+        for _ in 0..4 {
+            h.step();
+            assert_eq!(visible_caret(&h), Some(end));
+        }
+        h.key_press(egui::Key::ArrowLeft);
+        h.step();
+        let moved = visible_caret(&h).expect("after moving left");
+        assert!(start.x < moved.x && moved.x < end.x);
+        h.event(egui::Event::Text("2".to_owned()));
+        h.step();
+        assert_eq!(h.state().eq.latex.as_ref().unwrap().source, "a+2b");
+        h.get_by_label("Revert").click();
+        h.run_steps(2);
+        assert_eq!(visible_caret(&h), Some(start));
+        h.event(egui::Event::Paste("x+y\n".repeat(12)));
+        h.run_steps(4);
+        assert_eq!(h.state().eq.latex.as_ref().unwrap().source.lines().count(), 12);
+        assert!(visible_caret(&h).is_some(), "first paste into an empty field");
+        h.input_mut().focused = false;
+        h.step();
+        assert!(visible_caret(&h).is_none(), "inactive window");
+    }
+}
+
+#[test]
+fn opening_another_equation_reveals_its_own_caret() {
+    let (mut app, _) = slide_7_app();
+    insert(&mut app);
+    let mut h = super::harness(app);
+    h.run();
+    h.state_mut().convert_equation(6, 2);
+    h.run_steps(3);
+    let proposal = h.state().eq.latex.as_ref().unwrap().source.clone();
+    assert!(!proposal.is_empty());
+    assert!(visible_caret(&h).is_some());
+    h.event(egui::Event::Text("!".to_owned()));
+    h.step();
+    assert_eq!(h.state().eq.latex.as_ref().unwrap().source, format!("{proposal}!"));
+}
+
+#[test]
+fn releasing_the_double_click_that_opens_latex_keeps_the_caret() {
+    let (mut app, log) = slide_7_app();
+    let (slide, block) = insert(&mut app);
+    app.close_latex();
+    let rect = json!({"x": 400, "y": 250, "w": 800, "h": 400});
+    say(&log, 1, json!({"op":"rects", "shot":6, "card":{"slide":slide,"rect":rect}, "blocks":[{"index":block,"rect":rect}]}));
+    app.logic(&egui::Context::default());
+    let mut h = super::harness(app);
+    h.run();
+    let pos = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgb(0xF1, 0xEA, 0xDB) => Some(r.rect.center()),
+            _ => None,
+        })
+        .unwrap();
+    h.event(egui::Event::PointerMoved(pos));
+    let pointer = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.event(pointer(true));
+    h.event(pointer(false));
+    h.event(pointer(true));
+    h.run_steps(2);
+    assert!(h.state().eq.latex.is_some(), "the second press opens the equation");
+    h.event(pointer(false));
+    h.step();
+    assert!(visible_caret(&h).is_some(), "the release must not blur the editor");
+    h.step();
+    assert!(visible_caret(&h).is_some());
+    h.event(egui::Event::Text("y".to_owned()));
+    h.step();
+    assert_eq!(h.state().eq.latex.as_ref().unwrap().source, "y");
+}

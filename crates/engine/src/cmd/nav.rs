@@ -1,6 +1,6 @@
 //! Navigation, time and selection on the stage.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, f64_param, has_doc, has_shots};
@@ -20,17 +20,40 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum ShotRef {
+    Index(crate::ShotIndex),
+    Key(String),
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct GoTo {
+    pub shot: ShotRef,
+    pub travel: bool,
+}
+
 fn goto(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.doc()?;
     let shot = match p.get("shot") {
-        Some(Value::Number(n)) => n.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("nav.goto", "`shot` is not a valid index"))?,
-        Some(Value::String(k)) => d.live.shots.iter().position(|sh| &sh.key == k).ok_or_else(|| bad("nav.goto", format!("no shot named {k}")))?,
+        Some(Value::Number(_)) => {
+            ShotRef::Index(crate::ShotIndex::new(super::usize_param(p, "shot").ok_or_else(|| bad("nav.goto", "`shot` is not a valid index"))?))
+        }
+        Some(Value::String(k)) => ShotRef::Key(k.clone()),
         _ => return Err(bad("nav.goto", "`shot` is required (an index or a key)")),
+    };
+    go_to(s, &GoTo { shot, travel: super::bool_or(p, "travel", true) })
+}
+
+pub(super) fn go_to(s: &mut Session, op: &GoTo) -> Result<Value> {
+    let d = s.doc()?;
+    let shot = match &op.shot {
+        ShotRef::Index(index) => index.get(),
+        ShotRef::Key(k) => d.live.shots.iter().position(|sh| &sh.key == k).ok_or_else(|| bad("nav.goto", format!("no shot named {k}")))?,
     };
     if shot >= d.live.shots.len() {
         return Err(bad("nav.goto", format!("shot {shot} is out of range (0..{})", d.live.shots.len())));
     }
-    let travel = p.get("travel").and_then(Value::as_bool).unwrap_or(true);
+    let travel = op.travel;
     let d = s.doc_mut()?;
     d.selection.shot = shot;
     d.selection.targets.clear();
@@ -45,11 +68,30 @@ fn key(s: &mut Session, name: &'static str) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// Elapsed shot time in seconds. A typed time can always be sent to the renderer.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ShotTime {
+    t: f64,
+}
+
+impl ShotTime {
+    pub fn new(seconds: f64) -> Result<Self> {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err(bad("time.set", "`t` must be finite and non-negative"));
+        }
+        Ok(Self { t: seconds })
+    }
+    pub fn seconds(self) -> f64 {
+        self.t
+    }
+}
+
 fn time_set(s: &mut Session, p: &Value) -> Result<Value> {
     let t = f64_param(p, "t").ok_or_else(|| bad("time.set", "`t` is required, in seconds"))?;
-    if t < 0.0 {
-        return Err(bad("time.set", "`t` cannot be negative"));
-    }
+    set_time(s, ShotTime::new(t)?)
+}
+
+pub(super) fn set_time(s: &mut Session, ShotTime { t }: ShotTime) -> Result<Value> {
     s.push_request(Request::Time { t });
     Ok(json!({ "t": t }))
 }
@@ -57,8 +99,12 @@ fn time_set(s: &mut Session, p: &Value) -> Result<Value> {
 fn select_set(s: &mut Session, p: &Value) -> Result<Value> {
     let raw = p.get("targets").ok_or_else(|| bad("select.set", "`targets` is required"))?;
     let targets: Vec<Target> = Vec::deserialize(raw).map_err(|e| bad("select.set", e.to_string()))?;
+    select(s, &targets)
+}
+
+pub(super) fn select(s: &mut Session, targets: &[Target]) -> Result<Value> {
     let d = s.doc_mut()?;
-    for target in &targets {
+    for target in targets {
         match target {
             Target::Block { slide, block } if d.block(*slide, *block).is_none() => {
                 return Err(bad("select.set", format!("slide {slide} has no block {block}")));
@@ -67,7 +113,7 @@ fn select_set(s: &mut Session, p: &Value) -> Result<Value> {
             _ => {}
         }
     }
-    d.selection.targets = targets;
+    d.selection.targets = targets.to_vec();
     Ok(json!({ "selected": d.selection.targets.len() }))
 }
 
@@ -77,8 +123,12 @@ fn select_clear(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 fn inspect_shot(s: &mut Session, p: &Value) -> Result<Value> {
+    inspect(s, super::opt_usize_param(p, "shot", "inspect.shot")?.map(crate::ShotIndex::new))
+}
+
+pub(super) fn inspect(s: &Session, shot: Option<crate::ShotIndex>) -> Result<Value> {
     let d = s.doc()?;
-    let i = super::opt_usize_param(p, "shot", "inspect.shot")?.unwrap_or(d.live.cur);
+    let i = shot.map_or(d.live.cur, crate::ShotIndex::get);
     let sh = d.live.shots.get(i).ok_or_else(|| EngineError::Other(format!("no shot {i}")))?;
     Ok(json!({ "index": i, "key": sh.key, "card": sh.card, "same": sh.same, "poster": sh.poster, "show": sh.show }))
 }

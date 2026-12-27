@@ -104,8 +104,17 @@ pub(super) fn savecheck(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
             run.step = 4;
         }
         4 if t > run.mark + 1.0 => {
+            if !app.request_save(false) {
+                eprintln!("[savecheck] did not start: {:?}", app.save_error);
+                app.quit_confirmed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            run.step = 5;
+        }
+        5 if !app.session.saves_pending() => {
             let path = app.session.active().and_then(|d| d.path.clone()).unwrap_or_default();
-            let saved = app.save(false);
+            let saved = app.save_error.is_none();
             eprintln!(
                 "[savecheck] saved: {saved} · editing still open: {} · dirty after: {}",
                 app.editing.is_some(),
@@ -124,8 +133,9 @@ pub(super) fn savecheck(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
                 })
                 .unwrap_or_default();
             eprintln!("[savecheck] stray temp files: {strays:?}");
+            app.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            run.step = 5;
+            run.step = 6;
         }
         _ => {}
     }

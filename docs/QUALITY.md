@@ -18,13 +18,15 @@ The [performance notes](PERFORMANCE.md) identify the baseline and host. The cand
 
 | Check | Result |
 |---|---|
-| Toolchains | Rust 1.95.0 compiled all targets with all features. Rust 1.100.1 built the debug self-test app and separate optimized binary. |
-| Rust checks | 513 tests passed with all workspace features. The eight-crate subset passed 497. Each run skipped six opt-in tests. Formatting, Clippy and rustdoc passed with the locked dependencies. The extended model test passed 2,000 steps for each of three seeds. |
-| Command policies | 115 registered IDs with 87 undoable, 19 recorded without undo and 9 queries. Two commands have typed schemas. The other 113 retain the legacy object schema. |
+| Toolchains | Rust 1.95.0 compiled all targets with all features. Rust 1.100.1 built debug and optimized self-test apps, plus an optimized production app. |
+| Rust checks | 539 tests passed with all workspace features on one test thread. Six opt-in tests were skipped. The ribbon timing test previously exceeded its limit during a concurrent desktop run. Formatting, Clippy and rustdoc passed with the locked dependencies. The extended model test passed 2,000 steps for each of three seeds. The parser test passed 10,000 generated cases. |
+| Command policies | 115 registered IDs with 87 undoable, 19 recorded without undo and 9 queries. 67 commands have typed schemas, including 20 parameterless actions. The remaining 48 use the legacy object schema. |
 | Offline browser | 17 cases passed in offline Chromium with Node 26.15.1 and Playwright 1.62.1, including a real rendered frame and decoded media in every rich theme. |
 | Recovery | The baseline lost its offer on the second simulated crash. The candidate passed the regression, fault injection and three packaged launches. |
-| Packaged macOS | CPU frames were logged for editing, camera and export. The earlier equation, hiding and presentation runs requested CPU frames before transport logging was added. GPU checks covered renderer interruption and round trip. The export fixture produced 31 searchable PDF pages with outlines and 31 standalone shots. |
-| Production switch | The separate optimized binary refused the self-test environment variable with exit status 1. |
+| Packaged macOS | CPU frames were logged for editing, camera and export. The packaged equation check verifies KaTeX output and both slide 7 conversions. Six GPU launches compared playback, equation replies and saving with the initial version. Earlier GPU checks covered renderer interruption and round trip. The export fixture produced 31 searchable PDF pages with outlines and 31 standalone shots. |
+| Production switch | The ad hoc signed production bundle passed deep signature verification and refused the self-test environment variable with exit status 1. |
+
+The [equation tests](../crates/ui/tests/it/equations.rs) cover ten panel layouts across five width and height combinations, clicks on the primary action, a long multiline input and completion selection. The default strip is 80 points high.
 
 No Linux, Windows or Intel macOS runtime results were collected for this candidate. Local checks do not constitute a run of GitHub Actions.
 

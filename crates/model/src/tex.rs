@@ -35,6 +35,11 @@ pub struct Inline {
 /// Every `span.lys-tex.inline` in `html`, in order. Spans nest only through the equation's own
 /// markup, which is skipped over.
 pub fn inline_equations(html: &str) -> Vec<Inline> {
+    // Class values are case-sensitive and read verbatim. Most blocks have
+    // no equations, so avoid tokenizing all of their markup on every edit.
+    if !html.contains("lys-tex") {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     let mut i = 0;
     while let Some(p) = html[i..].find('<') {

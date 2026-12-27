@@ -37,7 +37,7 @@ fn contextual(app: &LythosApp) -> Vec<&'static str> {
 }
 
 fn enabled(app: &LythosApp, id: &str) -> bool {
-    app.session.commands().into_iter().find(|c| c.id == id).is_some_and(|c| c.enabled)
+    lythos_engine::find_command(id).is_some_and(|command| (command.enabled)(&app.session).is_ok())
 }
 
 /// The window's title row: quick access on the left, the title, then actions.
@@ -58,7 +58,7 @@ pub fn title_bar(app: &mut LythosApp, ui: &mut Ui) {
         if icon_toggle(&mut left, Icon::Save, if cfg!(target_os = "macos") { "Save (⌘S)" } else { "Save (Ctrl+S)" }, enabled(app, "file.save"), false)
             .clicked()
         {
-            app.save(false);
+            app.request_save(false);
         }
         if icon_toggle(&mut left, Icon::Undo, if cfg!(target_os = "macos") { "Undo (⌘Z)" } else { "Undo (Ctrl+Z)" }, enabled(app, "edit.undo"), false)
             .clicked()
@@ -79,7 +79,7 @@ pub fn title_bar(app: &mut LythosApp, ui: &mut Ui) {
         if icon_toggle(&mut left, Icon::PlayFromStart, "Present from the beginning (F5)", has_doc && app.live.is_some(), false).clicked() {
             app.start_show(crate::present::From::Beginning);
         }
-        let dirty = app.session.active().is_some_and(|d| d.is_dirty());
+        let dirty = app.session.active().is_some_and(|d| d.is_dirty()) || app.has_unsaved_draft();
         let title =
             app.session.active().map(|d| format!("{}.lys{}", d.title(), if dirty { " — Edited" } else { "" })).unwrap_or_else(|| "Lythos".into());
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, title, theme::font(13.0), t.text);
@@ -219,7 +219,13 @@ pub fn status_bar(app: &mut LythosApp, ui: &mut Ui) {
             None => format!("{n} cards"),
         };
         let kb = d.archive.total_bytes() as f64 / 1_048_576.0;
-        let unsaved = if d.is_dirty() || app.editing.as_ref().is_some_and(|e| e.dirty) { " · unsaved" } else { "" };
+        let unsaved = if let Some(elapsed) = app.session.save_elapsed(d.uid) {
+            if elapsed.as_secs() >= 30 { " · still saving, waiting for disk" } else { " · saving…" }
+        } else if d.is_dirty() || app.has_unsaved_draft() {
+            " · unsaved"
+        } else {
+            ""
+        };
         let file = format!("{} files · {kb:.1} MB{unsaved}", d.archive.len());
         let level = if d.level < lythos_model::Level::Scene { format!(" · {}", d.level.name()) } else { String::new() };
         let mut l = ui.new_child(

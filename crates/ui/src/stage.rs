@@ -28,7 +28,7 @@ pub enum PageRole {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PageId(pub u64);
 
-/// The newest finished frame of a page: BGRA, premultiplied, with a generation counter that
+/// The displayed frame of a page: BGRA, premultiplied, with a generation counter that
 /// rises on every paint. What changed since the last [`StageHost::take_dirty`] is reported there.
 pub struct Frame<'a> {
     pub w: u32,
@@ -109,19 +109,23 @@ pub trait StageHost {
     fn open(&mut self, doc: u64, archive: &Archive, role: PageRole, size: StageSize) -> Result<PageId, String>;
     fn close(&mut self, page: PageId);
     fn resize(&mut self, page: PageId, size: StageSize);
-    /// Call `f` with the latest finished frame, if there is one. The frame is borrowed for the
+    /// Select the frame to draw after pumping the browser. During playback a
+    /// host may reserve one extra paint for the next tick. All frame accessors
+    /// must agree on the selected frame.
+    fn present_frame(&mut self, _page: PageId, _playing: bool) {}
+    /// Call `f` with the displayed frame, if there is one. The frame is borrowed for the
     /// call only: a browser paints from another thread into the buffer it comes from.
     /// For a page whose frames stay on the GPU this reads the pixels back, which is slow: use
     /// [`Self::gpu_frame`] to draw it and [`Self::frame_info`] to watch it.
     fn with_frame(&self, page: PageId, f: &mut dyn FnMut(Frame<'_>));
-    /// The newest frame's generation and size, without its pixels.
+    /// The displayed frame's generation and size, without its pixels.
     fn frame_info(&self, page: PageId) -> Option<(u64, u32, u32)> {
         let mut out = None;
         self.with_frame(page, &mut |f| out = Some((f.generation, f.w, f.h)));
         out
     }
-    /// The page's frame as a `Bgra8Unorm` texture, if its frames are received on the GPU. The
-    /// same texture is updated in place until the size changes.
+    /// The page's frame as a `Bgra8Unorm` texture, if its frames are received on the GPU.
+    /// The host may alternate textures during playback.
     fn gpu_frame(&self, _page: PageId) -> Option<egui_wgpu::wgpu::Texture> {
         None
     }
@@ -168,6 +172,8 @@ pub struct NullLog {
     /// `(doc, member count)` for each archive published, and the pages reloaded.
     pub updated: Vec<(u64, usize)>,
     pub reloaded: Vec<PageId>,
+    /// The last live page and whether it is presenting moving frames.
+    pub presentation: Option<(PageId, bool)>,
     /// Paints so far: every `pump` is one, so frames get fresh generations like a browser's.
     pub paints: u64,
 }
@@ -210,6 +216,9 @@ impl StageHost for NullStage {
     }
     fn resize(&mut self, page: PageId, size: StageSize) {
         self.sizes.insert(page, size);
+    }
+    fn present_frame(&mut self, page: PageId, playing: bool) {
+        self.log.borrow_mut().presentation = Some((page, playing));
     }
     fn with_frame(&self, page: PageId, f: &mut dyn FnMut(Frame<'_>)) {
         if let (Some(s), false) = (self.sizes.get(&page), self.frame.is_empty()) {

@@ -5,7 +5,7 @@ Use Rust 1.95 or newer and the committed lockfile. See the [platform setup](../R
 ## Adding an edit using the text command as an example
 
 1. Register the ID, label, menu, shortcut, parameter help and enabled predicate in the appropriate `cmd::*::specs` list. The default `cmd!` policy is undoable. `noundo` records without undo. `query` does neither. Review the policy fixture in `crates/engine/tests/it/command-policy.txt`. The stdio server exposes the registry. Sidebar tools have a separate allowlist and content guards.
-2. Define the typed input and its JSON schema together. `SetBlockText` uses `BlockTarget` and `BlockRef`. Connect the schema to `CommandSpec::input_schema`. The JSON adapter accepts both examples below. A string block reference is resolved against the selected slide.
+2. Define the typed input and its JSON schema together. `SetBlockText` uses `BlockTarget` and `BlockRef`. Register it in [schema.rs](../crates/engine/src/cmd/schema.rs) and add the typed route to [typed.rs](../crates/engine/src/cmd/typed.rs). The `Action` mapping covers parameterless commands. The JSON adapter accepts both examples below. A string block reference is resolved against the selected slide.
 
    ```json
    {"slide":0,"block":0,"html":"First line<br>Second line"}
@@ -20,6 +20,7 @@ Use Rust 1.95 or newer and the committed lockfile. See the [platform setup](../R
 5. Run the tests below. Extend the success and rejection examples for the new operation. Compare the normalized members, undo label, selection, requests, history and saved result. The shared `observe` helper synchronizes a clone so observations cannot mutate the session.
 
 ```sh
+cargo test --locked -p lythos-engine --test it typed::
 cargo test --locked -p lythos-engine typed_text
 cargo test --locked -p lythos-engine rejected_edits
 cargo test --locked -p lythos-ui --test it save::

@@ -38,6 +38,7 @@ pub mod guard;
 pub mod io;
 pub mod recent;
 pub mod recovery;
+pub mod save;
 pub mod thumbs;
 
 use serde::{Deserialize, Serialize};
@@ -74,6 +75,8 @@ pub enum EngineError {
     Stale,
     #[error("This file was changed by another program since it was opened here")]
     DiskConflict,
+    #[error("A save for this deck or destination is still in progress. Wait for it to finish before retrying.")]
+    SaveBusy,
     #[error("the proposed text failed the editability checks")]
     Refused(Vec<String>),
 }
@@ -90,6 +93,7 @@ impl EngineError {
             Self::Model(_) | Self::InvalidStage(_) => "malformed_member",
             Self::Stale => "stale_revision",
             Self::DiskConflict => "disk_conflict",
+            Self::SaveBusy => "save_busy",
             Self::Refused(_) => "edit_refused",
             Self::Internal(..) => "internal",
             Self::Other(_) => "other",
@@ -312,15 +316,50 @@ pub struct History {
     pub redo: Vec<HistoryEntry>,
     pub limit: usize,
     pub byte_limit: u64,
+    equation: Option<(usize, usize)>,
 }
 
 impl Default for History {
     fn default() -> Self {
-        History { undo: Vec::new(), redo: Vec::new(), limit: UNDO_LIMIT, byte_limit: UNDO_BYTE_BUDGET }
+        History { undo: Vec::new(), redo: Vec::new(), limit: UNDO_LIMIT, byte_limit: UNDO_BYTE_BUDGET, equation: None }
     }
 }
 
 impl History {
+    // Keep the first before-image of a typing burst. Merging after trim can lose
+    // unrelated entries and charge the last keystroke instead of the whole burst.
+    fn commit(&mut self, mut step: HistoryEntry, current: &Archive, equation: Option<(usize, usize)>, merge: bool) {
+        if merge
+            && equation.is_some()
+            && self.equation == equation
+            && let Some(first) = self.undo.last_mut().filter(|first| first.label == step.label)
+        {
+            first.cost = unshared_bytes(&first.snapshot.archive, current);
+        } else {
+            step.cost = unshared_bytes(&step.snapshot.archive, current);
+            self.undo.push(step);
+        }
+        self.equation = equation;
+        self.redo.clear();
+        self.trim();
+    }
+
+    fn take(&mut self, redo: bool) -> Result<HistoryEntry> {
+        let (stack, action) = if redo { (&mut self.redo, "redo") } else { (&mut self.undo, "undo") };
+        let step = stack.pop().ok_or_else(|| EngineError::Other(format!("nothing to {action}")))?;
+        self.equation = None;
+        Ok(step)
+    }
+
+    fn moved(&mut self, step: HistoryEntry, redo: bool) {
+        if redo {
+            self.undo.push(step);
+            self.trim();
+        } else {
+            self.redo.push(step);
+        }
+    }
+
     /// Drop the oldest steps until the step count and the estimated memory are within limits.
     /// A step is costed by the archive bytes it holds that no newer state shares.
     fn trim(&mut self) {
@@ -771,24 +810,25 @@ impl DocState {
     }
 }
 
-/// Typed edit operations use the same command IDs and policies as automation.
-pub enum Command {
-    SetBlockText(cmd::block::SetBlockText),
-    CameraEdit(cmd::scene::CameraEdit),
-}
-
-impl Session {
-    pub fn execute_typed(&mut self, context: EditContext, command: Command) -> Result<Value> {
-        match command {
-            Command::SetBlockText(edit) => edit.execute(self, context),
-            Command::CameraEdit(edit) => edit.execute(self, context),
-        }
-    }
-}
+pub use cmd::typed::{Action, Command};
 
 /// Diagnostics contain no text, provider data, paths or assets. For full replay install
 /// a sink with [Session::set_replay_sink] before recording.
 pub const JOURNAL_LIMIT: usize = 512;
+
+/// Fidelity of the opt-in command stream since its sink was installed. The
+/// diagnostic ring never counts as a replay source, even before its first eviction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplayStatus {
+    Off,
+    Complete,
+    Pending,
+    /// A successful worker write overlapped a later command or a tab change.
+    /// Replaying that write now would save the wrong state. Start a fresh
+    /// recording from a known snapshot.
+    Incomplete,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct JournalEntry {
     pub id: &'static str,
@@ -843,6 +883,7 @@ pub struct Session {
     /// Shot thumbnails the interface has rendered, per document; a save stores them in the deck
     /// (`.lythos/`) so the next open shows them at once.
     pub thumbs: std::collections::HashMap<u64, thumbs::ThumbCache>,
+    saves: Vec<save::Pending>,
     docs: Vec<DocState>,
     active: Option<usize>,
     pub journal: std::collections::VecDeque<JournalEntry>,
@@ -850,6 +891,9 @@ pub struct Session {
     pub journal_dropped: u64,
     pub last_rejection: Option<JournalEntry>,
     replay: Option<Box<dyn FnMut(&str, &Value)>>,
+    replay_generation: u64,
+    replay_delivered: u64,
+    replay_gap: bool,
     check_text: bool,
     /// Stage requests commands made; the interface takes them with [`Session::take_requests`].
     requests: Vec<Request>,
@@ -866,6 +910,11 @@ impl Session {
         self.recovery.tick(&mut self.docs, now)
     }
 
+    /// Start or collect a background recovery write. True while a worker is active.
+    pub fn pump_recovery(&mut self, now: std::time::Instant) -> bool {
+        self.recovery.pump(&mut self.docs, now)
+    }
+
     /// Explicitly discarding edits on quit also discards this session's AutoRecover copies.
     pub fn discard_recovery(&mut self) {
         for doc in &self.docs {
@@ -876,8 +925,17 @@ impl Session {
     pub fn documents(&self) -> &[DocState] {
         &self.docs
     }
-    pub fn documents_mut(&mut self) -> &mut [DocState] {
-        &mut self.docs
+    /// Flush pending serialization before reading a consistent archive. Live
+    /// documents stay borrowed immutably by renderers, exporters and the sidebar.
+    ///
+    /// ```compile_fail
+    /// let mut session = lythos_engine::Session::new();
+    /// session.synced_doc().unwrap().revision += 1;
+    /// ```
+    pub fn synced_doc(&mut self) -> Result<&DocState> {
+        let d = self.doc_mut()?;
+        d.sync_models()?;
+        Ok(d)
     }
     pub fn active_index(&self) -> Option<usize> {
         self.active
@@ -890,13 +948,13 @@ impl Session {
         self.active()?.block(slide, block)
     }
 
-    pub fn active_mut(&mut self) -> Option<&mut DocState> {
+    fn active_mut(&mut self) -> Option<&mut DocState> {
         self.active.and_then(|i| self.docs.get_mut(i))
     }
     pub fn doc(&self) -> Result<&DocState> {
         self.active().ok_or(EngineError::NoDocument)
     }
-    pub fn doc_mut(&mut self) -> Result<&mut DocState> {
+    fn doc_mut(&mut self) -> Result<&mut DocState> {
         self.active_mut().ok_or(EngineError::NoDocument)
     }
 
@@ -906,7 +964,12 @@ impl Session {
         }
     }
 
-    pub fn add_document(&mut self, d: DocState) -> usize {
+    pub fn add_document(&mut self, mut d: DocState) -> usize {
+        // Cloned fixtures and duplicating a tab must never alias another tab's
+        // renderer, recovery owner or outstanding save.
+        while self.document(d.uid).is_some() {
+            d.uid = NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         self.docs.push(d);
         let i = self.docs.len() - 1;
         self.active = Some(i);
@@ -914,7 +977,7 @@ impl Session {
     }
 
     pub fn close_document(&mut self, i: usize) {
-        if i >= self.docs.len() {
+        if i >= self.docs.len() || self.saving(self.docs[i].uid) {
             return;
         }
         let uid = self.docs.remove(i).uid;
@@ -930,7 +993,7 @@ impl Session {
         self.docs.iter().find(|d| d.uid == uid)
     }
 
-    pub fn document_mut(&mut self, uid: u64) -> Option<&mut DocState> {
+    fn document_mut(&mut self, uid: u64) -> Option<&mut DocState> {
         self.docs.iter_mut().find(|d| d.uid == uid)
     }
 
@@ -1021,25 +1084,32 @@ impl Session {
     // Both the compatibility adapter and typed operations enter here. Typed
     // payloads need a JSON tree only when a replay consumer explicitly asks.
     fn dispatch(&mut self, id: &str, params: &impl Serialize, run: impl FnOnce(&mut Self, &CommandSpec) -> Result<Value>) -> Result<Value> {
+        self.dispatch_owned(id, params, |s, spec, _| run(s, spec))
+    }
+
+    // Take the payload by value so a pre-validated file batch can transfer
+    // ownership of its bytes directly into the archive after recording.
+    fn dispatch_owned<P: Serialize>(&mut self, id: &str, params: P, run: impl FnOnce(&mut Self, &CommandSpec, P) -> Result<Value>) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_owned()))?;
         if let Err(why) = (spec.enabled)(self) {
             return Err(EngineError::Disabled(id.to_owned(), why));
         }
         let before = self.active().map(DocState::context);
         if !spec.journal {
-            return run(self, spec);
+            return run(self, spec, params);
         }
         let encode_error = |e: serde_json::Error| EngineError::Internal(id.into(), e.to_string());
         let mut size = Size::default();
-        serde_json::to_writer(&mut size, params).map_err(encode_error)?;
-        let recording = self.replay.is_some().then(|| serde_json::to_value(params)).transpose().map_err(encode_error)?;
-        let out = run(self, spec);
-        let entry = JournalEntry {
-            id: spec.id,
-            context: if id == "file.close" { before } else { self.active().map(DocState::context) },
-            payload_bytes: size.0,
-            outcome: out.as_ref().err().map_or("ok", EngineError::code),
-        };
+        serde_json::to_writer(&mut size, &params).map_err(encode_error)?;
+        let recording = (self.replay.is_some() && !self.replay_gap).then(|| serde_json::to_value(&params)).transpose().map_err(encode_error)?;
+        let out = run(self, spec, params);
+        let context = if id == "file.close" { before } else { self.active().map(DocState::context) };
+        self.record(spec.id, context, size.0, recording, &out);
+        out
+    }
+
+    fn record(&mut self, id: &'static str, context: Option<EditContext>, payload_bytes: usize, recording: Option<Value>, out: &Result<Value>) {
+        let entry = JournalEntry { id, context, payload_bytes, outcome: out.as_ref().err().map_or("ok", EngineError::code) };
         if out.is_ok() {
             if self.journal.len() >= JOURNAL_LIMIT {
                 self.journal.pop_front();
@@ -1047,12 +1117,12 @@ impl Session {
             }
             self.journal.push_back(entry);
             if let (Some(sink), Some(recorded)) = (&mut self.replay, recording) {
-                sink(spec.id, &recorded);
+                sink(id, &recorded);
+                self.replay_delivered += 1;
             }
         } else {
             self.last_rejection = Some(entry);
         }
-        out
     }
 
     /// The sidebar restricts which commands are allowed before dispatch.
@@ -1067,7 +1137,24 @@ impl Session {
 
     /// Receive full successful command parameters synchronously. The caller controls retention.
     pub fn set_replay_sink(&mut self, sink: Option<Box<dyn FnMut(&str, &Value)>>) {
+        self.replay_generation += 1;
+        self.replay_delivered = 0;
+        self.replay_gap = self.saves_pending();
         self.replay = sink;
+    }
+
+    /// Check this after collecting all background receipts. A sink only
+    /// receives an ordered prefix. No interleaved writes are silently reordered.
+    pub fn replay_status(&self) -> ReplayStatus {
+        if self.replay.is_none() {
+            ReplayStatus::Off
+        } else if self.replay_gap {
+            ReplayStatus::Incomplete
+        } else if self.saves_pending() {
+            ReplayStatus::Pending
+        } else {
+            ReplayStatus::Complete
+        }
     }
 
     fn require_context(&self, expected: EditContext) -> Result<()> {
@@ -1088,7 +1175,11 @@ impl Session {
 
     /// One undoable change to the active deck. `f` mutates the deck; on error everything it did
     /// is rolled back, on success the previous state becomes one undo step and redo is cleared.
-    pub fn edit<T>(&mut self, label: &str, f: impl FnOnce(&mut DocState) -> Result<T>) -> Result<T> {
+    fn edit<T>(&mut self, label: &str, f: impl FnOnce(&mut DocState) -> Result<T>) -> Result<T> {
+        self.edit_step(label, None, false, f)
+    }
+
+    fn edit_step<T>(&mut self, label: &str, equation: Option<(usize, usize)>, merge: bool, f: impl FnOnce(&mut DocState) -> Result<T>) -> Result<T> {
         let check_text = self.check_text;
         let d = self.doc_mut()?;
         d.sync_models()?;
@@ -1110,10 +1201,8 @@ impl Session {
         });
         match candidate {
             Ok(v) => {
-                let cost = unshared_bytes(&before.archive, &d.archive);
-                d.history.undo.push(HistoryEntry { label: label.to_owned(), snapshot: before, selection, cost });
-                d.history.redo.clear();
-                d.history.trim();
+                let step = HistoryEntry { label: label.to_owned(), snapshot: before, selection, cost: 0 };
+                d.history.commit(step, &d.archive, equation, merge);
                 d.revision += 1;
                 Ok(v)
             }
@@ -1140,20 +1229,39 @@ impl Session {
     fn move_history(&mut self, redo: bool) -> Result<String> {
         let d = self.doc_mut()?;
         d.sync_models()?;
-        let mut step = if redo {
-            d.history.redo.pop().ok_or_else(|| EngineError::Other("nothing to redo".into()))?
-        } else {
-            d.history.undo.pop().ok_or_else(|| EngineError::Other("nothing to undo".into()))?
-        };
+        let mut step = d.history.take(redo)?;
         let label = step.label.clone();
         let requests = d.swap_history(&mut step);
-        if redo {
-            d.history.undo.push(step);
-            d.history.trim();
-        } else {
-            d.history.redo.push(step);
-        }
+        d.history.moved(step, redo);
         self.requests.extend(requests);
         Ok(label)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod transactions {
+    use super::*;
+
+    #[test]
+    fn a_failed_mutation_restores_both_models_and_selection_without_clearing_redo() {
+        let mut s = Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        s.execute("block.text", &serde_json::json!({"slide":0,"block":0,"html":"edited"})).unwrap();
+        s.undo().unwrap();
+        let before = s.doc().unwrap().clone();
+        let result: Result<()> = s.edit("fail", |d| {
+            d.text_mut()?.slides.clear();
+            d.touch_text();
+            d.selection.shot = 5;
+            Err(EngineError::Other("injected failure".into()))
+        });
+        assert!(result.is_err());
+        let after = s.doc().unwrap();
+        assert_eq!(before.selection.shot, after.selection.shot);
+        assert_eq!(before.text, after.text);
+        assert_eq!(before.context(), after.context());
+        assert_eq!(before.history.undo.len(), after.history.undo.len());
+        s.redo().unwrap();
     }
 }

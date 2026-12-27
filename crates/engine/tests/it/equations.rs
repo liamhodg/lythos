@@ -47,6 +47,23 @@ fn the_first_equation_adds_the_stylesheet_and_its_link() {
 }
 
 #[test]
+fn a_new_font_grows_the_shared_sheet_once_and_plain_edits_keep_it() {
+    let mut s = opened();
+    let block = s.execute("insert.equation", &json!({"slide":2})).unwrap()["block"].clone();
+    s.take_requests();
+    assert!(!member_text(&s, "katex.css").unwrap().contains("font-family:'KaTeX_Fraktur'"));
+    let op = json!({"target":{"slide":2,"block":block},"tex":"\\mathfrak{x}","html":"<span class=\"mathfrak\">x</span>"});
+    s.execute("block.tex", &op).unwrap();
+    assert!(s.take_requests().iter().any(|r| matches!(r, Request::Reload)));
+    let css = s.doc().unwrap().archive.get("katex.css").unwrap().bytes.clone();
+    assert!(std::str::from_utf8(&css).unwrap().contains("font-family:'KaTeX_Fraktur'"));
+    s.execute("block.tex", &op).unwrap();
+    s.execute("block.text", &json!({"target":{"slide":6,"block":1},"html":"<b>Plain title</b>"})).unwrap();
+    assert!(s.take_requests().iter().all(|r| matches!(r, Request::Block { .. })));
+    assert_eq!(s.doc().unwrap().archive.get("katex.css").unwrap().bytes.as_ptr(), css.as_ptr());
+}
+
+#[test]
 fn block_tex_takes_html_from_the_caller_or_the_renderer() {
     let mut s = opened();
     let r = s.execute("insert.equation", &json!({ "slide": 2 })).unwrap();
@@ -216,4 +233,32 @@ fn list_conversions() {
             }
         }
     }
+}
+
+#[test]
+fn equation_typing_never_merges_across_blocks_saves_or_history_navigation() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let mut insert = || s.execute("insert.equation", &json!({"slide":0})).unwrap();
+    let (first, second) = (insert(), insert());
+    let edit = |s: &mut Session, target: &serde_json::Value, tex: &str| {
+        s.execute("block.tex", &json!({"target":target, "tex":tex, "html":tex, "coalesce":true})).unwrap();
+    };
+    let src = |s: &Session, t: &serde_json::Value| block(s, 0, t["block"].as_u64().unwrap() as usize).tex.unwrap();
+    edit(&mut s, &first, "a");
+    edit(&mut s, &second, "b");
+    edit(&mut s, &second, "bc");
+    s.undo().unwrap();
+    assert_eq!(src(&s, &first), "a");
+    assert_eq!(src(&s, &second), "");
+    s.redo().unwrap();
+    edit(&mut s, &second, "bcd");
+    s.undo().unwrap();
+    assert_eq!(src(&s, &second), "bc");
+    edit(&mut s, &second, "saved");
+    let dir = tempfile::tempdir().unwrap();
+    s.execute("file.save_as", &json!({"path":dir.path().join("math.lys")})).unwrap();
+    edit(&mut s, &second, "new");
+    s.undo().unwrap();
+    assert_eq!(src(&s, &second), "saved");
 }
