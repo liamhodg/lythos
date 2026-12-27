@@ -1,6 +1,3 @@
-//! Scene editing: everything is data in `stage.json`, applied by the runtime
-//! through the engine hooks. Commands here change that data; the page redraws from it.
-
 mod camera_edit;
 pub use camera_edit::{Authored, CameraEdit, CameraOp, Sample, Sphere};
 
@@ -98,8 +95,6 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-// ---------------------------------------------------------------- plumbing
-
 fn current_key(d: &DocState) -> Result<String> {
     d.live.shots.get(d.live.cur).map(|s| s.key.clone()).ok_or_else(|| EngineError::Other("the stage has not listed its shots yet".into()))
 }
@@ -111,7 +106,6 @@ fn key_of(d: &DocState, p: &Value) -> Result<String> {
     }
 }
 
-/// Put the hooks into the deck's engine and the runtime next to them. True if the archive changed.
 fn ensure_scene(d: &mut DocState) -> Result<bool> {
     d.check_stage()?;
     if d.level < Level::Scene {
@@ -131,10 +125,10 @@ fn ensure_scene(d: &mut DocState) -> Result<bool> {
 
 /// One undoable change to `stage.json`. A structural change (shots added, removed or reordered,
 /// labels created) reloads the page; any other is sent to it as `stage.set`.
-fn edit_stage(s: &mut Session, label: &str, structural: bool, f: impl FnOnce(&DocState, &mut StageData) -> Result<()>) -> Result<()> {
+fn edit_stage(s: &mut Session, label: &str, structural: bool, f: impl FnOnce(&mut StageData) -> Result<()>) -> Result<()> {
     let installed = s.edit(label, |d| {
         let installed = ensure_scene(d)?;
-        d.edit_stage_data(f)?;
+        f(d.stage_mut()?)?;
         Ok(installed)
     })?;
     s.push_request(if structural || installed { Request::Reload } else { Request::Stage });
@@ -153,14 +147,12 @@ fn round3(n: f64) -> f64 {
     (n * 1000.0).round() / 1000.0
 }
 
-// ---------------------------------------------------------------- speed and shot fields
-
 fn speed(s: &mut Session, p: &Value) -> Result<Value> {
     let v = match p.get("value") {
         Some(Value::Null) | None => None,
         Some(v) => Some(num(v, "speed", 0.25, 3.0, "scene.speed")?).filter(|n| (n - 1.0).abs() > 1e-9),
     };
-    edit_stage(s, "Deck speed", false, |_, st| {
+    edit_stage(s, "Deck speed", false, |st| {
         st.speed = v;
         Ok(())
     })?;
@@ -221,7 +213,7 @@ fn shot_set(s: &mut Session, p: &Value) -> Result<Value> {
     if patch.is_empty() {
         return Err(bad("shot.set", "give `set` or `unset`"));
     }
-    edit_stage(s, "Shot settings", false, |_, st| {
+    edit_stage(s, "Shot settings", false, |st| {
         let o = st.shots.get_or_insert_with(Default::default).entry(key.clone()).or_default();
         for (k, v) in &patch.set {
             set_shot_field(o, k, v)?;
@@ -234,8 +226,6 @@ fn shot_set(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "key": key }))
 }
 
-// ---------------------------------------------------------------- camera
-
 fn vec3(v: &Value, name: &str) -> Result<[f64; 3]> {
     let a = v.as_array().filter(|a| a.len() == 3).ok_or_else(|| bad("camera.edit", format!("{name} is [x, y, z]")))?;
     let mut out = [0.0; 3];
@@ -245,7 +235,6 @@ fn vec3(v: &Value, name: &str) -> Result<[f64; 3]> {
     Ok(out)
 }
 
-/// Keys sampled from the authored camera: at 0, at the settle time and at the poster time.
 fn keys_from_authored(a: &Authored) -> Result<CamOverride> {
     if a.samples.is_empty() {
         return Err(bad("camera.edit", "authored.samples must contain a camera"));
@@ -268,7 +257,6 @@ fn cam_of(k: &CamKey) -> Cam {
     Cam { pos: k.pos, target: k.target }
 }
 
-/// What a camera edit would do to a shot, worked out without changing anything.
 struct CamPlan {
     key: String,
     cam: CamOverride,
@@ -345,7 +333,6 @@ fn plan_camera(d: &DocState, p: &CameraEdit) -> Result<CamPlan> {
                 None
             }
             CameraOp::Hold => {
-                // One key at what the camera shows at the playhead: the camera stays there for the whole shot.
                 let at = camera::eval(&ks, cam.drift.unwrap_or([0.0; 3]), playhead).ok_or_else(|| bad("camera.edit", "no camera to hold"))?;
                 list.clear();
                 list.push(CamKey { extra: Default::default(), t: 0.0, pos: round_v(at.pos), target: round_v(at.target), ease: None });
@@ -400,19 +387,10 @@ fn plan_camera(d: &DocState, p: &CameraEdit) -> Result<CamPlan> {
     Ok(CamPlan { key, cam, shift, index })
 }
 
-/// The camera an edit would give, for showing it while a gesture is still going: the edited key's
-/// position and target and the field of view. Nothing changes.
-pub fn camera_preview(s: &Session, p: &Value) -> Result<([f64; 3], [f64; 3], f64)> {
-    CameraEdit::decode(p)?.preview(s)
-}
-
 fn camera_edit(s: &mut Session, p: &Value) -> Result<Value> {
     CameraEdit::decode(p)?.apply(s)
 }
 
-/// A whole camera in one call: the keys replace whatever the shot had, authored or not, so no
-/// sampling of the authored camera is needed. The camera moves smoothly from key to key and stays
-/// at the last one.
 fn camera_path(s: &mut Session, p: &Value) -> Result<Value> {
     let key = key_of(s.doc()?, p)?;
     let list = p
@@ -458,7 +436,7 @@ fn camera_path(s: &mut Session, p: &Value) -> Result<Value> {
         None => existing.shift_y,
     };
     let n = keys.len();
-    edit_stage(s, "Set camera", false, |_, st| {
+    edit_stage(s, "Set camera", false, |st| {
         let o = st.shots.get_or_insert_with(Default::default).entry(key.clone()).or_default();
         o.cam =
             Some(CamOverride { extra: o.cam.take().map(|c| c.extra).unwrap_or_default(), mode: "keys".into(), keys: Some(keys), drift: None, fov });
@@ -471,7 +449,7 @@ fn camera_path(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn camera_reset(s: &mut Session, p: &Value) -> Result<Value> {
     let key = key_of(s.doc()?, p)?;
-    edit_stage(s, "Reset to Authored", false, |_, st| {
+    edit_stage(s, "Reset to Authored", false, |st| {
         if let Some(o) = st.shots.as_mut().and_then(|m| m.get_mut(&key)) {
             o.cam = None;
             o.shift = None;
@@ -482,13 +460,11 @@ fn camera_reset(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "key": key }))
 }
 
-// ---------------------------------------------------------------- labels
-
 fn label_set(s: &mut Session, p: &Value) -> Result<Value> {
     let id = p.get("id").and_then(Value::as_str).ok_or_else(|| bad("label.set", "`id` is required"))?.to_owned();
     let super::SetUnset { set, unset } = super::SetUnset::decode(p, "label.set")?;
     let added = id.starts_with("lys-");
-    edit_stage(s, "3D label", added, |_, st| {
+    edit_stage(s, "3D label", added, |st| {
         if added {
             let rec = st
                 .add_labels
@@ -537,7 +513,6 @@ fn label_set(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "id": id }))
 }
 
-/// `{n}` placeholders in `original` that `value` drops.
 fn dropped_placeholder(original: &str, value: &str) -> Option<String> {
     let mut rest = original;
     while let Some(a) = rest.find('{') {
@@ -596,7 +571,7 @@ fn label_add(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut id = String::new();
     let seed = s.doc()?.uid ^ (s.doc()?.revision << 16);
-    edit_stage(s, "New 3D label", true, |_, st| {
+    edit_stage(s, "New 3D label", true, |st| {
         id = new_label_id(st, seed);
         rec["id"] = json!(id);
         st.add_labels.get_or_insert_with(Vec::new).push(rec);
@@ -610,7 +585,7 @@ fn label_delete(s: &mut Session, p: &Value) -> Result<Value> {
     if !id.starts_with("lys-") {
         return Err(bad("label.delete", "an authored label cannot be deleted; hide it in this shot instead"));
     }
-    edit_stage(s, "Delete 3D label", true, |_, st| {
+    edit_stage(s, "Delete 3D label", true, |st| {
         if let Some(l) = st.add_labels.as_mut() {
             l.retain(|r| r["id"] != id.as_str());
         }
@@ -635,18 +610,13 @@ fn drop_labels(st: &mut StageData, ids: &[String]) {
 /// deck was written with stays in its file and is hidden.
 pub(crate) fn remove_labels(d: &mut DocState, ids: &[String]) -> Result<()> {
     ensure_scene(d)?;
-    d.edit_stage_data(|_, st| {
-        drop_labels(st, ids);
-        Ok(())
-    })?;
+    drop_labels(d.stage_mut()?, ids);
     Ok(())
 }
 
-/// Delete on selected labels, as one undo step.
 pub(crate) fn delete_labels(s: &mut Session, ids: &[String]) -> Result<()> {
-    // As `label.set`: only an added label needs the page reloaded.
     let added = ids.iter().any(|id| id.starts_with("lys-"));
-    edit_stage(s, "Delete 3D label", added, |_, st| {
+    edit_stage(s, "Delete 3D label", added, |st| {
         drop_labels(st, ids);
         Ok(())
     })?;
@@ -654,9 +624,6 @@ pub(crate) fn delete_labels(s: &mut Session, ids: &[String]) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- shots
-
-/// The shots of one card: indices into the page's shot list.
 fn groups(d: &DocState) -> Vec<Vec<usize>> {
     let mut out: Vec<Vec<usize>> = Vec::new();
     for (i, sh) in d.live.shots.iter().enumerate() {
@@ -668,16 +635,25 @@ fn groups(d: &DocState) -> Vec<Vec<usize>> {
     out
 }
 
-fn new_shot_key(taken: &dyn Fn(&str) -> bool, seed: u64) -> String {
-    super::unique_id("lys-", seed, taken)
+/// Use the live order until the first structural edit. The caller writes the new order
+/// back before committing the transaction.
+fn take_order(d: &mut DocState) -> Result<Vec<String>> {
+    Ok(d.stage_mut()?.order.take().unwrap_or_else(|| d.live.shots.iter().map(|s| s.key.clone()).collect()))
 }
 
-/// `order` in full: the page's order when `stage.json` has none.
-fn full_order(d: &DocState, st: &StageData) -> Vec<String> {
-    st.order.clone().unwrap_or_else(|| d.live.shots.iter().map(|s| s.key.clone()).collect())
+fn insert_shot(d: &mut DocState, after: usize, base: &str, same: bool) -> Result<String> {
+    ensure_scene(d)?;
+    let mut order = take_order(d)?;
+    let key = super::unique_id("lys-", d.uid ^ (d.revision << 12), |k| order.iter().any(|o| o == k));
+    order.insert((after + 1).min(order.len()), key.clone());
+    let st = d.stage_mut()?;
+    st.order = Some(order);
+    let base = if base == "$empty" { base.to_owned() } else { root_base(st, base) };
+    let shot = ShotOverride { base: Some(base), same: Some(same), ..Default::default() };
+    st.shots.get_or_insert_default().insert(key.clone(), shot);
+    Ok(key)
 }
 
-/// The engine shot a key stands on: its own `base` if it was created in Lythos, else itself.
 fn root_base(st: &StageData, key: &str) -> String {
     st.shots.as_ref().and_then(|m| m.get(key)).and_then(|o| o.base.clone()).unwrap_or_else(|| key.to_owned())
 }
@@ -695,7 +671,6 @@ fn empty_slide(layout: &str) -> Slide {
     s
 }
 
-/// The slide layouts `shot.new` can start a slide with: id and name.
 pub const LAYOUTS: &[(&str, &str)] = &[
     ("title", "Title slide"),
     ("content", "Title and text"),
@@ -706,7 +681,6 @@ pub const LAYOUTS: &[(&str, &str)] = &[
     ("blank", "Blank"),
 ];
 
-/// What a block is in a slide's design: its kind, or which part of a title slide it is.
 fn role(b: &lythos_model::Block) -> Option<&'static str> {
     if b.tag.is_some() {
         return Some("tag");
@@ -739,7 +713,6 @@ fn usual_style(t: &DeckText, want: &str) -> Option<IndexMap<String, String>> {
     Some(out).filter(|o| !o.is_empty())
 }
 
-/// Where the deck's own top-left slides sit: `lt`, `lt narrow` and so on.
 fn usual_top_left(t: &DeckText) -> String {
     let mut count: IndexMap<&str, usize> = IndexMap::new();
     for l in t.slides.iter().map(|s| s.layout.as_str()) {
@@ -751,8 +724,6 @@ fn usual_top_left(t: &DeckText) -> String {
     count.into_iter().max_by_key(|(_, n)| *n).map_or_else(|| "lt".to_owned(), |(l, _)| l.to_owned())
 }
 
-/// An empty slide in one of [`LAYOUTS`], dressed like the slides already in the deck. `tag` is the
-/// current section's, so the slide joins it.
 fn laid_out(t: &DeckText, id: &str, tag: Option<String>) -> Option<Slide> {
     use lythos_model::Block;
     let dress = |mut b: Block| {
@@ -761,7 +732,6 @@ fn laid_out(t: &DeckText, id: &str, tag: Option<String>) -> Option<Slide> {
     };
     let title = || dress(Block { title: Some(String::new()), ..Default::default() });
     let text = |cls: Option<&str>| dress(Block { text: Some(String::new()), cls: cls.map(str::to_owned), ..Default::default() });
-    // The title slide's parts carry the deck's own classes for them.
     let part = |cls: &str| dress(Block { html: Some(format!("<div class=\"{cls}\"></div>")), ..Default::default() });
     let chip = |name: String| dress(Block { tag: Some(name), ..Default::default() });
     let tag = tag.map(chip);
@@ -770,7 +740,6 @@ fn laid_out(t: &DeckText, id: &str, tag: Option<String>) -> Option<Slide> {
         "title" => ("ct", vec![part("mega"), part("sub"), part("auth")]),
         "content" => (&top_left, tag.into_iter().chain([title(), text(None)]).collect()),
         "columns" => ("lt cols", tag.into_iter().chain([title(), text(Some("lys-left")), text(Some("lys-right"))]).collect()),
-        // A section header starts a section of its own, so its tag is there to be filled in.
         "section" => ("ct", vec![chip(String::new()), part("mega"), part("sub")]),
         "centred" => ("ct", tag.into_iter().chain([title(), text(None)]).collect()),
         "title-only" => (&top_left, tag.into_iter().chain([title()]).collect()),
@@ -815,27 +784,11 @@ fn shot_new(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => empty_slide(&layout),
     };
-    let seed = d.uid ^ (d.revision << 12);
-    let mut new_key = String::new();
-    s.edit("New shot", |dd| {
-        ensure_scene(dd)?;
-        dd.edit_stage_data(|dd, st| {
-            let mut order = full_order(dd, st);
-            let taken = |k: &str| order.iter().any(|o| o == k);
-            new_key = new_shot_key(&taken, seed);
-            let root = if base == "$empty" { base.clone() } else { root_base(st, &base) };
-            let at = (after_shot + 1).min(order.len());
-            order.insert(at, new_key.clone());
-            st.order = Some(order);
-            st.shots
-                .get_or_insert_with(Default::default)
-                .insert(new_key.clone(), ShotOverride { base: Some(root), same: Some(false), ..Default::default() });
-            Ok(())
-        })?;
-        insert_slide(dd, card + 1, slide)?;
-        Ok(())
+    let new_key = s.edit("New shot", |d| {
+        let key = insert_shot(d, after_shot, &base, false)?;
+        insert_slide(d, card + 1, slide)?;
+        Ok(key)
     })?;
-    // The new slide is listed and current at once; the page lists them again when it is back.
     let d = s.doc_mut()?;
     for sh in d.live.shots.iter_mut().filter(|sh| sh.card > card) {
         sh.card += 1;
@@ -850,24 +803,7 @@ fn shot_continue(s: &mut Session, _: &Value) -> Result<Value> {
     let d = s.doc()?;
     let cur = d.live.cur;
     let key = current_key(d)?;
-    let seed = d.uid ^ (d.revision << 12);
-    let mut new_key = String::new();
-    s.edit("Continue card", |dd| {
-        ensure_scene(dd)?;
-        dd.edit_stage_data(|dd, st| {
-            let mut order = full_order(dd, st);
-            let taken = |k: &str| order.iter().any(|o| o == k);
-            new_key = new_shot_key(&taken, seed);
-            let root = root_base(st, &key);
-            order.insert((cur + 1).min(order.len()), new_key.clone());
-            st.order = Some(order);
-            st.shots
-                .get_or_insert_with(Default::default)
-                .insert(new_key.clone(), ShotOverride { base: Some(root), same: Some(true), ..Default::default() });
-            Ok(())
-        })?;
-        Ok(())
-    })?;
+    let new_key = s.edit("Continue card", |d| insert_shot(d, cur, &key, true))?;
     s.push_request(Request::Reload);
     Ok(json!({ "key": new_key }))
 }
@@ -880,7 +816,6 @@ fn group_of(d: &DocState, p: &Value, cmd: &str) -> Result<(usize, Vec<usize>)> {
     Ok((gi, gs[gi].clone()))
 }
 
-/// The cards named by `keys` (or `key`, or the current shot), as positions in [`groups`].
 fn picked(d: &DocState, p: &Value, cmd: &str) -> Result<Vec<usize>> {
     let Some(keys) = p.get("keys").and_then(Value::as_array) else { return Ok(vec![group_of(d, p, cmd)?.0]) };
     let mut out = Vec::new();
@@ -895,7 +830,6 @@ fn picked(d: &DocState, p: &Value, cmd: &str) -> Result<Vec<usize>> {
     Ok(out)
 }
 
-/// The listed shots' keys for the cards at `picks`, in playback order.
 fn keys_of(d: &DocState, picks: &[usize]) -> Vec<String> {
     let gs = groups(d);
     picks.iter().filter_map(|&g| gs.get(g)).flatten().map(|&i| d.live.shots[i].key.clone()).collect()
@@ -906,7 +840,8 @@ fn collect_slides(s: &mut Session, p: &Value, cmd: &str) -> Result<SlideClip> {
     d.sync_models()?;
     let picks = picked(d, p, cmd)?;
     let gs = groups(d);
-    let st = d.stage.clone().unwrap_or_default();
+    let empty = StageData::default();
+    let st = d.stage.as_ref().unwrap_or(&empty);
     let mut clip = SlideClip { deck: d.uid, ..Default::default() };
     for g in picks {
         let card = d.live.shots[gs[g][0]].card;
@@ -923,7 +858,7 @@ fn collect_slides(s: &mut Session, p: &Value, cmd: &str) -> Result<SlideClip> {
             .map(|&i| {
                 let sh = &d.live.shots[i];
                 let mut o = st.shots.as_ref().and_then(|m| m.get(&sh.key)).cloned().unwrap_or_default();
-                o.base = Some(root_base(&st, &sh.key));
+                o.base = Some(root_base(st, &sh.key));
                 o.same = Some(sh.same);
                 o
             })
@@ -933,7 +868,6 @@ fn collect_slides(s: &mut Session, p: &Value, cmd: &str) -> Result<SlideClip> {
     Ok(clip)
 }
 
-/// Put the clipped slides after the card at position `after`; the first of them becomes current.
 fn insert_clip(s: &mut Session, clip: &SlideClip, after: usize, label: &str, cmd: &str) -> Result<Vec<String>> {
     let d = s.doc()?;
     let gs = groups(d);
@@ -942,34 +876,33 @@ fn insert_clip(s: &mut Session, clip: &SlideClip, after: usize, label: &str, cmd
     let card = d.live.shots[last].card;
     // Another deck's scenes are not here: its slides arrive over an empty one.
     let here = clip.deck == d.uid;
-    let st = d.stage.clone().unwrap_or_default();
-    let known: Vec<String> = d.live.shots.iter().map(|x| root_base(&st, &x.key)).collect();
+    let empty = StageData::default();
+    let st = d.stage.as_ref().unwrap_or(&empty);
+    let known: Vec<String> = d.live.shots.iter().map(|x| root_base(st, &x.key)).collect();
     let seed = d.uid ^ (d.revision << 12);
     let mut made: Vec<(String, bool, usize)> = Vec::new();
     s.edit(label, |dd| {
         ensure_scene(dd)?;
-        dd.edit_stage_data(|dd, st| {
-            let mut order = full_order(dd, st);
-            let mut at = order.iter().position(|k| *k == after_key).map_or(order.len(), |i| i + 1);
-            for (c, clipped) in clip.cards.iter().enumerate() {
-                for (n, shot) in clipped.shots.iter().enumerate() {
-                    let taken = |x: &str| order.iter().any(|o| o == x) || st.shots.as_ref().is_some_and(|m| m.contains_key(x));
-                    let key = new_shot_key(&taken, seed.wrapping_add(made.len() as u64));
-                    let mut o = shot.clone();
-                    if !here && o.base.as_ref().is_none_or(|b| !known.contains(b)) {
-                        o.base = Some("$empty".into());
-                    }
-                    let same = n > 0 && o.same.unwrap_or(true);
-                    o.same = Some(same);
-                    st.shots.get_or_insert_with(Default::default).insert(key.clone(), o);
-                    order.insert(at, key.clone());
-                    at += 1;
-                    made.push((key, same, card + 1 + c));
+        let mut order = take_order(dd)?;
+        let st = dd.stage_mut()?;
+        let mut at = order.iter().position(|k| *k == after_key).map_or(order.len(), |i| i + 1);
+        for (c, clipped) in clip.cards.iter().enumerate() {
+            for (n, shot) in clipped.shots.iter().enumerate() {
+                let taken = |x: &str| order.iter().any(|o| o == x) || st.shots.as_ref().is_some_and(|m| m.contains_key(x));
+                let key = super::unique_id("lys-", seed.wrapping_add(made.len() as u64), taken);
+                let mut o = shot.clone();
+                if !here && o.base.as_ref().is_none_or(|b| !known.contains(b)) {
+                    o.base = Some("$empty".into());
                 }
+                let same = n > 0 && o.same.unwrap_or(true);
+                o.same = Some(same);
+                st.shots.get_or_insert_with(Default::default).insert(key.clone(), o);
+                order.insert(at, key.clone());
+                at += 1;
+                made.push((key, same, card + 1 + c));
             }
-            st.order = Some(order);
-            Ok(())
-        })?;
+        }
+        st.order = Some(order);
         for (c, clipped) in clip.cards.iter().enumerate() {
             let mut slide = clipped.slide.clone();
             let seed = dd.uid ^ (dd.revision << 20) ^ (c as u64) << 8;
@@ -985,7 +918,6 @@ fn insert_clip(s: &mut Session, clip: &SlideClip, after: usize, label: &str, cmd
         }
         Ok(())
     })?;
-    // The new slides are listed at once; the page lists them again when it is back.
     let d = s.doc_mut()?;
     for sh in d.live.shots.iter_mut().filter(|sh| sh.card > card) {
         sh.card += clip.cards.len();
@@ -994,11 +926,7 @@ fn insert_clip(s: &mut Session, clip: &SlideClip, after: usize, label: &str, cmd
     for (n, (key, same, card)) in made.iter().enumerate() {
         d.live.shots.insert(first + n, ShotInfo { key: key.clone(), card: *card, same: *same, poster: 7.0, ..Default::default() });
     }
-    d.live.cur = first;
-    d.selection.shot = first;
-    d.selection.targets.clear();
-    s.push_request(Request::Reload);
-    s.push_request(Request::Goto { shot: first, travel: false });
+    reload_at(s, first)?;
     Ok(made.into_iter().map(|m| m.0).collect())
 }
 
@@ -1047,7 +975,7 @@ fn remove_object(s: &mut Session, p: &Value) -> Result<Value> {
     if !s.doc()?.live.groups.contains(&name) {
         return Err(bad("scene.remove_object", format!("the scene has no object named {name}")));
     }
-    edit_stage(s, "Remove 3D object", false, |_, st| {
+    edit_stage(s, "Remove 3D object", false, |st| {
         let r = st.removed.get_or_insert_with(Default::default);
         if !r.contains(&name) {
             r.push(name.clone());
@@ -1059,7 +987,7 @@ fn remove_object(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn restore_object(s: &mut Session, p: &Value) -> Result<Value> {
     let name = super::str_of(p, "name", "scene.restore_object")?.to_owned();
-    edit_stage(s, "Restore 3D object", false, |_, st| {
+    edit_stage(s, "Restore 3D object", false, |st| {
         if let Some(r) = st.removed.as_mut() {
             r.retain(|x| x != &name);
             if r.is_empty() {
@@ -1076,7 +1004,7 @@ fn shot_hide(s: &mut Session, p: &Value) -> Result<Value> {
     let keys = keys_of(d, &picked(d, p, "shot.hide")?);
     let now_hidden = d.stage.as_ref().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(&keys[0])).and_then(|o| o.hidden).unwrap_or(false);
     let hide = p.get("hidden").and_then(Value::as_bool).unwrap_or(!now_hidden);
-    edit_stage(s, if hide { "Hide shot" } else { "Show shot" }, false, |_, st| {
+    edit_stage(s, if hide { "Hide shot" } else { "Show shot" }, false, |st| {
         let m = st.shots.get_or_insert_with(Default::default);
         for k in &keys {
             let o = m.entry(k.clone()).or_default();
@@ -1087,8 +1015,6 @@ fn shot_hide(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "hidden": hide, "shots": keys }))
 }
 
-/// The slide takes over the previous slide's text: its shot continues that card, and its own card
-/// text is dropped. Undo brings it back.
 fn shot_join(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc()?;
     let (gi, group) = group_of(d, p, "shot.join")?;
@@ -1099,10 +1025,7 @@ fn shot_join(s: &mut Session, p: &Value) -> Result<Value> {
     let first = d.live.shots[group[0]].key.clone();
     s.edit("Join slide", |dd| {
         ensure_scene(dd)?;
-        dd.edit_stage_data(|_, st| {
-            st.shots.get_or_insert_with(Default::default).entry(first.clone()).or_default().same = Some(true);
-            Ok(())
-        })?;
+        dd.stage_mut()?.shots.get_or_insert_default().entry(first.clone()).or_default().same = Some(true);
         let t = dd.text_mut()?;
         if card < t.slides.len() {
             t.slides.remove(card);
@@ -1127,19 +1050,17 @@ fn shot_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let keys = keys_of(d, &picks);
     s.edit("Delete shot", |dd| {
         ensure_scene(dd)?;
-        dd.edit_stage_data(|dd, st| {
-            let mut order = full_order(dd, st);
-            order.retain(|k| !keys.contains(k));
-            st.order = Some(order);
-            if let Some(m) = st.shots.as_mut() {
-                for k in &keys {
-                    if m.get(k).is_some_and(|o| o.base.is_some()) {
-                        m.shift_remove(k);
-                    }
+        let mut order = take_order(dd)?;
+        let st = dd.stage_mut()?;
+        order.retain(|k| !keys.contains(k));
+        st.order = Some(order);
+        if let Some(m) = st.shots.as_mut() {
+            for k in &keys {
+                if m.get(k).is_some_and(|o| o.base.is_some()) {
+                    m.shift_remove(k);
                 }
             }
-            Ok(())
-        })?;
+        }
         let t = dd.text_mut()?;
         for &card in cards.iter().rev() {
             if card < t.slides.len() {
@@ -1179,23 +1100,21 @@ fn shot_move(s: &mut Session, p: &Value) -> Result<Value> {
     let cards: Vec<usize> = picks.iter().map(|&g| card_of(g)).collect();
     let all: Vec<String> = d.live.shots.iter().map(|x| x.key.clone()).collect();
     let moved = keys_of(d, &picks);
-    // They go before the first shot of the card now at `to` among those staying, else at the end.
     let before = staying.get(to).map(|&g| (all[gs[g][0]].clone(), card_of(g)));
     let end = staying.last().and_then(|&g| gs[g].last()).map(|&i| all[i].clone());
     s.edit("Move shot", |dd| {
         ensure_scene(dd)?;
-        dd.edit_stage_data(|dd, st| {
-            let mut order: Vec<String> = full_order(dd, st).into_iter().filter(|k| !moved.contains(k)).collect();
-            let pos = match &before {
-                Some((key, _)) => order.iter().position(|k| k == key).unwrap_or(0),
-                None => end.as_ref().and_then(|e| order.iter().position(|k| k == e)).map_or(order.len(), |i| i + 1),
-            };
-            for (n, k) in moved.iter().enumerate() {
-                order.insert(pos + n, k.clone());
-            }
-            st.order = Some(order);
-            Ok(())
-        })?;
+        let mut order = take_order(dd)?;
+        order.retain(|k| !moved.contains(k));
+        let st = dd.stage_mut()?;
+        let pos = match &before {
+            Some((key, _)) => order.iter().position(|k| k == key).unwrap_or(0),
+            None => end.as_ref().and_then(|e| order.iter().position(|k| k == e)).map_or(order.len(), |i| i + 1),
+        };
+        for (n, k) in moved.iter().enumerate() {
+            order.insert(pos + n, k.clone());
+        }
+        st.order = Some(order);
         let t = dd.text_mut()?;
         let mut taken = Vec::new();
         for &card in cards.iter().rev() {
@@ -1208,10 +1127,9 @@ fn shot_move(s: &mut Session, p: &Value) -> Result<Value> {
         dd.touch_text();
         Ok(())
     })?;
-    // The listed shots follow at once, so anything run or drawn before the page is back agrees
-    // with the deck; the moved slide stays the current one.
+    // Update live shot order before commands can use stale card indices.
     let d = s.doc_mut()?;
-    let order = d.stage.as_ref().and_then(|st| st.order.clone()).unwrap_or_default();
+    let order = d.stage.as_ref().and_then(|st| st.order.as_deref()).unwrap_or_default();
     let mut cards: Vec<usize> = d.live.shots.iter().map(|x| x.card).collect();
     cards.dedup();
     d.live.shots.sort_by_key(|x| order.iter().position(|k| *k == x.key).unwrap_or(usize::MAX));
@@ -1227,8 +1145,6 @@ fn shot_move(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "moved": moved }))
 }
 
-// ---------------------------------------------------------------- camera
-
 fn design_camera(s: &mut Session, p: &Value) -> Result<Value> {
     let cut = match p.get("move").and_then(Value::as_str) {
         Some("cut") => true,
@@ -1239,21 +1155,15 @@ fn design_camera(s: &mut Session, p: &Value) -> Result<Value> {
     if s.doc()?.stage.as_ref().is_some_and(|st| st.camera.as_deref() == Some("cut")) == cut {
         return Ok(Value::Null);
     }
-    // The page learns of it from the runtime, so a deck carrying an older one is brought up to date.
     s.edit("Camera movement", |d| {
         ensure_scene(d)?;
         d.refresh_runtime()?;
-        d.edit_stage_data(|_, st| {
-            st.camera = cut.then(|| "cut".to_owned());
-            Ok(())
-        })?;
+        d.stage_mut()?.camera = cut.then(|| "cut".to_owned());
         Ok(())
     })?;
     s.push_request(Request::Reload);
     Ok(Value::Null)
 }
-
-// ---------------------------------------------------------------- palette
 
 fn design_var(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p
@@ -1263,7 +1173,7 @@ fn design_var(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| bad("design.var", "`name` is a CSS variable such as --red"))?
         .to_owned();
     let value = p.get("value").and_then(Value::as_str).map(str::to_owned);
-    edit_stage(s, "Card palette", false, |_, st| {
+    edit_stage(s, "Card palette", false, |st| {
         let vars = st.vars.get_or_insert_with(Default::default);
         match &value {
             Some(v) => {
@@ -1278,7 +1188,6 @@ fn design_var(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Overrides in `stage.json` that name a shot or label the running deck does not have.
 pub fn problems(d: &DocState) -> (Vec<String>, Vec<String>) {
     let Some(st) = d.stage.as_ref() else { return (vec![], vec![]) };
     if d.live.shots.is_empty() {
@@ -1297,7 +1206,7 @@ fn prune(s: &mut Session, p: &Value) -> Result<Value> {
     if shots.is_empty() && labels.is_empty() {
         return Err(bad("stage.prune", "name `shots` or `labels` to remove"));
     }
-    edit_stage(s, "Remove unused overrides", false, |_, st| {
+    edit_stage(s, "Remove unused overrides", false, |st| {
         if let Some(m) = st.shots.as_mut() {
             for k in &shots {
                 m.shift_remove(k);

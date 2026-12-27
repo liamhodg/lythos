@@ -1,5 +1,3 @@
-//! Export in the engine: folder, zip and standalone HTML export of the reference deck.
-
 use lythos_engine::Session;
 use serde_json::json;
 
@@ -15,7 +13,6 @@ fn an_exported_folder_equals_the_archive_members_byte_for_byte() {
     for (path, e) in s.doc().unwrap().archive.iter() {
         assert_eq!(std::fs::read(out.join(path)).unwrap(), e.bytes.to_vec(), "{path}");
     }
-    // A folder that already holds something is not written into without a yes.
     assert!(s.execute("export.folder", &json!({ "to": out })).is_err());
     assert!(s.execute("export.folder", &json!({ "to": out, "confirmed": true })).is_ok());
 }
@@ -45,7 +42,6 @@ fn the_standalone_html_plays_offline_and_reopens_with_every_member_identical() {
     assert!(!html.contains("src=\"http") && !html.contains("href=\"http"), "nothing is fetched from the network");
     let mut s2 = Session::new();
     s2.execute("file.open", &json!({ "path": out })).unwrap();
-    // The copy carries the runtime it needs; every member the deck had comes back unchanged.
     for (path, e) in s.doc().unwrap().archive.iter() {
         assert_eq!(s2.doc().unwrap().archive.get(path).map(|x| x.bytes.to_vec()), Some(e.bytes.to_vec()), "{path}");
     }

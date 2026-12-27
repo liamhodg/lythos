@@ -15,19 +15,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::DocState;
 
-/// How long after the last edit a copy is written.
 pub const QUIET: Duration = Duration::from_secs(10);
-/// The least time between two copies of one deck.
 pub const SPACING: Duration = Duration::from_secs(60);
 
-/// What a recovery copy says about itself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
-    /// The `.lys` copy.
     pub file: PathBuf,
-    /// The deck's name.
     pub title: String,
-    /// Where the deck was saved to, if it ever was.
     pub original: Option<String>,
     pub written: u64,
     /// The original file's size and modified time as the deck knew it, so that a recovered deck
@@ -132,13 +126,11 @@ impl Drop for BackupReceipt {
 
 #[derive(Default)]
 pub struct Recovery {
-    /// Where copies go. Headless hosts can leave this unset.
     pub dir: Option<PathBuf>,
     tracks: HashMap<u64, Track>,
     pending: Option<BackupJob>,
 }
 
-/// `<app data>/Lythos/recover`: the folder for this platform.
 pub fn default_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("LYTHOS_RECOVER_DIR") {
         return Some(PathBuf::from(d));
@@ -250,7 +242,6 @@ impl Recovery {
         self.tracks.values().filter_map(|t| t.current.as_ref()).any(|e| crate::io::canonical(&e.file.to_string_lossy()) == target)
     }
 
-    /// Called only after a save or explicit discard. Dropping a session preserves its copies.
     pub fn forget(&mut self, uid: u64) {
         if self.pending.as_ref().is_some_and(|j| j.context.document.get() == uid)
             && let Some(job) = self.pending.take()

@@ -1,11 +1,7 @@
-//! The card list the thumbnail panel shows: one row per card, grouped into sections derived from
-//! the cards' tags.
-
 use lythos_model::{DeckText, Kind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
-    /// 0-based card index.
     pub index: usize,
     pub title: String,
 }
@@ -16,7 +12,6 @@ pub struct Section {
     pub rows: Vec<Row>,
 }
 
-/// Visible text of inline HTML: tags dropped, the common entities decoded, spaces collapsed.
 pub fn plain_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut in_tag = false;

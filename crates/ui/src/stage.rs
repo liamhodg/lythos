@@ -1,14 +1,16 @@
-//! The stage: the running deck, drawn by a browser engine behind the [`StageHost`] trait. The UI only ever sees finished frames, so menus, handles and guides are
-//! drawn by egui on top of them.
-
 use lythos_archive::Archive;
 
-/// Stage size in stage pixels (a deck's reference size) and the device scale factor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StageSize {
     pub w: u32,
     pub h: u32,
     pub scale: f32,
+}
+
+impl StageSize {
+    pub(crate) fn dimensions(self) -> lythos_engine::StageDimensions {
+        lythos_engine::StageDimensions { w: f64::from(self.w), h: f64::from(self.h) }
+    }
 }
 
 impl Default for StageSize {
@@ -17,7 +19,6 @@ impl Default for StageSize {
     }
 }
 
-/// Why a page exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageRole {
     Live,
@@ -63,16 +64,13 @@ pub enum StageInput {
         down: bool,
         mods: KeyMods,
     },
-    /// Typed characters, as the page's text editing receives them.
     Text(String),
     /// Text an input method is composing. Empty means the composition was dismissed.
     Preedit(String),
-    /// An input method's final text, which replaces the composition.
     ImeCommit(String),
     Focus(bool),
 }
 
-/// Modifier keys held with a key.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyMods {
     pub shift: bool,
@@ -82,7 +80,6 @@ pub struct KeyMods {
     pub command: bool,
 }
 
-/// The keys a deck understands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StageKey {
     Right,
@@ -102,21 +99,15 @@ pub enum StageKey {
     Tab,
 }
 
-/// `lythos-ui` talks to the stage only through this trait. A second implementation (a child
-/// webview, say) can replace the browser without touching the interface.
 pub trait StageHost {
     /// Open the deck held in `archive`. All pages of one deck load the same in-memory archive.
     fn open(&mut self, doc: u64, archive: &Archive, role: PageRole, size: StageSize) -> Result<PageId, String>;
     fn close(&mut self, page: PageId);
     fn resize(&mut self, page: PageId, size: StageSize);
-    /// Select the frame to draw after pumping the browser. During playback a
-    /// host may reserve one extra paint for the next tick. All frame accessors
-    /// must agree on the selected frame.
+    /// All frame accessors must agree on the frame selected for this tick.
     fn present_frame(&mut self, _page: PageId, _playing: bool) {}
-    /// Call `f` with the displayed frame, if there is one. The frame is borrowed for the
-    /// call only: a browser paints from another thread into the buffer it comes from.
-    /// For a page whose frames stay on the GPU this reads the pixels back, which is slow: use
-    /// [`Self::gpu_frame`] to draw it and [`Self::frame_info`] to watch it.
+    /// The frame is borrowed only for this callback. Avoid GPU readback by using
+    /// [`Self::gpu_frame`] to draw and [`Self::frame_info`] to track changes.
     fn with_frame(&self, page: PageId, f: &mut dyn FnMut(Frame<'_>));
     /// The displayed frame's generation and size, without its pixels.
     fn frame_info(&self, page: PageId) -> Option<(u64, u32, u32)> {
@@ -136,13 +127,9 @@ pub trait StageHost {
     fn update(&mut self, doc: u64, archive: &Archive);
     /// Reload a page from the archive, keeping its shot (the URL's hash holds it).
     fn reload(&mut self, page: PageId);
-    /// Send a bridge message to a page.
     fn send(&mut self, page: PageId, msg: &serde_json::Value);
-    /// The bridge messages pages posted since the last call (page to host).
     fn drain(&mut self) -> Vec<(PageId, serde_json::Value)>;
-    /// Give the browser engine its turn; called once per UI frame.
     fn pump(&mut self);
-    /// How many frames a second the page may paint (10 while a shot only waits, 60 otherwise).
     fn set_frame_rate(&mut self, _page: PageId, _fps: u32) {}
     /// Times at which a page's renderer or GPU process crashed since the last call.
     fn take_crashes(&mut self) -> Vec<std::time::Instant> {
@@ -151,35 +138,26 @@ pub trait StageHost {
     /// Let a page render (`true`) or stop it, animation frames included (`false`). The thumbnail
     /// page works for a fraction of a second per shot and must not compete with the live one.
     fn set_active(&mut self, _page: PageId, _on: bool) {}
-    /// Text of the last script error from a page, if one arrived.
     fn last_error(&self) -> Option<String> {
         None
     }
 }
 
-/// What a [`NullStage`] saw and has been told to deliver; tests keep a handle to it.
 #[derive(Default)]
 pub struct NullLog {
     pub inputs: Vec<StageInput>,
-    /// Bridge messages the host sent.
     pub sent: Vec<serde_json::Value>,
-    /// Messages a test wants delivered on the next `drain`.
     pub inbound: Vec<(PageId, serde_json::Value)>,
-    /// Crashes a test wants reported on the next `take_crashes`.
     pub crashes: Vec<std::time::Instant>,
     pub opened: Vec<(u64, PageRole, StageSize)>,
     pub closed: Vec<PageId>,
     /// `(doc, member count)` for each archive published, and the pages reloaded.
     pub updated: Vec<(u64, usize)>,
     pub reloaded: Vec<PageId>,
-    /// The last live page and whether it is presenting moving frames.
     pub presentation: Option<(PageId, bool)>,
-    /// Paints so far: every `pump` is one, so frames get fresh generations like a browser's.
     pub paints: u64,
 }
 
-/// A stage with no browser behind it: a flat cream frame that records what it is given. Used by
-/// tests and when the engine could not start.
 #[derive(Default)]
 pub struct NullStage {
     next: u64,
@@ -190,7 +168,6 @@ pub struct NullStage {
 }
 
 impl NullStage {
-    /// A stage whose log the caller keeps.
     pub fn with_log(log: std::rc::Rc<std::cell::RefCell<NullLog>>) -> Self {
         NullStage { log, ..Default::default() }
     }

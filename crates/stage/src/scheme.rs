@@ -1,6 +1,3 @@
-//! The `lys` scheme: every request a deck page makes is answered from the archive held in
-//! memory.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -10,7 +7,6 @@ use lythos_archive::Archive;
 
 pub const SCHEME: &str = "lys";
 
-/// The archives being served, by document id; the host part of a page's URL is `d<id>`.
 fn decks() -> &'static Mutex<HashMap<u64, Archive>> {
     static D: OnceLock<Mutex<HashMap<u64, Archive>>> = OnceLock::new();
     D.get_or_init(Default::default)
@@ -35,12 +31,10 @@ pub fn url_for(doc: u64, page: u64, role: &str) -> String {
     format!("{SCHEME}://d{doc}/index.html?p={page}&role={role}{hash}")
 }
 
-/// The shim every stage page runs; it is served, never stored in a deck.
 // The app holds an "On key" slide itself, so a deck saved with an older runtime is held too.
 pub const SHIM_JS: &str = concat!(include_str!("../shim/shim.js"), include_str!("../../web/runtime/hold.js"));
 const SHIM_TAG: &str = "<script src=\"/__lys/shim.js\"></script>";
 
-/// Messages the pages posted since the last [`drain_inbox`].
 fn inbox() -> &'static Mutex<Vec<serde_json::Value>> {
     static I: OnceLock<Mutex<Vec<serde_json::Value>>> = OnceLock::new();
     I.get_or_init(Default::default)
@@ -50,7 +44,6 @@ pub fn drain_inbox() -> Vec<serde_json::Value> {
     inbox().lock().map(|mut i| std::mem::take(&mut *i)).unwrap_or_default()
 }
 
-/// Largest bridge message accepted (1 MiB).
 const MAX_MESSAGE: usize = 1 << 20;
 
 /// File a bridge message. Anything that is not a JSON object with a string `op`, or is too big, is
@@ -114,7 +107,6 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Split `lys://d<doc>/<path>?q#h` into the document id and the member path.
 pub fn parse_url(url: &str) -> Option<(u64, String)> {
     let rest = url.split_once("://")?.1;
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -169,7 +161,6 @@ impl FactoryBuilder {
     }
 }
 
-/// The body of a POST request, joined across its elements.
 fn post_body(request: &mut Request) -> Vec<u8> {
     let Some(data) = request.post_data() else { return Vec::new() };
     // The binding fills a vector the caller has sized to the element count.
@@ -195,7 +186,6 @@ pub struct Serve {
     mime: &'static str,
     body: Arc<Vec<u8>>,
     offset: Arc<AtomicUsize>,
-    /// A bridge message: its body is read when the handler opens.
     is_msg: bool,
 }
 
@@ -257,7 +247,6 @@ wrap_resource_handler! {
     }
 }
 
-/// Copy up to `max` bytes of `body` from `off` into the buffer CEF gave us; returns the count.
 #[allow(unsafe_code)]
 fn copy_out(body: &[u8], off: usize, out: *mut u8, max: i32) -> usize {
     let remaining = body.len().saturating_sub(off);

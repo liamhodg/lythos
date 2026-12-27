@@ -1,6 +1,3 @@
-//! What is in each ribbon tab, drawn with DeckCraft's ribbon widgets (big and small buttons,
-//! groups, rows, dropdowns, spinners). Every control runs one engine command.
-
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, vec2};
 use lythos_chrome::icons::Icon;
 use lythos_chrome::theme::{self, Tokens};
@@ -8,8 +5,7 @@ use lythos_chrome::widgets::{big_button, big_button_ex, dropdown, group, icon_to
 use lythos_model::Kind;
 use serde_json::{Value, json};
 
-use crate::app::LythosApp;
-use crate::format::{TextTarget, text_target};
+use crate::app::{LythosApp, SelectedBlock};
 
 pub fn show(app: &mut LythosApp, ui: &mut Ui, tab: &str) {
     match tab {
@@ -32,16 +28,9 @@ pub fn show(app: &mut LythosApp, ui: &mut Ui, tab: &str) {
     }
 }
 
-fn run(app: &mut LythosApp, id: &str, p: Value) {
-    app.run(id, p);
-}
-
-/// The stage is running with shots listed.
 fn ready(app: &LythosApp) -> bool {
     app.live.is_some() && app.session.active().is_some_and(|d| d.text.is_some() && !d.live.shots.is_empty())
 }
-
-// ---------------------------------------------------------------- Home
 
 fn home(app: &mut LythosApp, ui: &mut Ui) {
     clipboard_group(app, ui);
@@ -51,7 +40,6 @@ fn home(app: &mut LythosApp, ui: &mut Ui) {
     insert_group(app, ui);
     styles_group(app, ui);
     arrange_group(app, ui);
-    // Chat sits at the far right of the ribbon.
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
         group(ui, |ui| {
             let (r, _) = big_button_ex(ui, Icon::Comment, "Chat", app.session.active().is_some(), false, app.ui.chat_open);
@@ -103,29 +91,28 @@ fn shots_group(app: &mut LythosApp, ui: &mut Ui) {
     group(ui, |ui| {
         let scene_ready = ready && app.session.active().is_some_and(|d| d.level >= lythos_model::Level::Scene);
         let (main, arrow) = big_button_ex(ui, Icon::NewSlide, "New Slide", scene_ready, true, false);
-        let keys: Vec<String> = app.session.active().map(|d| d.live.shots.iter().map(|s| s.key.clone()).collect()).unwrap_or_default();
-        let cur_key = app.session.active().and_then(|d| d.live.shots.get(d.live.cur).map(|s| s.key.clone()));
-        let mut new_from: Option<String> = None;
-        let mut new_layout: Option<&'static str> = None;
+        let mut new_from = None;
+        let mut new_layout = None;
         if let (true, Some(arrow)) = (scene_ready, arrow.as_ref()) {
             lythos_chrome::widgets::split_menu(&main, arrow, |ui| {
+                let Some(d) = app.session.active() else { return };
                 if let Some(id) = layout_gallery(ui) {
                     new_layout = Some(id);
                     ui.close();
                 }
                 ui.separator();
-                if let Some(k) = &cur_key
+                if let Some(shot) = d.live.shots.get(d.live.cur)
                     && ui.button("Copy of this shot's scene").clicked()
                 {
-                    new_from = Some(k.clone());
+                    new_from = Some(shot.key.clone());
                     ui.close();
                 }
                 ui.separator();
                 ui.label(egui::RichText::new("Scene of another shot").weak());
                 egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    for k in &keys {
-                        if ui.button(k).clicked() {
-                            new_from = Some(k.clone());
+                    for shot in &d.live.shots {
+                        if ui.button(&shot.key).clicked() {
+                            new_from = Some(shot.key.clone());
                             ui.close();
                         }
                     }
@@ -135,7 +122,7 @@ fn shots_group(app: &mut LythosApp, ui: &mut Ui) {
         if let Some(id) = new_layout {
             app.new_slide(id);
         } else if let Some(base) = new_from {
-            run(app, "shot.new", json!({ "base": base }));
+            app.run("shot.new", json!({ "base": base }));
         } else if main.clicked() {
             app.new_slide("content");
         }
@@ -159,15 +146,14 @@ fn shots_group(app: &mut LythosApp, ui: &mut Ui) {
                         } else {
                             "normal"
                         };
-                        run(app, "card.layout", json!({ "anchor": id, "width": width }));
+                        app.run("card.layout", json!({ "anchor": id, "width": width }));
                         ui.close();
                     }
                 }
                 ui.separator();
                 for (label, w) in [("Normal width", "normal"), ("Narrow", "narrow"), ("Small", "small")] {
                     if ui.button(label).clicked() {
-                        let a = layout.split_whitespace().next().map_or("top-left", anchor_label);
-                        run(app, "card.layout", json!({ "anchor": a, "width": w }));
+                        app.run("card.layout", json!({ "anchor": anchor_name, "width": w }));
                         ui.close();
                     }
                 }
@@ -182,7 +168,6 @@ fn shots_group(app: &mut LythosApp, ui: &mut Ui) {
     });
 }
 
-/// The slide layouts as small pictures with their names; returns the one clicked.
 fn layout_gallery(ui: &mut Ui) -> Option<&'static str> {
     let mut picked = None;
     let size = egui::vec2(112.0, 63.0);
@@ -251,35 +236,13 @@ fn anchor_label(class: &str) -> &'static str {
     }
 }
 
-/// What the text controls act on: the selected block, or the text being edited in place.
-struct TextCtx {
-    sel: Option<TextTarget>,
-    editing: bool,
-    state: crate::bridge::SelState,
-    style: indexmap::IndexMap<String, String>,
-    px: Option<f64>,
-}
-
-fn text_ctx(app: &LythosApp) -> TextCtx {
-    let sel = text_target(app);
-    let editing = app.editing.as_ref().map(|e| e.state);
-    let style = sel.as_ref().and_then(|t| app.session.active()?.text.as_ref()?.slides[t.slide].blocks[t.block].style.clone()).unwrap_or_default();
-    let px = sel.as_ref().and_then(|t| {
-        let d = app.session.active()?;
-        let dm_w = d.stage.as_ref().and_then(|s| s.stage.as_ref()).map_or(1600.0, |s| s.w);
-        let stored = style.get("fontSize").and_then(|v| v.strip_suffix("vw")?.parse::<f64>().ok()).map(|vw| vw / 100.0 * dm_w);
-        stored.or_else(|| d.live.rects.blocks.iter().find(|b| b.index == t.block).and_then(|b| b.font_px))
-    });
-    TextCtx { sel, editing: editing.is_some(), state: editing.unwrap_or_default(), style, px }
-}
-
-fn target_args(t: &TextCtx) -> Value {
-    t.sel.as_ref().map_or(json!({}), |s| json!({ "target": { "slide": s.slide, "block": s.block } }))
+fn target_args(sel: Option<&SelectedBlock>) -> Value {
+    sel.map_or_else(|| json!({}), |s| json!({ "target": { "slide": s.slide, "block": s.block } }))
 }
 
 fn font_families(app: &LythosApp) -> Vec<String> {
-    let css =
-        app.session.active().and_then(|d| d.archive.get("fonts.css")).map(|e| String::from_utf8_lossy(&e.bytes).into_owned()).unwrap_or_default();
+    let Some(entry) = app.session.active().and_then(|d| d.archive.get("fonts.css")) else { return Vec::new() };
+    let css = String::from_utf8_lossy(&entry.bytes);
     let mut out: Vec<String> = Vec::new();
     for part in css.split("font-family:").skip(1) {
         let name: String = part.trim_start().trim_start_matches(['\'', '"']).chars().take_while(|c| *c != '\'' && *c != '"' && *c != ';').collect();
@@ -291,34 +254,35 @@ fn font_families(app: &LythosApp) -> Vec<String> {
 }
 
 fn font_group(app: &mut LythosApp, ui: &mut Ui) {
-    let tc = text_ctx(app);
-    let on = tc.sel.is_some() && !tc.editing;
-    let inline = match (&tc.sel, tc.editing) {
-        (_, true) => app.editing.as_ref().is_some_and(|e| matches!(e.kind, Kind::Title | Kind::Text | Kind::Html)),
-        (Some(t), false) => matches!(t.kind, Kind::Title | Kind::Text),
-        _ => false,
+    let sel = app.selected_block();
+    let editing = app.editing.is_some();
+    let on = sel.is_some() && !editing;
+    let st = app.editing.as_ref().map(|e| e.state).unwrap_or_default();
+    let inline = match app.editing.as_ref() {
+        Some(e) => matches!(e.kind, Kind::Title | Kind::Text | Kind::Html),
+        None => sel.as_ref().is_some_and(|t| matches!(t.kind, Kind::Title | Kind::Text)),
     };
-    let families = font_families(app);
-    let family = tc
-        .style
-        .get("fontFamily")
-        .map(|f| f.trim_matches(['\'', '"']).split(',').next().unwrap_or("").trim_matches(['\'', '"']).to_owned())
-        .unwrap_or_default();
-    let args = target_args(&tc);
+    let size = sel.as_ref().and_then(|t| app.session.active()?.font_px(t.slide, t.block)).map_or(0.0, f64::round);
+    let family = sel
+        .as_ref()
+        .and_then(|t| app.session.block(t.slide, t.block)?.style_value("fontFamily"))
+        .map(crate::format::first_family)
+        .unwrap_or_default()
+        .to_owned();
+    let args = target_args(sel.as_ref());
     let mut cmd: Option<(&'static str, Value)> = None;
     group(ui, |ui| {
         rows(ui, |ui| {
             ui.horizontal(|ui| {
                 dropdown(ui, "Font", &family, 130.0, on, |ui| {
-                    for f in &families {
-                        if ui.button(f).clicked() {
+                    for f in font_families(app) {
+                        if ui.button(&f).clicked() {
                             cmd = Some(("format.font", json!({ "target": args["target"], "family": f })));
                             ui.close();
                         }
                     }
                 });
-                let px = tc.px.map_or(0.0, f64::round);
-                if let Some(v) = spinner(ui, "size", "Font size", px, 2.0, "", 46.0).filter(|_| on) {
+                if let Some(v) = spinner(ui, "size", "Font size", size, 2.0, "", 46.0).filter(|_| on) {
                     cmd = Some(("format.size", json!({ "target": args["target"], "px": v })));
                 }
                 if icon_toggle(ui, Icon::FontGrow, "Grow font", on, false).clicked() {
@@ -329,22 +293,29 @@ fn font_group(app: &mut LythosApp, ui: &mut Ui) {
                 }
             });
             ui.horizontal(|ui| {
-                let st = tc.state;
-                let marks: [(Icon, &str, &str, bool); 6] = [
-                    (Icon::Bold, "bold", if cfg!(target_os = "macos") { "Bold (⌘B)" } else { "Bold (Ctrl+B)" }, st.bold),
-                    (Icon::Italic, "italic", if cfg!(target_os = "macos") { "Italic (⌘I)" } else { "Italic (Ctrl+I)" }, st.italic),
-                    (Icon::Underline, "underline", if cfg!(target_os = "macos") { "Underline (⌘U)" } else { "Underline (Ctrl+U)" }, st.underline),
-                    (Icon::Superscript, "sup", "Superscript", st.sup),
-                    (Icon::Subscript, "sub", "Subscript", st.sub),
-                    (Icon::Strikethrough, "strike", "Strikethrough", st.strike),
+                let marks = [
+                    (Icon::Bold, "format.bold", if cfg!(target_os = "macos") { "Bold (⌘B)" } else { "Bold (Ctrl+B)" }, st.bold),
+                    (Icon::Italic, "format.italic", if cfg!(target_os = "macos") { "Italic (⌘I)" } else { "Italic (Ctrl+I)" }, st.italic),
+                    (
+                        Icon::Underline,
+                        "format.underline",
+                        if cfg!(target_os = "macos") { "Underline (⌘U)" } else { "Underline (Ctrl+U)" },
+                        st.underline,
+                    ),
+                    (Icon::Superscript, "format.sup", "Superscript", st.sup),
+                    (Icon::Subscript, "format.sub", "Subscript", st.sub),
+                    (Icon::Strikethrough, "format.strike", "Strikethrough", st.strike),
                 ];
-                for (icon, mark, tip, active) in marks {
+                for (icon, command, tip, active) in marks {
                     if icon_toggle(ui, icon, tip, inline, active).clicked() {
-                        cmd = Some(if tc.editing { ("exec", json!({ "cmd": mark })) } else { (mark_command(mark), args.clone()) });
+                        if editing {
+                            app.edit_exec(command.trim_start_matches("format."));
+                        } else {
+                            cmd = Some((command, args.clone()));
+                        }
                     }
                 }
-                // The bar shows the colour the button will give; the arrow chooses another.
-                let can = on || (tc.editing && inline);
+                let can = on || (editing && inline);
                 let last = app.ui.text_colour.clone().unwrap_or_else(|| "var(--ink)".to_owned());
                 let bar = crate::colour::shown(app, &last).unwrap_or(Color32::from_rgb(0x1D, 0x1A, 0x17));
                 let (main, arrow) = lythos_chrome::widgets::color_split(ui, Icon::FontColor, "Text colour", bar, can);
@@ -361,20 +332,20 @@ fn font_group(app: &mut LythosApp, ui: &mut Ui) {
                     if !v.is_empty() {
                         app.ui.text_colour = Some(v.clone());
                     }
-                    cmd = Some(if tc.editing {
-                        ("exec", json!({ "cmd": "colour", "value": v }))
+                    if editing {
+                        app.edit_colour(&v);
                     } else if v.is_empty() {
-                        ("block.style", json!({ "target": args["target"], "unset": ["color"] }))
+                        cmd = Some(("block.style", json!({ "target": args["target"], "unset": ["color"] })));
                     } else {
-                        ("format.colour", json!({ "target": args["target"], "value": v }))
-                    });
+                        cmd = Some(("format.colour", json!({ "target": args["target"], "value": v })));
+                    }
                 }
                 if icon_toggle(
                     ui,
                     Icon::Equation,
                     if cfg!(target_os = "macos") { "Inline maths (⌘M)" } else { "Inline maths (Ctrl+M)" },
                     inline,
-                    tc.state.maths,
+                    st.maths,
                 )
                 .clicked()
                 {
@@ -387,47 +358,30 @@ fn font_group(app: &mut LythosApp, ui: &mut Ui) {
         });
     });
     if let Some((id, p)) = cmd {
-        if id == "exec" {
-            match p["value"].as_str() {
-                Some(v) => app.edit_colour(v),
-                None => app.edit_exec(p["cmd"].as_str().unwrap_or("")),
-            }
-        } else {
-            run(app, id, p);
-        }
-    }
-}
-
-fn mark_command(mark: &str) -> &'static str {
-    match mark {
-        "bold" => "format.bold",
-        "italic" => "format.italic",
-        "underline" => "format.underline",
-        "strike" => "format.strike",
-        "sup" => "format.sup",
-        _ => "format.sub",
+        app.run(id, p);
     }
 }
 
 fn paragraph_group(app: &mut LythosApp, ui: &mut Ui) {
-    let tc = text_ctx(app);
-    let on = tc.sel.is_some() && !tc.editing;
-    let args = target_args(&tc);
-    let cur = tc.style.get("textAlign").map_or("left", String::as_str).to_owned();
-    let lh = tc.style.get("lineHeight").cloned().unwrap_or_else(|| "1.12".into());
-    let bal = tc.style.get("textWrap").is_some_and(|v| v == "balance");
+    let sel = app.selected_block();
+    let on = sel.is_some() && app.editing.is_none();
+    let st = app.editing.as_ref().map(|e| e.state).unwrap_or_default();
+    let args = target_args(sel.as_ref());
+    let block = sel.as_ref().and_then(|t| app.session.block(t.slide, t.block));
+    let cur = block.and_then(|b| b.style_value("textAlign")).unwrap_or("left");
+    let lh = block.and_then(|b| b.style_value("lineHeight")?.parse().ok()).unwrap_or(1.12);
+    let bal = block.and_then(|b| b.style_value("textWrap")) == Some("balance");
     let mut cmd: Option<(&'static str, Value)> = None;
-    // Lists: at the caret while text is being edited, otherwise the selected paragraph as a whole.
     let lists_on = match app.editing.as_ref() {
         Some(e) => matches!(e.kind, Kind::Text | Kind::Html),
-        None => tc.sel.as_ref().is_some_and(|t| t.kind == Kind::Text),
+        None => sel.as_ref().is_some_and(|t| t.kind == Kind::Text),
     };
     let mut list: Option<bool> = None;
     group(ui, |ui| {
         rows(ui, |ui| {
             ui.horizontal(|ui| {
                 for (icon, ordered, tip, active) in
-                    [(Icon::Bullets, false, "Bullets", tc.state.bullets), (Icon::Numbering, true, "Numbering", tc.state.numbering)]
+                    [(Icon::Bullets, false, "Bullets", st.bullets), (Icon::Numbering, true, "Numbering", st.numbering)]
                 {
                     if icon_toggle(ui, icon, tip, lists_on, active).clicked() {
                         list = Some(ordered);
@@ -442,7 +396,7 @@ fn paragraph_group(app: &mut LythosApp, ui: &mut Ui) {
                 }
             });
             ui.horizontal(|ui| {
-                if let Some(v) = spinner(ui, "lh", "Line height", lh.parse().unwrap_or(1.12), 0.04, "", 60.0).filter(|_| on) {
+                if let Some(v) = spinner(ui, "lh", "Line height", lh, 0.04, "", 60.0).filter(|_| on) {
                     cmd = Some(("format.line_height", json!({ "target": args["target"], "value": v })));
                 }
                 if small_button(ui, Icon::LineSpacing, "Balance", on, bal).on_hover_text("Balance the lines of a heading").clicked() {
@@ -452,7 +406,7 @@ fn paragraph_group(app: &mut LythosApp, ui: &mut Ui) {
         });
     });
     if let Some((id, p)) = cmd {
-        run(app, id, p);
+        app.run(id, p);
     }
     if let Some(ordered) = list {
         app.toggle_list(ordered);
@@ -477,7 +431,7 @@ fn insert_group(app: &mut LythosApp, ui: &mut Ui) {
     let ready = ready(app);
     group(ui, |ui| {
         if big_button(ui, Icon::TextBox, "Text", ready).clicked() {
-            run(app, "insert.text", json!({ "kind": "text", "free": true }));
+            app.run("insert.text", json!({ "kind": "text", "free": true }));
         }
         if big_button(ui, Icon::Equation, "Equation", ready).clicked() {
             app.insert_equation();
@@ -496,12 +450,11 @@ fn insert_group(app: &mut LythosApp, ui: &mut Ui) {
     });
 }
 
-/// Four block styles as tiles: Tag, Title, Paragraph, maths.
 fn styles_group(app: &mut LythosApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
-    let tc = text_ctx(app);
-    let cur = tc.sel.as_ref().map(|s| s.kind);
-    let can = tc.sel.is_some() && !tc.editing && !matches!(cur, Some(Kind::Tex | Kind::Img));
+    let sel = app.selected_block();
+    let cur = sel.as_ref().map(|s| s.kind);
+    let can = sel.is_some() && app.editing.is_none() && !matches!(cur, Some(Kind::Tex | Kind::Img));
     let mut pick: Option<&str> = None;
     group(ui, |ui| {
         ui.vertical(|ui| {
@@ -567,8 +520,8 @@ fn styles_group(app: &mut LythosApp, ui: &mut Ui) {
             }
         }
         Some(k) => {
-            let a = target_args(&tc);
-            run(app, "block.kind", json!({ "target": a["target"], "kind": k }));
+            let a = target_args(sel.as_ref());
+            app.run("block.kind", json!({ "target": a["target"], "kind": k }));
         }
         None => {}
     }
@@ -592,8 +545,6 @@ fn arrange_group(app: &mut LythosApp, ui: &mut Ui) {
     });
 }
 
-// ---------------------------------------------------------------- Insert
-
 fn insert(app: &mut LythosApp, ui: &mut Ui) {
     let ready = ready(app);
     let scene = app.session.active().is_some_and(|d| d.level >= lythos_model::Level::Scene);
@@ -615,7 +566,7 @@ fn insert(app: &mut LythosApp, ui: &mut Ui) {
         }
         rows(ui, |ui| {
             if small_button(ui, Icon::AddAnimation, "Continue card", ready && scene, false).clicked() {
-                run(app, "shot.continue", json!({}));
+                app.run("shot.continue", json!({}));
             }
             if small_button(ui, Icon::DuplicateSlide, "Duplicate", ready && scene, false).clicked() {
                 app.slide_command("shot.duplicate");
@@ -630,7 +581,7 @@ fn insert(app: &mut LythosApp, ui: &mut Ui) {
             (Icon::TextBox, "Text Box", "text", true),
         ] {
             if big_button(ui, icon, label, ready).clicked() {
-                run(app, "insert.text", json!({ "kind": kind, "free": free }));
+                app.run("insert.text", json!({ "kind": kind, "free": free }));
             }
         }
     });
@@ -684,7 +635,7 @@ fn insert(app: &mut LythosApp, ui: &mut Ui) {
         if big_button(ui, Icon::Pin, "3D Label", can).on_hover_text("Click the stage to place it").clicked() {
             begin_label(app);
         }
-        let can_link = ready && text_target(app).is_some_and(|x| matches!(x.kind, Kind::Title | Kind::Text));
+        let can_link = ready && app.selected_block().is_some_and(|x| matches!(x.kind, Kind::Title | Kind::Text));
         if big_button(ui, Icon::Link, "Link", can_link).on_hover_text("Select a title or paragraph first").clicked() {
             app.ui.link = Some(String::new());
         }
@@ -698,24 +649,22 @@ fn format_pane_button(app: &mut LythosApp, ui: &mut Ui) {
     }
 }
 
-/// Box Format: add or remove an item, open the pane.
 fn box_format(app: &mut LythosApp, ui: &mut Ui) {
-    let Some(t) = crate::pane::target(app) else { return };
+    let Some(t) = app.selected_block() else { return };
     let target = json!({ "slide": t.slide, "block": t.block });
     group(ui, |ui| {
         if big_button(ui, Icon::Plus, "Add\nitem", true).clicked() {
-            run(app, "box.item_add", json!({ "target": target }));
+            app.run("box.item_add", json!({ "target": target }));
         }
         if big_button(ui, Icon::DeleteSlide, "Remove\nitem", true).clicked() {
-            run(app, "box.item_remove", json!({ "target": target }));
+            app.run("box.item_remove", json!({ "target": target }));
         }
         format_pane_button(app, ui);
     });
 }
 
-/// Picture Format: replace, alt text, open the pane.
 fn picture_format(app: &mut LythosApp, ui: &mut Ui) {
-    if crate::pane::target(app).is_none() {
+    if app.selected_block().is_none() {
         return;
     }
     group(ui, |ui| {
@@ -725,8 +674,6 @@ fn picture_format(app: &mut LythosApp, ui: &mut Ui) {
         format_pane_button(app, ui);
     });
 }
-
-// ---------------------------------------------------------------- Design, View
 
 fn design(app: &mut LythosApp, ui: &mut Ui) {
     crate::scene::palette(app, ui);

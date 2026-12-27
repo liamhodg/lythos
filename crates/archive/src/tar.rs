@@ -1,12 +1,8 @@
-//! Raw POSIX ustar reading and writing. Policy (paths, duplicates, wrapper folders) lives in
-//! `archive.rs`; this module only knows the byte format.
-
 use crate::{ArchiveError, MAX_ARCHIVE_BYTES, MAX_MEMBER_BYTES, MAX_MEMBERS};
 use std::ops::Range;
 
 const BLOCK: usize = 512;
 
-/// One header as read, with its data located in the input.
 pub(crate) struct RawMember {
     /// The member name; `None` when the bytes are not UTF-8.
     pub name: Option<String>,
@@ -156,8 +152,6 @@ pub(crate) fn read_members(bytes: &[u8]) -> Result<Vec<RawMember>, ArchiveError>
     Ok(out)
 }
 
-// ------------------------------------------------------------------------------------ writing
-
 fn put_octal(field: &mut [u8], value: u64) {
     let digits = field.len() - 1;
     let s = format!("{value:0digits$o}");
@@ -219,7 +213,6 @@ pub(crate) fn write_member(out: &mut Vec<u8>, path: &str, data: &[u8], mtime: u6
     let (prefix, name) = match split_ustar(pb) {
         Some(p) => p,
         None => {
-            // pax extended header carrying the full path.
             let body = {
                 let content = format!(" path={path}\n");
                 let mut len = content.len() + 1;

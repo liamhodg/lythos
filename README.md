@@ -51,7 +51,9 @@ On any platform you'll need:
   the Chromium Embedded Framework, which is a few hundred megabytes)
 
 Set `CEF_PATH` to a folder somewhere permanent if you don't want to re-download Chromium every time
-you do a clean build.
+you do a clean build, and run `python3 tools/fetch_cef.py` once to populate it (the upstream
+`download-cef` 2.3.2 build script hits a 10 MiB limit on Spotify's CEF index when `CEF_PATH` is
+empty).
 
 ### macOS
 
@@ -59,6 +61,7 @@ you do a clean build.
 xcode-select --install
 brew install cmake ninja
 export CEF_PATH="$HOME/.local/share/cef"
+python3 tools/fetch_cef.py
 cargo run --release --locked -p lythos --bin lythos-bundle
 ```
 
@@ -74,6 +77,7 @@ On Debian or Ubuntu (swap in the equivalent packages on other distros):
 ```bash
 sudo apt install build-essential pkg-config cmake ninja-build git curl libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libvulkan-dev mesa-vulkan-drivers libgtk-3-dev libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libgbm1 libasound2 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libxss1 libxtst6 libpango-1.0-0 libcairo2
 export CEF_PATH="$HOME/.local/share/cef"
+python3 tools/fetch_cef.py
 cargo build --release --locked -p lythos
 cargo run --release --locked -p lythos --bin lythos-bundle
 ```
@@ -89,6 +93,7 @@ Install [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads
 
 ```powershell
 $env:CEF_PATH = "$env:USERPROFILE\.local\share\cef"
+python tools/fetch_cef.py
 cargo build --release --locked -p lythos
 cargo run --release --locked -p lythos --bin lythos-bundle
 ```

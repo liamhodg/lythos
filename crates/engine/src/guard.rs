@@ -1,7 +1,4 @@
-//! What the chat may not do to a deck: put words on it that the user cannot edit, or style them so
-//! that the colour and size controls no longer reach them. Animation and drawing are its to write,
-//! in CSS, SVG, canvas or scene code, as long as the words come from the editor's own blocks and
-//! labels. Only what is new counts; what the deck already holds is left alone.
+//! Chat edits must leave new text editable and its colour and size under editor control.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -11,7 +8,6 @@ use lythos_model::{Block, DeckText, replace_inline};
 /// Style properties that only the editor's own controls may set on text.
 const OWNED: [&str; 6] = ["color", "-webkit-text-fill-color", "font", "font-size", "font-family", "zoom"];
 
-/// LaTeX commands that fix a colour or a size.
 const TEX: [&str; 15] = [
     "color",
     "textcolor",
@@ -44,7 +40,6 @@ const PAINTED: [(&str, &str); 6] = [
 /// writing words of its own is not.
 const SINKS: [&str; 5] = [".innerHTML", ".innerText", ".textContent", "insertAdjacentHTML(", "createTextNode("];
 
-/// Each tag of `html`: where it is, and its name in lower case (closing tags are left out).
 pub(crate) fn tags(html: &str) -> Vec<(Range<usize>, String)> {
     let b = html.as_bytes();
     let mut out = Vec::new();
@@ -72,7 +67,6 @@ pub(crate) fn tags(html: &str) -> Vec<(Range<usize>, String)> {
     out
 }
 
-/// The value of attribute `name` within one tag, and where the whole attribute sits in it.
 pub(crate) fn attribute<'a>(tag: &'a str, name: &str) -> Option<(Range<usize>, &'a str)> {
     let low = tag.to_ascii_lowercase();
     let mut from = 0;
@@ -134,7 +128,6 @@ pub fn drop_inline(html: &str, props: &[&str]) -> String {
     out
 }
 
-/// One broken rule: what to tell the chat, and the piece of the deck it is about.
 type Problem = (String, String);
 
 fn tex_problems(tex: &str, out: &mut Vec<Problem>) {
@@ -217,7 +210,6 @@ fn new_ones(before: Vec<Problem>, after: Vec<Problem>) -> Vec<String> {
     out
 }
 
-/// What is wrong in a new piece of slide markup, given the markup it replaces.
 pub fn markup_problems(before: &str, after: &str) -> Vec<String> {
     let (mut a, mut b) = (Vec::new(), Vec::new());
     html_problems(before, &mut a);
@@ -225,7 +217,6 @@ pub fn markup_problems(before: &str, after: &str) -> Vec<String> {
     new_ones(a, b)
 }
 
-/// What is wrong in a new LaTeX source, given the one it replaces.
 pub fn equation_problems(before: &str, after: &str) -> Vec<String> {
     let (mut a, mut b) = (Vec::new(), Vec::new());
     tex_problems(before, &mut a);
@@ -233,12 +224,10 @@ pub fn equation_problems(before: &str, after: &str) -> Vec<String> {
     new_ones(a, b)
 }
 
-/// What an edit to the slides' text brought in that is not allowed.
 pub fn deck_problems(before: &DeckText, after: &DeckText) -> Vec<String> {
     new_ones(deck_all(before), deck_all(after))
 }
 
-/// Whether a piece of text has words in it, once any markup and `${…}` is set aside.
 fn has_words(s: &str) -> bool {
     let (mut tag, mut hole, mut run) = (false, 0u32, 0);
     let mut chars = s.chars().peekable();
@@ -258,7 +247,6 @@ fn has_words(s: &str) -> bool {
     false
 }
 
-/// The string literals of the statement that `code` starts in the middle of.
 fn literals(code: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut chars = code.char_indices();
@@ -281,7 +269,6 @@ fn literals(code: &str) -> Vec<&str> {
     out
 }
 
-/// The words that code writes into the page itself.
 fn written_words(code: &str) -> HashSet<&str> {
     let mut out = HashSet::new();
     for sink in SINKS {
@@ -321,7 +308,6 @@ fn code_problems(old: &str, new: &str) -> Vec<String> {
     out
 }
 
-/// The contents of every `<name>…</name>` of a page, and the page without them or its comments.
 fn split_out<'a>(page: &'a str, name: &str) -> (Vec<&'a str>, String) {
     let low = page.to_ascii_lowercase();
     let (open, close) = (format!("<{name}"), format!("</{name}"));
@@ -337,8 +323,6 @@ fn split_out<'a>(page: &'a str, name: &str) -> (Vec<&'a str>, String) {
     (inside, outside)
 }
 
-/// What a page holds that bears on its words: the text between its tags, the text styling in its
-/// stylesheets and `style` attributes, and its scripts.
 fn page_parts(page: &str) -> (Vec<String>, Vec<String>, String) {
     let mut bare = String::new();
     let mut rest = page;

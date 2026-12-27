@@ -1,9 +1,4 @@
-//! Equations in the interface: the LaTeX panel with completion
-//! and templates, typesetting through the stage page, inline maths, and macros.
-//!
-//! KaTeX runs in the stage page, so typesetting is a round trip over the bridge: `tex.render` out,
-//! `tex.result` back. A formula that typesets cleanly goes to the engine as `block.tex` with the
-//! HTML the page produced; an incomplete expression leaves the preview intact.
+//! The page renders KaTeX asynchronously. Invalid input keeps the last successful preview.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -27,21 +22,18 @@ use crate::tex_commands::COMMANDS;
 use crate::theme::{self, Tokens};
 use crate::toast::Toast;
 
-/// Height of the LaTeX panel when it opens.
 pub const PANEL_HEIGHT: f32 = 80.0;
 const PANEL_INSET: i8 = 6;
 const HEADER_HEIGHT: f32 = 20.0;
 const ACTIONS_WIDTH: f32 = 140.0;
 const COLUMN_GAP: f32 = 12.0;
 
-/// Typing within this long of the last typeset formula joins its undo step.
 const BURST: Duration = Duration::from_secs(1);
 
 // Keep the bridge responsive to every edit. Only the presentation of a parse
 // failure waits for a pause, since unfinished commands are normal while typing.
 const HINT_DELAY: Duration = Duration::from_millis(850);
 
-/// Current render state, including timing for diagnostics and automation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     Idle,
@@ -50,7 +42,6 @@ pub enum Status {
     Err { message: String, pos: Option<usize>, len: usize },
 }
 
-/// The formula being edited in the LaTeX panel.
 #[derive(Clone, Debug)]
 pub struct Latex {
     pub slide: usize,
@@ -61,30 +52,21 @@ pub struct Latex {
     pub status: Status,
     parse_error_at: Option<Instant>,
     pub height: f32,
-    /// The source last sent for typesetting.
     sent: String,
-    /// The request waiting for its answer.
     in_flight: Option<u64>,
-    /// When a clean render last reached the engine, so a burst of typing is one undo step.
     last_run: Option<Instant>,
-    /// The source as it was before this frame's typing, for auto-closing brackets.
     prev: String,
     /// Where the caret was (character index).
     caret: usize,
-    /// A selection to apply on the next frame.
     select: Option<(usize, usize)>,
-    /// Take the keyboard on the next frame.
     focus: bool,
-    /// Highlighted completion row.
     pick: usize,
     /// The source is a proposal from Convert: the block changes only when accepted.
     pub converting: bool,
-    /// The newest source that typeset cleanly, with its HTML (used by Accept).
     clean: Option<(String, String)>,
 }
 
 impl Latex {
-    /// True when the source on screen is the one last typeset and nothing is waiting on the page.
     pub fn settled(&self) -> bool {
         self.in_flight.is_none() && self.source == self.sent
     }
@@ -115,31 +97,23 @@ impl Latex {
     }
 }
 
-/// What an answer from the page is for.
 #[derive(Clone, Debug)]
 enum Job {
-    /// The LaTeX panel's current source.
     Panel(String),
-    /// One distinct formula of a macro change; the key is `d|tex` or `i|tex`.
     Macro(String),
-    /// Inline maths from the popover, or from typing `$…$` (`back` characters to replace).
     Inline { tex: String, back: usize },
-    /// A formula in the text typed into the Content field, to be typeset before it is saved.
     Content(String),
 }
 
-/// A macro change waiting for every formula to be typeset again.
 #[derive(Clone, Debug)]
 pub struct MacroJob {
     pub macros: Value,
-    /// Converting the deck's hand-written formulas rather than changing macros.
     pub convert: bool,
     todo: Vec<(bool, String)>,
     done: serde_json::Map<String, Value>,
     waiting: Option<u64>,
 }
 
-/// Text from the Content field waiting for its formulas to be typeset.
 #[derive(Clone, Debug)]
 pub struct ContentJob {
     slide: usize,
@@ -150,21 +124,16 @@ pub struct ContentJob {
     waiting: usize,
 }
 
-/// A piece of what was typed: text, or a `$formula$`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Part {
     Text(String),
     Tex(String),
 }
 
-/// The text of a block as the Content field shows it: each inline equation as `$source$`, not
-/// as the markup that draws it.
 pub fn to_source(html: &str) -> String {
     lythos_model::replace_inline(html, |tex| Some(format!("${tex}$")))
 }
 
-/// Split typed text into text and `$formulas$`. A formula is `$` then something that neither
-/// starts nor ends with a space, then `$`: so "costs $5 or $6" stays text.
 pub fn split_dollars(text: &str) -> Vec<Part> {
     let chars: Vec<char> = text.chars().collect();
     let (mut parts, mut cur, mut i) = (Vec::new(), String::new(), 0);
@@ -191,7 +160,6 @@ pub fn split_dollars(text: &str) -> Vec<Part> {
     parts
 }
 
-/// The small editor for inline maths in Text edit.
 #[derive(Clone, Debug, Default)]
 pub struct Popover {
     pub source: String,
@@ -216,7 +184,6 @@ pub struct EqState {
     pub popover: Option<Popover>,
     /// The panel opened on the press of a double-click: the release that follows is not a click on the stage.
     pub swallow_click: bool,
-    /// The Macros dialog's text, one `\name = expansion` per line.
     pub macros_text: Option<String>,
 }
 
@@ -289,8 +256,6 @@ impl LythosApp {
         };
         self.eq.next += 1;
         let id = self.eq.next;
-        // A keystroke in the native panel is activity even when the stage
-        // itself is waiting for a key and would otherwise paint at 10 Hz.
         self.page_busy();
         let msg = StageCommand::RenderTex { id, tex, display, macros }.wire();
         self.eq.jobs.insert(id, Pending { job, page, context, editor, sent: Instant::now() });
@@ -359,7 +324,6 @@ impl LythosApp {
         }
     }
 
-    /// Open the LaTeX panel on an equation block, with the block's own source.
     pub fn open_latex(&mut self, slide: usize, block: usize) {
         if self.edits_locked() {
             return;
@@ -377,7 +341,6 @@ impl LythosApp {
         self.run("select.set", json!({ "targets": [{ "kind": "block", "slide": slide, "block": block }] }));
     }
 
-    /// Insert > Equation: a display equation after the selected block, with the panel open.
     pub fn insert_equation(&mut self) {
         if !self.commit_drafts() {
             return;
@@ -389,8 +352,6 @@ impl LythosApp {
         }
     }
 
-    /// Convert on a hand-written equation: the proposed LaTeX opens in the panel, and the block
-    /// changes only when the user accepts.
     pub fn convert_equation(&mut self, slide: usize, block: usize) {
         let Some(r) = self.run("equation.convert", json!({ "target": { "slide": slide, "block": block } })) else { return };
         let tex = r["tex"].as_str().unwrap_or("").to_owned();
@@ -402,7 +363,6 @@ impl LythosApp {
         self.eq.latex = Some(Latex::new(d.context(), slide, block, tex, String::new(), true));
     }
 
-    /// Accept a Convert proposal: the block becomes an equation.
     pub fn accept_conversion(&mut self) {
         let Some(l) = self.eq.latex.as_ref() else { return };
         let Some((tex, html)) = l.clean.clone().filter(|(t, _)| *t == l.source) else {
@@ -423,7 +383,7 @@ impl LythosApp {
     }
 
     pub fn copy_latex(&mut self, ctx: &egui::Context) {
-        let src = match (&self.eq.latex, crate::format::text_target(self)) {
+        let src = match (&self.eq.latex, self.selected_block()) {
             (Some(l), _) => Some(l.source.clone()),
             (None, Some(t)) => self.session.block(t.slide, t.block).and_then(|b| b.tex.clone()),
             _ => None,
@@ -437,12 +397,10 @@ impl LythosApp {
         }
     }
 
-    /// Per-frame equation work: send the panel's source for typesetting when it changed.
     pub fn equation_pump(&mut self) {
         self.equation_pump_at(Instant::now());
     }
 
-    /// The host may drive deadlines with the same clock as its event loop.
     pub fn equation_pump_at(&mut self, now: Instant) {
         let expired: Vec<_> =
             self.eq.jobs.iter().filter(|(_, p)| now.saturating_duration_since(p.sent) >= TYPESET_TIMEOUT).map(|(id, _)| *id).collect();
@@ -535,7 +493,6 @@ impl LythosApp {
         let Some((_, page)) = self.live else { return };
         match r.outcome {
             Ok(html) => {
-                // The typed `$tex$` stays a step of its own: undo once restores the literal text.
                 if !self.commit_burst() {
                     return;
                 }
@@ -551,7 +508,6 @@ impl LythosApp {
         }
     }
 
-    /// `$source$` was typed in Text edit.
     pub fn on_dollar(&mut self, tex: String, back: usize) {
         if self.editing.is_none() {
             return;
@@ -563,7 +519,6 @@ impl LythosApp {
         self.tex_request(Job::Inline { tex: tex.clone(), back }, &tex, false);
     }
 
-    /// Ctrl/Cmd+M in Text edit: a small editor for inline maths at the caret.
     pub fn open_inline_popover(&mut self) {
         if self.edits_locked() {
             return;
@@ -573,7 +528,6 @@ impl LythosApp {
         }
     }
 
-    /// The popover's Enter: typeset and insert at the caret.
     pub fn commit_inline_popover(&mut self) {
         let Some(p) = self.eq.popover.as_ref() else { return };
         let tex = p.source.clone();
@@ -584,10 +538,6 @@ impl LythosApp {
         self.tex_request(Job::Inline { tex, back: 0 }, &p.source.clone(), false);
     }
 
-    // ------------------------------------------------------------ macros
-
-    /// The Content field was changed: formulas written as `$…$` are typeset first, then the text
-    /// is saved as one change. Text without any is saved at once.
     pub fn commit_content(&mut self, slide: usize, block: usize, kind: Kind, source: &str) {
         self.eq.cancel_content();
         let cmd = if kind == Kind::Html { "block.html" } else { "block.text" };
@@ -650,7 +600,6 @@ impl LythosApp {
         }
     }
 
-    /// When every formula has its picture: build the block's markup and save it.
     fn content_finish(&mut self) {
         let Some(job) = self.eq.content_job.as_ref() else { return };
         if job.waiting > 0 {
@@ -668,8 +617,6 @@ impl LythosApp {
         self.run(job.cmd, json!({ "target": { "slide": job.slide, "block": job.block }, "html": html }));
     }
 
-    /// Apply new macros: every distinct formula is typeset again, then one command changes them
-    /// all as one undo step.
     pub fn apply_macros(&mut self, text: &str) {
         let mut macros = serde_json::Map::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -720,7 +667,6 @@ impl LythosApp {
         self.run("deck.macros", json!({ "macros": job.macros, "renders": job.done }));
     }
 
-    /// Replace every hand-written formula in the deck with a native equation (one undo step).
     pub fn convert_all_equations(&mut self) {
         let Some(r) = self.run("equation.convert_all", json!({})) else { return };
         let todo: Vec<(bool, String)> = r["needed"]
@@ -761,9 +707,6 @@ impl LythosApp {
     }
 }
 
-// ---------------------------------------------------------------- the source editor
-
-/// The word being typed after a backslash at `caret`, and where it starts.
 fn command_prefix(src: &str, caret: usize) -> Option<(usize, String)> {
     let chars: Vec<char> = src.chars().collect();
     let end = caret.min(chars.len());
@@ -774,7 +717,6 @@ fn command_prefix(src: &str, caret: usize) -> Option<(usize, String)> {
     (start > 0 && chars[start - 1] == '\\').then(|| (start - 1, chars[start..end].iter().collect()))
 }
 
-/// Control words that start with `prefix`, shortest first.
 fn completions(prefix: &str) -> Vec<(&'static str, &'static str)> {
     let want = format!("\\{prefix}");
     let mut v: Vec<(&str, &str)> = COMMANDS.iter().copied().filter(|(n, _)| n.starts_with(&want) && n.len() > want.len()).collect();
@@ -792,8 +734,6 @@ fn partner(c: char) -> Option<char> {
     }
 }
 
-/// After one character was typed at `at`: the closing partner to add, if any. `\left(` gets
-/// ` \right)`.
 fn auto_close(prev: &str, now: &str) -> Option<(usize, String)> {
     let (p, n): (Vec<char>, Vec<char>) = (prev.chars().collect(), now.chars().collect());
     if n.len() != p.len() + 1 {
@@ -809,12 +749,10 @@ fn auto_close(prev: &str, now: &str) -> Option<(usize, String)> {
         let close = partner(typed).unwrap_or('|');
         return Some((at + 1, format!(" \\right{close}")));
     }
-    // A brace is closed unless the next character already closes something.
     let next = n.get(at + 1).copied();
     partner(typed).filter(|_| next.is_none_or(|c| c.is_whitespace() || matches!(c, '}' | ')' | ']'))).map(|c| (at + 1, c.to_string()))
 }
 
-/// The partner of the bracket next to `caret`, as a character index.
 fn matching(src: &str, caret: usize) -> Option<(usize, usize)> {
     let chars: Vec<char> = src.chars().collect();
     let at = [caret.checked_sub(1), Some(caret)].into_iter().flatten().find(|&i| chars.get(i).is_some_and(|c| "{}()[]".contains(*c)))?;
@@ -844,7 +782,6 @@ fn matching(src: &str, caret: usize) -> Option<(usize, usize)> {
     None
 }
 
-/// Syntax colours: commands in the accent, braces dim, errors underlined.
 fn highlight(src: &str, tk: &Tokens, err: Option<(usize, usize)>, pair: Option<(usize, usize)>, size: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
     let font = egui::FontId::monospace(size);
@@ -888,7 +825,6 @@ fn err_range(status: &Status, len: usize) -> Option<(usize, usize)> {
     }
 }
 
-/// The message with KaTeX's own prefix removed and a readable position.
 pub fn error_line(status: &Status) -> String {
     match status {
         Status::Err { message, pos, .. } => {
@@ -904,8 +840,6 @@ pub fn error_line(status: &Status) -> String {
     }
 }
 
-/// Keep the parser's detail available on hover without putting raw KaTeX
-/// output or surrounding source into the panel heading.
 fn parse_hint(message: &str, pos: Option<usize>) -> String {
     let subject = if message.contains("Undefined control sequence") { "command" } else { "expression" };
     match pos {
@@ -916,7 +850,6 @@ fn parse_hint(message: &str, pos: Option<usize>) -> String {
 
 fn panel_hint(l: &Latex, ctx: &egui::Context, now: Instant) -> Option<String> {
     let Status::Err { message, pos, .. } = &l.status else { return None };
-    // An operational problem, such as a failed save, needs immediate attention.
     let Some(at) = l.parse_error_at else { return Some(message.clone()) };
     if !l.settled() {
         return None;
@@ -929,7 +862,6 @@ fn panel_hint(l: &Latex, ctx: &egui::Context, now: Instant) -> Option<String> {
     Some(parse_hint(message, *pos))
 }
 
-/// Insert `text` at the caret of the panel, selecting the first `\square` placeholder in it.
 pub fn insert_template(app: &mut LythosApp, text: &str) {
     let Some(l) = app.eq.latex.as_mut() else { return };
     let chars: Vec<char> = l.source.chars().collect();
@@ -946,7 +878,6 @@ pub fn insert_template(app: &mut LythosApp, text: &str) {
     l.focus = true;
 }
 
-/// Tab: select the next `\square` after the caret, wrapping around.
 fn next_placeholder(src: &str, caret: usize) -> Option<(usize, usize)> {
     let chars: Vec<char> = src.chars().collect();
     let hay: String = chars.iter().collect();
@@ -955,21 +886,6 @@ fn next_placeholder(src: &str, caret: usize) -> Option<(usize, usize)> {
     Some((next, next + "\\square".len()))
 }
 
-/// The LaTeX panel as a bottom overlay, for fullscreen where nothing is docked.
-pub fn overlay(app: &mut LythosApp, ctx: &egui::Context, tk: &Tokens) {
-    egui::Area::new(egui::Id::unique("lythos-latex-overlay"))
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, 0.0))
-        .show(ctx, |ui| {
-            egui::Frame::new().fill(tk.canvas).inner_margin(egui::Margin::symmetric(12, PANEL_INSET)).show(ui, |ui| {
-                ui.set_width(ctx.content_rect().width() - 24.0);
-                ui.set_height(PANEL_HEIGHT - 2.0 * f32::from(PANEL_INSET));
-                panel_body(app, ui, tk);
-            });
-        });
-}
-
-/// The LaTeX panel, in place of the bottom strip.
 pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     let Some(height) = app.eq.latex.as_ref().map(|l| l.height) else { return };
     egui::Panel::bottom("lythos-latex-strip")
@@ -980,7 +896,6 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
         .show(ui, |ui| panel_body(app, ui, tk));
 }
 
-/// Place the source and preview headings on the same line.
 fn panel_body(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     let width = ui.available_width();
     let preview_w = (width * 0.22).clamp(128.0, 270.0);
@@ -1001,8 +916,6 @@ fn panel_body(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
             });
             preview(app, ui, tk);
         });
-        // Actions have their own horizontal space, even at minimum height.
-        // Align their centres with the two fields, below the heading.
         ui.allocate_ui_with_layout(vec2(ACTIONS_WIDTH, h), column, |ui| {
             ui.set_width(ACTIONS_WIDTH);
             ui.add_space(HEADER_HEIGHT + ui.spacing().item_spacing.y);
@@ -1097,7 +1010,6 @@ fn panel_editor(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     if app.eq.swallow_click && ctx.input(|i| i.pointer.primary_released()) {
         l.focus = true;
     }
-    // The caret and any selection we were asked to apply.
     let selection = l.select.take();
     if let Some((a, b)) = selection {
         let mut st = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
@@ -1135,7 +1047,6 @@ fn panel_editor(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
                 ui.add(egui::Label::new(RichText::new(message).font(theme::font(12.0)).color(tk.text_dim)).truncate())
                     .on_hover_text(error_line(&l.status));
             } else if focused && !comps.is_empty() {
-                // Suggestions share the heading so a backslash cannot resize the dock.
                 egui::ScrollArea::horizontal()
                     .min_scrolled_width(0.0)
                     .max_height(HEADER_HEIGHT)
@@ -1205,7 +1116,6 @@ fn panel_editor(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     egui::Response::clone(&out.response).labelled_by(title);
     l.focus = false;
     l.caret = out.cursor_range.map_or(l.caret, |c| c.primary.index.into());
-    // Completion accepted, or a bracket closed for the user, or Tab to the next placeholder.
     if accept && let (Some((from, _)), Some((name, _))) = (prefix.as_ref(), comps.get(l.pick)) {
         let chars: Vec<char> = l.source.chars().collect();
         let mut s: String = chars[..*from].iter().collect();
@@ -1262,9 +1172,6 @@ fn completion_items(ui: &mut egui::Ui, tk: &Tokens, comps: &[(&str, &str)], pick
     chosen
 }
 
-// ---------------------------------------------------------------- the Equation tab
-
-/// Structures the ribbon inserts: label, LaTeX with `\square` placeholders.
 pub const STRUCTURES: [(&str, &str); 10] = [
     ("Fraction", "\\frac{\\square}{\\square}"),
     ("Superscript", "^{\\square}"),
@@ -1278,7 +1185,6 @@ pub const STRUCTURES: [(&str, &str); 10] = [
     ("Cases", "\\begin{cases}\\square & \\square \\\\ \\square & \\square\\end{cases}"),
 ];
 
-/// Symbols the gallery offers, by group.
 pub const SYMBOLS: [(&str, &[&str]); 4] = [
     (
         "Greek",
@@ -1362,12 +1268,11 @@ fn glyph_of(cmd: &str) -> &'static str {
     COMMANDS.iter().find(|(n, _)| *n == cmd).map_or("", |(_, g)| *g)
 }
 
-/// The block the Equation tab is about: a selected equation block, or the one in the panel.
 pub fn equation_target(app: &LythosApp) -> Option<(usize, usize, bool)> {
     if let Some(l) = app.eq.latex.as_ref() {
         return Some((l.slide, l.block, false));
     }
-    let t = crate::format::text_target(app)?;
+    let t = app.selected_block()?;
     let b = app.session.block(t.slide, t.block)?;
     match b.kind() {
         Kind::Tex => Some((t.slide, t.block, false)),
@@ -1376,8 +1281,6 @@ pub fn equation_target(app: &LythosApp) -> Option<(usize, usize, bool)> {
     }
 }
 
-/// Run a structure or symbol: into the panel if it is open, else open the selected equation's
-/// panel first.
 pub fn use_snippet(app: &mut LythosApp, text: &str) {
     if app.eq.latex.is_none() {
         if let Some((s, b, false)) = equation_target(app) {
@@ -1389,7 +1292,6 @@ pub fn use_snippet(app: &mut LythosApp, text: &str) {
     insert_template(app, text);
 }
 
-/// The groups of the Equation tab.
 pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
     use lythos_chrome::icons::Icon;
     use lythos_chrome::widgets::{big_button, big_button_ex, group, rows, small_button, spinner};
@@ -1401,15 +1303,8 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
     let (display, boxed, size_px) = target
         .and_then(|(s, b, _)| {
             let d = app.session.active()?;
-            let blk = d.block(s, b).cloned()?;
-            let dm_w = d.stage.as_ref().and_then(|x| x.stage.as_ref()).map_or(1600.0, |x| x.w);
-            let px = blk
-                .style
-                .as_ref()
-                .and_then(|m| m.get("fontSize"))
-                .and_then(|v| v.strip_suffix("vw")?.parse::<f64>().ok())
-                .map(|vw| vw / 100.0 * dm_w)
-                .or_else(|| d.live.rects.blocks.iter().find(|r| r.index == b).and_then(|r| r.font_px));
+            let blk = d.block(s, b)?;
+            let px = d.font_px(s, b);
             Some((blk.display.unwrap_or(true), blk.tex.as_deref().is_some_and(|t| t.trim_start().starts_with("\\boxed{")), px))
         })
         .unwrap_or((true, false, None));
@@ -1505,14 +1400,14 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
         });
     });
     group(ui, |ui| {
-        let cur = target.and_then(|(s, b, _)| app.session.block(s, b)?.style.as_ref()?.get("textAlign").cloned()).unwrap_or_default();
+        let centred = target.and_then(|(s, b, _)| app.session.block(s, b)?.style_value("textAlign")) == Some("center");
         rows(ui, |ui| {
-            if small_button(ui, Icon::AlignLeft, "Align left", live, cur != "center").clicked()
+            if small_button(ui, Icon::AlignLeft, "Align left", live, !centred).clicked()
                 && let Some((s, b, _)) = target
             {
                 app.run("format.align", json!({ "target": { "slide": s, "block": b }, "value": "left" }));
             }
-            if small_button(ui, Icon::AlignCenter, "Align centre", live, cur == "center").clicked()
+            if small_button(ui, Icon::AlignCenter, "Align centre", live, centred).clicked()
                 && let Some((s, b, _)) = target
             {
                 app.run("format.align", json!({ "target": { "slide": s, "block": b }, "value": "center" }));
@@ -1568,7 +1463,6 @@ fn set_display(app: &mut LythosApp, slide: usize, block: usize, display: bool) {
     let Some(tex) = app.session.block(slide, block).and_then(|b| b.tex.clone()) else {
         return;
     };
-    // Typeset again in the other mode; the answer arrives as a panel result for this block.
     if app.eq.latex.is_none() {
         app.open_latex(slide, block);
     }
@@ -1580,7 +1474,6 @@ fn set_display(app: &mut LythosApp, slide: usize, block: usize, display: bool) {
     app.run("block.tex", json!({ "target": { "slide": slide, "block": block }, "tex": app.eq.latex.as_ref().map(|l| l.source.clone()).unwrap_or_default(), "display": display, "html": current_inner(app, slide, block) }));
 }
 
-/// The block's stored HTML without its wrapper, for re-wrapping.
 fn current_inner(app: &LythosApp, slide: usize, block: usize) -> String {
     let h = app.session.block(slide, block).and_then(|b| b.html.clone()).unwrap_or_default();
     match (h.find('>'), h.rfind("</div>")) {
@@ -1603,7 +1496,6 @@ fn toggle_boxed(app: &mut LythosApp, boxed: bool) {
     l.prev = l.source.clone();
 }
 
-/// The Macros dialog.
 pub fn macros_dialog(app: &mut LythosApp, ctx: &egui::Context, tk: &Tokens) {
     let Some(mut text) = app.eq.macros_text.take() else { return };
     let (mut apply, mut cancel) = (false, false);
@@ -1625,7 +1517,6 @@ pub fn macros_dialog(app: &mut LythosApp, ctx: &egui::Context, tk: &Tokens) {
     }
 }
 
-/// The inline-maths popover of Text edit.
 pub fn inline_popover(app: &mut LythosApp, ctx: &egui::Context, tk: &Tokens) {
     let Some(mut p) = app.eq.popover.take() else { return };
     let (mut commit, mut cancel) = (false, false);
@@ -1662,74 +1553,59 @@ pub fn inline_popover(app: &mut LythosApp, ctx: &egui::Context, tk: &Tokens) {
     }
 }
 
-// ---------------------------------------------------------------- the Format Equation pane
-
-/// The pane's Maths tab: form, size, colour, boxed, align and the source, then position and entrance.
 pub fn pane_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, slide: usize, block: usize) {
     use lythos_chrome::widgets::segmented;
-    let Some(blk) = app.session.block(slide, block).cloned() else {
-        return;
-    };
-    let (src, display) = (blk.tex.clone().unwrap_or_default(), blk.display.unwrap_or(true));
-    let style = blk.style.clone().unwrap_or_default();
-    let dm_w = app.session.active().and_then(|d| d.stage.as_ref()).and_then(|s| s.stage.as_ref()).map_or(1600.0, |s| s.w);
-    let px = style
-        .get("fontSize")
-        .and_then(|v| v.strip_suffix("vw")?.parse::<f64>().ok())
-        .map(|vw| vw / 100.0 * dm_w)
-        .or_else(|| app.session.active().and_then(|d| d.live.rects.blocks.iter().find(|r| r.index == block).and_then(|r| r.font_px)));
+    let Some(d) = app.session.active() else { return };
+    let Some(blk) = d.block(slide, block) else { return };
+    let src = blk.tex.as_deref().unwrap_or_default();
+    let display = blk.display.unwrap_or(true);
+    let colour = blk.style_value("color").unwrap_or("#1D1A17").to_owned();
+    let centred = blk.style_value("textAlign") == Some("center");
+    let dm_w = d.stage_dimensions().w;
+    let px = d.font_px(slide, block);
+    let shown: String = if src.is_empty() { "(empty: Edit LaTeX)".into() } else { src.chars().take(240).collect() };
     let boxed = src.trim_start().starts_with("\\boxed{");
     let target = json!({ "slide": slide, "block": block });
     ui.label(RichText::new("Maths").font(theme::bold(12.0)).color(tk.text));
-    crate::pane::row(ui, tk, "Form", &mut |ui, _| {
+    crate::pane::row(ui, tk, "Form", |ui, _| {
         if let Some(i) = segmented(ui, &["Display", "Inline"], usize::from(!display), true)
             && (i == 0) != display
         {
             set_display(app, slide, block, i == 0);
         }
     });
-    crate::pane::row(ui, tk, "Size", &mut |ui, lid| {
+    crate::pane::row(ui, tk, "Size", |ui, lid| {
         let mut v = px.unwrap_or(0.0);
         let r = ui.add(egui::DragValue::new(&mut v).range(8.0..=300.0).suffix(" px").max_decimals(0)).labelled_by(lid);
         if r.drag_stopped() || (r.lost_focus() && r.changed()) {
             app.run("format.size", json!({ "target": target, "px": v }));
         }
     });
-    crate::pane::row(ui, tk, "Scales with window", &mut |ui, _| {
+    crate::pane::row(ui, tk, "Scales with window", |ui, _| {
         let pct = px.map_or(0.0, |p| p / dm_w * 100.0);
         ui.label(RichText::new(format!("{pct:.1} % of width")).font(theme::font(12.0)).color(tk.text));
     });
-    crate::pane::row(ui, tk, "Colour", &mut |ui, _| {
-        let cur = style.get("color").cloned().unwrap_or_else(|| "#1D1A17".into());
-        let mut c = [0x1D, 0x1A, 0x17];
-        if let Some(h) = cur.strip_prefix('#').filter(|h| h.len() == 6) {
-            c = [
-                u8::from_str_radix(&h[0..2], 16).unwrap_or(0),
-                u8::from_str_radix(&h[2..4], 16).unwrap_or(0),
-                u8::from_str_radix(&h[4..6], 16).unwrap_or(0),
-            ];
-        }
-        ui.label(RichText::new(cur.to_uppercase()).font(theme::font(12.0)).color(tk.text));
+    crate::pane::row(ui, tk, "Colour", |ui, _| {
+        let mut c = crate::colour::parse_hex(&colour).unwrap_or([0x1D, 0x1A, 0x17]);
+        ui.label(RichText::new(colour.to_uppercase()).font(theme::font(12.0)).color(tk.text));
         if ui.color_edit_button_srgb(&mut c).changed() {
-            app.run("format.colour", json!({ "target": target, "value": format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]) }));
+            app.run("format.colour", json!({ "target": target, "value": crate::colour::hex(c) }));
         }
     });
-    crate::pane::row(ui, tk, "Boxed", &mut |ui, _| {
+    crate::pane::row(ui, tk, "Boxed", |ui, _| {
         if let Some(i) = segmented(ui, &["Off", "On"], usize::from(boxed), true)
             && (i == 1) != boxed
         {
             toggle_boxed_at(app, slide, block, boxed);
         }
     });
-    crate::pane::row(ui, tk, "Align", &mut |ui, _| {
-        let cur = style.get("textAlign").map_or("left", String::as_str);
-        if let Some(i) = segmented(ui, &["Left", "Centre"], usize::from(cur == "center"), true) {
+    crate::pane::row(ui, tk, "Align", |ui, _| {
+        if let Some(i) = segmented(ui, &["Left", "Centre"], usize::from(centred), true) {
             app.run("format.align", json!({ "target": target, "value": if i == 0 { "left" } else { "center" } }));
         }
     });
     ui.add_space(4.0);
     ui.label(RichText::new("Source").font(theme::bold(12.0)).color(tk.text));
-    let shown: String = if src.is_empty() { "(empty: Edit LaTeX)".into() } else { src.chars().take(240).collect() };
     egui::Frame::new().fill(tk.card).stroke(egui::Stroke::new(1.0, tk.card_border)).corner_radius(5).inner_margin(egui::Margin::same(6)).show(
         ui,
         |ui| {
@@ -1744,15 +1620,13 @@ pub fn pane_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, slide: usiz
         },
     );
     ui.add_space(6.0);
-    let t = crate::pane::target(app);
-    if let Some(t) = t {
+    if let Some(t) = app.selected_block() {
         crate::pane::position_tab(app, ui, tk, &t);
         ui.add_space(4.0);
         crate::pane::entrance_tab(app, ui, tk, &t);
     }
 }
 
-/// Boxed on or off for the block at `slide`/`block`, from the pane.
 fn toggle_boxed_at(app: &mut LythosApp, slide: usize, block: usize, boxed: bool) {
     app.open_latex(slide, block);
     toggle_boxed(app, boxed);
@@ -1785,7 +1659,6 @@ mod tests {
         assert_eq!(auto_close("f", "f("), Some((2, ")".into())));
         assert_eq!(auto_close("\\left", "\\left("), Some((6, " \\right)".into())));
         assert_eq!(auto_close("ab", "abc"), None);
-        // Typing in front of text that is not a closer leaves it alone.
         assert_eq!(auto_close("x y", "x{ y").map(|c| c.1), Some("}".into()));
         assert_eq!(auto_close("xy", "x{y"), None);
     }

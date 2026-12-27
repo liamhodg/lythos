@@ -1,6 +1,4 @@
-//! Save destinations, pending completions and the window close decision.
-//! The engine owns the frozen archives and workers. This controller holds no
-//! mutable document references while the native picker or worker runs.
+//! Hold no mutable document references while the picker or save worker runs.
 use crate::{Dialog, LythosApp, Services, toast::Toast};
 use lythos_engine::{DocState, EngineError, Session, save::SaveRequest};
 
@@ -69,20 +67,6 @@ impl LythosApp {
         }
     }
 
-    /// Blocking compatibility entry point for the scripted harness. Interactive
-    /// Save commands use [Self::request_save] and collect the receipt in logic.
-    pub fn save(&mut self, as_new: bool) -> bool {
-        let Some(request) = self.save_request(as_new) else { return false };
-        let result = match request.path {
-            Some(path) => self.run("file.save_as", serde_json::json!({"path":path})),
-            None => self.run("file.save", serde_json::json!({})),
-        };
-        if result.is_some() {
-            self.bars_saved();
-        }
-        result.is_some()
-    }
-
     /// True means the job was accepted, not that disk publication succeeded.
     pub fn request_save(&mut self, as_new: bool) -> bool {
         self.schedule_save(as_new, false)
@@ -108,6 +92,7 @@ impl LythosApp {
         request.overwrite = overwrite;
         self.stash_thumbs();
         self.saves.conflict = None;
+        self.save_error = None;
         let repaint = self.saves.repaint.clone();
         if let Err(error) = self.session.start_save_with_notify(request, move || {
             if let Some(ctx) = repaint {

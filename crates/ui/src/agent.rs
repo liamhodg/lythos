@@ -1,6 +1,3 @@
-//! The coding agents the chat can run: Gemini via agy, Codex and Pi. Each is the user's own
-//! installed command, confined to the deck's working folder, with Lythos's tools over MCP.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -14,7 +11,6 @@ pub enum Agent {
     Pi,
 }
 
-/// Where the Pi extension finds Lythos.
 const PI_GUARD: &str = include_str!("pi_guard.js");
 
 impl Agent {
@@ -45,7 +41,6 @@ impl Agent {
         }
     }
 
-    /// The program: where its installer puts it, then the usual places.
     pub(crate) fn find(self) -> Option<PathBuf> {
         let exe: &[&str] = if cfg!(windows) { &[".exe", ".cmd"] } else { &[""] };
         let mut dirs = Vec::new();
@@ -80,7 +75,6 @@ impl Agent {
         })
     }
 
-    /// The agent chosen last time.
     pub(crate) fn load() -> Self {
         let said = choice_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         Self::ALL.into_iter().find(|a| a.command_name() == said.trim()).unwrap_or_default()
@@ -126,14 +120,11 @@ fn program_folders(bin: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// A TOML string.
 fn quoted(s: &str) -> String {
     Value::from(s).to_string()
 }
 
-/// What one reply needs.
 pub(crate) struct Turn<'a> {
-    /// The deck's working folder.
     pub dir: &'a Path,
     /// Folders holding attached files, which may be read.
     pub read: Vec<PathBuf>,
@@ -180,7 +171,6 @@ pub(crate) fn codex(bin: &Path, t: &Turn) -> Command {
     for i in &t.images {
         cmd.arg(format!("--image={}", i.display()));
     }
-    // The message comes on standard input.
     cmd.arg("-");
     cmd
 }
@@ -217,14 +207,12 @@ pub(crate) fn pi(bin: &Path, t: &Turn) -> std::io::Result<(Command, PathBuf)> {
     Ok((cmd, ready))
 }
 
-/// One thing an agent printed, in the chat's terms.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Said {
     Session(String),
     Text(String),
     Tool(String),
     Error(String),
-    /// The agent is about to work; its extensions are loaded by now.
     Began,
 }
 

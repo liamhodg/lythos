@@ -1,34 +1,50 @@
-//! Dragging, resizing and nudging on the stage. A gesture is one undo step from
-//! press to release: while the pointer moves the page shows a live preview (a `block.set` that
-//! never reaches the engine), and the release runs one command.
+//! Previews go straight to the page. Only release creates an undo step.
 
-use lythos_engine::{Rect, Target};
-use lythos_model::{Block, BlockBox, Kind};
+use lythos_engine::{Rect, StageDimensions, Target};
+use lythos_model::{BlockBox, Kind};
 use serde_json::json;
 
-use crate::app::LythosApp;
+use crate::app::{LythosApp, SelectedBlock};
+use crate::bridge::StageCommand;
 use crate::gesture::{self, Handle};
 
-/// What is being dragged.
-#[derive(Clone, Debug)]
-pub(crate) enum Drag {
-    Move(MoveDrag),
-    Resize(ResizeDrag),
-    Card(CardDrag),
-    Marquee(MarqueeDrag),
-}
-
-/// A box drawn from empty stage: everything it touches gets selected.
-#[derive(Clone, Debug)]
-pub(crate) struct MarqueeDrag {
-    pub start: (f64, f64),
-    pub rect: Rect,
-    /// Shift: add to what is selected.
-    pub additive: bool,
+pub(crate) struct Drag {
+    start: (f64, f64),
+    pub orig: Rect,
+    pub preview: Rect,
     pub moved: bool,
+    pub action: DragAction,
 }
 
-/// The blocks and labels the box touches.
+pub(crate) enum DragAction {
+    Move(MoveDrag),
+    Resize { target: SelectedBlock, handle: Handle, orig_font: Option<f64> },
+    Card { slide: usize },
+    Marquee { additive: bool },
+}
+
+impl Drag {
+    fn new(start: (f64, f64), orig: Rect, action: DragAction) -> Self {
+        Self { start, orig, preview: orig, moved: false, action }
+    }
+
+    pub fn resize_style(&self) -> Option<(&'static str, f64)> {
+        let DragAction::Resize { target, handle, orig_font } = self.action else { return None };
+        if handle.is_corner() && matches!(target.kind, Kind::Title | Kind::Text | Kind::Tag) {
+            Some(("fontSize", orig_font? * self.preview.w / self.orig.w))
+        } else if !target.free {
+            Some(("maxWidth", self.preview.w))
+        } else {
+            None
+        }
+    }
+}
+
+fn placement(rect: Rect, dims: StageDimensions) -> BlockBox {
+    let (x, y, w) = gesture::to_box_percent(rect, dims.w, dims.h);
+    BlockBox { x, y, w }
+}
+
 pub(crate) fn touched(rects: &lythos_engine::Rects, area: Rect) -> Vec<Target> {
     let meets = |r: &Rect| r.x < area.x + area.w && r.x + r.w > area.x && r.y < area.y + area.h && r.y + r.h > area.y;
     let mut out = Vec::new();
@@ -41,143 +57,68 @@ pub(crate) fn touched(rects: &lythos_engine::Rects, area: Rect) -> Vec<Target> {
     out
 }
 
-#[derive(Clone, Debug)]
 pub(crate) struct MoveDrag {
     pub slide: usize,
     pub block: usize,
     pub free: bool,
-    pub orig: Rect,
-    pub start: (f64, f64),
-    /// Every block of the card on show, for reordering and snapping.
     pub blocks: Vec<(usize, Rect)>,
     pub card: Option<Rect>,
-    pub preview: Rect,
     pub guides: (Option<f64>, Option<f64>),
-    /// The slot a flow block would drop into.
     pub drop: Option<usize>,
     pub detach: bool,
-    pub moved: bool,
-    /// The rest of the selection, when the block being dragged is part of one: they move with it.
     pub others: Vec<(usize, Rect)>,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct ResizeDrag {
-    pub slide: usize,
-    pub block: usize,
-    pub handle: Handle,
-    pub orig: Rect,
-    pub free: bool,
-    pub kind: Kind,
-    pub orig_font: Option<f64>,
-    pub start: (f64, f64),
-    pub preview: Rect,
-    pub moved: bool,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct CardDrag {
-    pub slide: usize,
-    pub orig: Rect,
-    pub start: (f64, f64),
-    pub preview: Rect,
-    pub moved: bool,
-}
-
-/// The stage size in stage pixels.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Dims {
-    pub w: f64,
-    pub h: f64,
-}
-
-/// The one selected block and what is known about it.
-pub(crate) struct Sel {
-    pub slide: usize,
-    pub block: usize,
-    pub free: bool,
-    pub kind: Kind,
-    pub rect: Rect,
-    pub font_px: Option<f64>,
-}
-
 impl LythosApp {
-    pub(crate) fn selected_block(&self) -> Option<Sel> {
-        let d = self.session.active()?;
-        let [Target::Block { slide, block }] = d.selection.targets.as_slice() else { return None };
-        let b = d.block(*slide, *block)?;
-        let br = d.live.rects.blocks.iter().find(|r| r.index == *block)?;
-        d.live.rects.card.filter(|c| c.slide == *slide)?;
-        Some(Sel { slide: *slide, block: *block, free: b.box_.is_some(), kind: b.kind(), rect: br.rect, font_px: br.font_px })
+    fn visible_selection(&self) -> Option<(SelectedBlock, &lythos_engine::BlockRect)> {
+        let target = self.selected_block()?;
+        let rect = self.session.active()?.live.rects.block(target.slide, target.block)?;
+        Some((target, rect))
     }
 
-    /// The handles of the selected block, with the rectangle they sit on.
-    pub(crate) fn selection_handles(&self) -> Option<(Rect, Vec<Handle>)> {
-        let s = self.selected_block()?;
-        Some((s.rect, gesture::handles_for(s.kind != Kind::Tex)))
+    pub(crate) fn selection_handles(&self) -> Option<(Rect, &'static [Handle])> {
+        let (target, r) = self.visible_selection()?;
+        Some((r.rect, gesture::handles_for(target.kind != Kind::Tex)))
     }
 
-    /// Begin a drag at a stage point, if something there can be dragged. Returns whether one began.
     pub(crate) fn begin_drag(&mut self, at: (f64, f64), handle_radius: f64) -> bool {
-        // A handle of the selected block wins over everything under it.
-        if let (Some(s), Some((rect, handles))) = (self.selected_block(), self.selection_handles())
-            && let Some(h) = gesture::hit_handle(rect, &handles, at.0, at.1, handle_radius)
+        // Handles win over anything underneath them.
+        if let Some((target, r)) = self.visible_selection()
+            && let Some(handle) = gesture::hit_handle(r.rect, gesture::handles_for(target.kind != Kind::Tex), at.0, at.1, handle_radius)
         {
-            self.drag = Some(Drag::Resize(ResizeDrag {
-                slide: s.slide,
-                block: s.block,
-                handle: h,
-                orig: rect,
-                free: s.free,
-                kind: s.kind,
-                orig_font: s.font_px,
-                start: at,
-                preview: rect,
-                moved: false,
-            }));
+            self.drag = Some(Drag::new(at, r.rect, DragAction::Resize { target, handle, orig_font: r.font_px }));
             return true;
         }
         let Some(d) = self.session.active() else { return false };
-        let rects = d.live.rects.clone();
-        match crate::bridge::hit_test(&rects, at.0, at.1) {
+        match crate::bridge::hit_test(&d.live.rects, at.0, at.1) {
             crate::bridge::Hit::Element(t @ Target::Block { slide, block }) => {
                 if !d.selection.targets.contains(&t) {
-                    self.run("select.set", json!({ "targets": [t.clone()] }));
+                    self.run("select.set", json!({ "targets": [t] }));
                 }
                 let Some(d) = self.session.active() else { return false };
-                let free = d.block(slide, block).is_some_and(|b| b.box_.is_some());
-                let Some(orig) = rects.blocks.iter().find(|b| b.index == block).map(|b| b.rect) else { return false };
-                let chosen: Vec<usize> = d
-                    .selection
-                    .targets
-                    .iter()
-                    .filter_map(|t| match t {
-                        Target::Block { slide: s, block: b } if *s == slide && *b != block => Some(*b),
-                        _ => None,
-                    })
-                    .collect();
-                let others = rects.blocks.iter().filter(|b| chosen.contains(&b.index)).map(|b| (b.index, b.rect)).collect();
-                self.drag = Some(Drag::Move(MoveDrag {
-                    others,
+                let rects = &d.live.rects;
+                let Some(orig) = rects.block(slide, block).map(|r| r.rect) else { return false };
+                let blocks: Vec<_> = rects.blocks.iter().map(|b| (b.index, b.rect)).collect();
+                let others =
+                    blocks.iter().copied().filter(|&(i, _)| i != block && d.selection.targets.contains(&Target::Block { slide, block: i })).collect();
+                let action = DragAction::Move(MoveDrag {
                     slide,
                     block,
-                    free,
-                    orig,
-                    start: at,
-                    blocks: rects.blocks.iter().map(|b| (b.index, b.rect)).collect(),
+                    blocks,
+                    others,
+                    free: d.block(slide, block).is_some_and(|b| b.box_.is_some()),
                     card: rects.card.map(|c| c.rect),
-                    preview: orig,
                     guides: (None, None),
                     drop: None,
                     detach: false,
-                    moved: false,
-                }));
+                });
+                self.drag = Some(Drag::new(at, orig, action));
                 true
             }
             crate::bridge::Hit::Element(t @ Target::Card { slide }) => {
+                let Some(c) = d.live.rects.card else { return false };
                 self.run("select.set", json!({ "targets": [t] }));
-                let Some(c) = rects.card else { return false };
-                self.drag = Some(Drag::Card(CardDrag { slide, orig: c.rect, start: at, preview: c.rect, moved: false }));
+                self.drag = Some(Drag::new(at, c.rect, DragAction::Card { slide }));
                 true
             }
             crate::bridge::Hit::Element(t) => {
@@ -186,152 +127,109 @@ impl LythosApp {
             }
             crate::bridge::Hit::Scene => {
                 let rect = Rect { x: at.0, y: at.1, w: 0.0, h: 0.0 };
-                self.drag = Some(Drag::Marquee(MarqueeDrag { start: at, rect, additive: false, moved: false }));
+                self.drag = Some(Drag::new(at, rect, DragAction::Marquee { additive: false }));
                 true
             }
             _ => false,
         }
     }
 
-    /// Move the pointer: update the preview and the guides.
-    pub(crate) fn update_drag(&mut self, at: (f64, f64), dims: Dims, shift: bool, no_snap: bool) {
-        let Some(mut drag) = self.drag.take() else { return };
-        let (dx, dy) = match &drag {
-            Drag::Move(m) => (at.0 - m.start.0, at.1 - m.start.1),
-            Drag::Resize(r) => (at.0 - r.start.0, at.1 - r.start.1),
-            Drag::Card(c) => (at.0 - c.start.0, at.1 - c.start.1),
-            Drag::Marquee(m) => (at.0 - m.start.0, at.1 - m.start.1),
-        };
-        let moved = dx.abs() > 2.0 || dy.abs() > 2.0;
-        match &mut drag {
-            Drag::Move(m) => {
-                m.moved = m.moved || moved;
-                if m.moved {
-                    if m.free || !m.others.is_empty() {
-                        let (card, blocks, centre) = (self.ui.snap_card, self.ui.snap_blocks, self.ui.snap_centre);
-                        let others: Vec<(f64, f64)> = m
-                            .blocks
-                            .iter()
-                            .filter(|(i, _)| blocks && *i != m.block && !m.others.iter().any(|(o, _)| o == i))
-                            .map(|(_, r)| (r.x, r.x + r.w))
-                            .collect();
-                        let others_y: Vec<(f64, f64)> = m
-                            .blocks
-                            .iter()
-                            .filter(|(i, _)| blocks && *i != m.block && !m.others.iter().any(|(o, _)| o == i))
-                            .map(|(_, r)| (r.y, r.y + r.h))
-                            .collect();
-                        let mut xs = gesture::guide_lines(dims.w, m.card.filter(|_| card).map(|c| (c.x, c.x + c.w)), &others);
-                        let mut ys = gesture::guide_lines(dims.h, m.card.filter(|_| card).map(|c| (c.y, c.y + c.h)), &others_y);
-                        if !centre {
-                            xs.retain(|v| (v - dims.w / 2.0).abs() > 1e-6);
-                            ys.retain(|v| (v - dims.h / 2.0).abs() > 1e-6);
+    pub(crate) fn update_drag(&mut self, at: (f64, f64), dims: StageDimensions, shift: bool, no_snap: bool) {
+        let Some(drag) = &mut self.drag else { return };
+        let (dx, dy) = (at.0 - drag.start.0, at.1 - drag.start.1);
+        drag.moved |= dx.abs() > 2.0 || dy.abs() > 2.0;
+        if !drag.moved {
+            return;
+        }
+        let orig = drag.orig;
+        drag.preview = match &mut drag.action {
+            DragAction::Move(m) if m.free || !m.others.is_empty() => {
+                let mut horizontal = Vec::new();
+                let mut vertical = Vec::new();
+                if self.ui.snap_blocks && !no_snap {
+                    for (i, r) in &m.blocks {
+                        if *i != m.block && !m.others.iter().any(|(o, _)| o == i) {
+                            horizontal.push((r.x, r.x + r.w));
+                            vertical.push((r.y, r.y + r.h));
                         }
-                        let mv = gesture::move_rect(m.orig, dx, dy, shift, &xs, &ys, no_snap);
-                        m.preview = mv.rect;
-                        m.guides = (mv.guide_x, mv.guide_y);
-                    } else {
-                        m.preview = Rect { x: m.orig.x + dx, y: m.orig.y + dy, ..m.orig };
-                        m.detach = m.card.is_some_and(|c| gesture::detached(c, at.0, at.1));
-                        m.drop = (!m.detach).then(|| gesture::insertion_index(&m.blocks, m.block, at.1));
                     }
                 }
+                let card = m.card.filter(|_| self.ui.snap_card);
+                let mut xs = gesture::guide_lines(dims.w, card.map(|c| (c.x, c.x + c.w)), &horizontal);
+                let mut ys = gesture::guide_lines(dims.h, card.map(|c| (c.y, c.y + c.h)), &vertical);
+                if !self.ui.snap_centre {
+                    xs.retain(|v| (v - dims.w / 2.0).abs() > 1e-6);
+                    ys.retain(|v| (v - dims.h / 2.0).abs() > 1e-6);
+                }
+                let mv = gesture::move_rect(orig, dx, dy, shift, &xs, &ys, no_snap);
+                m.guides = (mv.guide_x, mv.guide_y);
+                mv.rect
             }
-            Drag::Resize(r) => {
-                r.moved = r.moved || moved;
-                let keep = r.kind != Kind::Tag && r.handle.is_corner();
-                r.preview = gesture::resize_rect(r.handle, r.orig, dx, dy, keep, 40.0);
+            DragAction::Move(m) => {
+                m.detach = m.card.is_some_and(|c| gesture::detached(c, at.0, at.1));
+                m.drop = (!m.detach).then(|| gesture::insertion_index(&m.blocks, m.block, at.1));
+                Rect { x: orig.x + dx, y: orig.y + dy, ..orig }
             }
-            Drag::Marquee(m) => {
-                m.moved = m.moved || moved;
-                m.additive = shift;
-                m.rect = Rect { x: at.0.min(m.start.0), y: at.1.min(m.start.1), w: dx.abs(), h: dy.abs() };
+            DragAction::Resize { target, handle, .. } => {
+                let keep = target.kind != Kind::Tag && handle.is_corner();
+                gesture::resize_rect(*handle, orig, dx, dy, keep, 40.0)
             }
-            Drag::Card(c) => {
-                c.moved = c.moved || moved;
-                c.preview = Rect { x: c.orig.x + dx, y: c.orig.y + dy, ..c.orig };
+            DragAction::Marquee { additive } => {
+                *additive = shift;
+                Rect { x: at.0.min(drag.start.0), y: at.1.min(drag.start.1), w: dx.abs(), h: dy.abs() }
             }
-        }
-        self.drag = Some(drag);
+            DragAction::Card { .. } => Rect { x: orig.x + dx, y: orig.y + dy, ..orig },
+        };
         self.preview_drag(dims);
     }
 
-    /// Show the gesture on the page: the block redrawn at its previewed place or size. The engine is
-    /// not touched until release.
-    fn preview_drag(&mut self, dims: Dims) {
-        let Some((_, page)) = self.live else { return };
-        let Some(d) = self.session.active() else { return };
-        if !d.has_runtime() {
-            return;
-        }
-        let (slide, block, edit): (usize, usize, Box<dyn FnOnce(&mut Block)>) = match self.drag.as_ref() {
-            Some(Drag::Move(m)) if m.free && m.moved && m.others.is_empty() => {
-                let (x, y, w) = gesture::to_box_percent(m.preview, dims.w, dims.h);
-                (m.slide, m.block, Box::new(move |b| b.box_ = Some(BlockBox { x, y, w })))
-            }
-            Some(Drag::Resize(r)) if r.moved => {
-                let (rect, free, kind, orig, font) = (r.preview, r.free, r.kind, r.orig, r.orig_font);
-                let corner = r.handle.is_corner();
-                (
-                    r.slide,
-                    r.block,
-                    Box::new(move |b| {
-                        if free {
-                            let (x, y, w) = gesture::to_box_percent(rect, dims.w, dims.h);
-                            b.box_ = Some(BlockBox { x, y, w });
-                        } else if !(corner && matches!(kind, Kind::Title | Kind::Text | Kind::Tag)) {
-                            let st = b.style.get_or_insert_with(Default::default);
-                            st.insert("maxWidth".into(), format!("{}vw", rect.w / dims.w * 100.0));
-                        }
-                        if corner
-                            && matches!(kind, Kind::Title | Kind::Text | Kind::Tag)
-                            && let Some(f) = font
-                        {
-                            let st = b.style.get_or_insert_with(Default::default);
-                            st.insert("fontSize".into(), format!("{}vw", f * rect.w / orig.w / dims.w * 100.0));
-                        }
-                    }),
-                )
-            }
+    fn preview_drag(&mut self, dims: StageDimensions) {
+        let Some(drag) = &self.drag else { return };
+        let (slide, block, free) = match &drag.action {
+            DragAction::Move(m) if m.free && m.others.is_empty() => (m.slide, m.block, true),
+            DragAction::Resize { target, .. } => (target.slide, target.block, target.free),
             _ => return,
         };
-        let Some(mut b) = d.block(slide, block).cloned() else { return };
-        edit(&mut b);
-        if let Ok(data) = serde_json::to_value(&b) {
-            self.stage.send(page, &json!({ "op": "block.set", "slide": slide, "block": block, "data": data }));
+        let Some((_, page)) = self.live else { return };
+        let Some(d) = self.session.active().filter(|d| d.has_runtime()) else { return };
+        let Some(mut data) = d.block(slide, block).cloned() else { return };
+        if free {
+            data.box_ = Some(placement(drag.preview, dims));
         }
+        if let Some((key, px)) = drag.resize_style() {
+            data.style.get_or_insert_with(Default::default).insert(key.into(), format!("{}vw", px / dims.w * 100.0));
+        }
+        self.stage.send(page, &StageCommand::SetBlock { slide, block, data: &data }.wire());
     }
 
-    /// Release: run the one command the gesture amounts to.
-    pub(crate) fn finish_drag(&mut self, dims: Dims) {
-        let Some(drag) = self.drag.take() else { return };
-        match drag {
-            Drag::Move(m) if m.moved && !m.others.is_empty() => {
-                let (dx, dy) = (m.preview.x - m.orig.x, m.preview.y - m.orig.y);
-                let items: Vec<_> = std::iter::once((m.block, m.orig))
+    pub(crate) fn finish_drag(&mut self, dims: StageDimensions) {
+        let Some(drag) = self.drag.take().filter(|d| d.moved) else { return };
+        match drag.action {
+            DragAction::Move(m) if !m.others.is_empty() => {
+                let (dx, dy) = (drag.preview.x - drag.orig.x, drag.preview.y - drag.orig.y);
+                let items: Vec<_> = std::iter::once((m.block, drag.orig))
                     .chain(m.others.iter().copied())
                     .map(|(block, r)| {
-                        let (x, y, w) = gesture::to_box_percent(Rect { x: r.x + dx, y: r.y + dy, ..r }, dims.w, dims.h);
-                        json!({ "target": { "slide": m.slide, "block": block }, "box": { "x": x, "y": y, "w": w } })
+                        let at = placement(Rect { x: r.x + dx, y: r.y + dy, ..r }, dims);
+                        json!({ "target": { "slide": m.slide, "block": block }, "box": at })
                     })
                     .collect();
                 self.run("block.boxes", json!({ "items": items }));
             }
-            Drag::Marquee(m) if m.moved => {
+            DragAction::Marquee { additive } => {
                 let Some(d) = self.session.active() else { return };
-                let mut targets = if m.additive { d.selection.targets.clone() } else { Vec::new() };
-                for t in touched(&d.live.rects, m.rect) {
+                let mut targets = if additive { d.selection.targets.clone() } else { Vec::new() };
+                for t in touched(&d.live.rects, drag.preview) {
                     if !targets.contains(&t) {
                         targets.push(t);
                     }
                 }
                 self.run("select.set", json!({ "targets": targets }));
             }
-            Drag::Move(m) if m.moved => {
+            DragAction::Move(m) => {
                 let target = json!({ "slide": m.slide, "block": m.block });
                 if m.free || m.detach {
-                    let (x, y, w) = gesture::to_box_percent(m.preview, dims.w, dims.h);
-                    if self.run("block.box", json!({ "target": target, "box": { "x": x, "y": y, "w": w } })).is_none() {
+                    if self.run("block.box", json!({ "target": target, "box": placement(drag.preview, dims) })).is_none() {
                         self.redraw_block(m.slide, m.block);
                     }
                 } else if let Some(to) = m.drop.filter(|&to| to != m.block) {
@@ -340,75 +238,55 @@ impl LythosApp {
                     self.redraw_block(m.slide, m.block);
                 }
             }
-            Drag::Resize(r) if r.moved => {
-                let target = json!({ "slide": r.slide, "block": r.block });
-                let text_corner = r.handle.is_corner() && matches!(r.kind, Kind::Title | Kind::Text | Kind::Tag);
-                // One command, so the whole gesture is one undo step.
-                let mut p = json!({ "target": target });
-                let mut set = serde_json::Map::new();
-                if text_corner && let Some(f) = r.orig_font {
-                    set.insert("fontSize".into(), json!(format!("{}px", (f * r.preview.w / r.orig.w * 10.0).round() / 10.0)));
+            DragAction::Resize { target, .. } => {
+                let style = drag.resize_style();
+                if !target.free && style.is_none() {
+                    return;
                 }
-                if r.free {
-                    let (x, y, w) = gesture::to_box_percent(r.preview, dims.w, dims.h);
-                    p["box"] = json!({ "x": x, "y": y, "w": w });
-                } else if !text_corner {
-                    set.insert("maxWidth".into(), json!(format!("{:.1}px", r.preview.w)));
+                let mut p = json!({ "target": { "slide": target.slide, "block": target.block } });
+                if target.free {
+                    p["box"] = json!(placement(drag.preview, dims));
                 }
-                if !set.is_empty() {
-                    p["set"] = serde_json::Value::Object(set);
+                if let Some((key, px)) = style {
+                    let px = if key == "fontSize" { (px * 10.0).round() / 10.0 } else { px };
+                    p["set"] = json!({ (key): format!("{px:.1}px") });
                 }
-                if (p.get("box").is_some() || p.get("set").is_some()) && self.run("block.place", p).is_none() {
-                    self.redraw_block(r.slide, r.block);
+                if self.run("block.place", p).is_none() {
+                    self.redraw_block(target.slide, target.block);
                 }
             }
-            Drag::Card(c) if c.moved => {
-                let (x, y, w) = gesture::to_box_percent(c.preview, dims.w, dims.h);
-                self.run("card.box", json!({ "slide": c.slide, "box": { "x": x, "y": y, "w": w } }));
+            DragAction::Card { slide } => {
+                self.run("card.box", json!({ "slide": slide, "box": placement(drag.preview, dims) }));
             }
-            // A press that did not move is a click: nothing was changed, nothing to undo.
-            _ => {}
         }
     }
 
-    /// Put a block back as the engine has it (a preview was cancelled or changed nothing).
     fn redraw_block(&mut self, slide: usize, block: usize) {
         let Some((_, page)) = self.live else { return };
-        let Some(d) = self.session.active() else { return };
-        if !d.has_runtime() {
-            return;
-        }
-        if let Some(b) = d.block(slide, block)
-            && let Ok(data) = serde_json::to_value(b)
-        {
-            self.stage.send(page, &json!({ "op": "block.set", "slide": slide, "block": block, "data": data }));
+        let Some(d) = self.session.active().filter(|d| d.has_runtime()) else { return };
+        if let Some(data) = d.block(slide, block) {
+            self.stage.send(page, &StageCommand::SetBlock { slide, block, data }.wire());
         }
     }
 
     pub(crate) fn cancel_drag(&mut self) {
-        if let Some(Drag::Move(m)) = &self.drag {
-            let (s, b) = (m.slide, m.block);
-            self.drag = None;
-            self.redraw_block(s, b);
-        } else if let Some(Drag::Resize(r)) = &self.drag {
-            let (s, b) = (r.slide, r.block);
-            self.drag = None;
-            self.redraw_block(s, b);
+        let Some(drag) = self.drag.take() else { return };
+        match drag.action {
+            DragAction::Move(m) => self.redraw_block(m.slide, m.block),
+            DragAction::Resize { target, .. } => self.redraw_block(target.slide, target.block),
+            _ => {}
         }
-        self.drag = None;
     }
 
-    /// Arrow keys on a selected block: a free block moves by one stage pixel (ten with Shift); a
-    /// block in the card's flow moves up or down one place.
-    pub(crate) fn nudge(&mut self, dx: i32, dy: i32, shift: bool, dims: Dims) {
+    pub(crate) fn nudge(&mut self, dx: i32, dy: i32, shift: bool, dims: StageDimensions) {
         let step = if shift { 10.0 } else { 1.0 };
-        let Some(s) = self.selected_block() else {
+        let Some((s, _)) = self.visible_selection() else {
             self.nudge_several(f64::from(dx) * step, f64::from(dy) * step, dims);
             return;
         };
         if s.free {
             let Some(d) = self.session.active() else { return };
-            let Some(b) = d.block(s.slide, s.block).and_then(|b| b.box_.clone()) else {
+            let Some(b) = d.block(s.slide, s.block).and_then(|b| b.box_.as_ref()) else {
                 return;
             };
             let nx = b.x + f64::from(dx) * step / dims.w * 100.0;
@@ -417,7 +295,6 @@ impl LythosApp {
         } else if dy != 0 {
             let to = if dy < 0 { s.block.checked_sub(1) } else { Some(s.block + 1) };
             if let Some(to) = to {
-                // Moving past either end of the card is refused by the engine; ignore that quietly.
                 let n = self.session.active().and_then(|d| d.slide(s.slide)).map_or(0, |sl| sl.blocks.len());
                 if to < n {
                     self.run("block.move", json!({ "target": { "slide": s.slide, "block": s.block }, "to": to }));
@@ -426,21 +303,17 @@ impl LythosApp {
         }
     }
 
-    /// Arrow keys on several blocks: they all move by the same stage pixels.
-    fn nudge_several(&mut self, dx: f64, dy: f64, dims: Dims) {
+    fn nudge_several(&mut self, dx: f64, dy: f64, dims: StageDimensions) {
         let Some(d) = self.session.active() else { return };
         if d.selection.targets.len() < 2 {
             return;
         }
         let items: Vec<_> = d
             .selection
-            .targets
-            .iter()
-            .filter_map(|t| {
-                let Target::Block { slide, block } = t else { return None };
-                d.live.rects.card.filter(|c| c.slide == *slide)?;
-                let r = d.live.rects.blocks.iter().find(|r| r.index == *block)?.rect;
-                let stored = d.block(*slide, *block)?.box_.clone();
+            .blocks()
+            .filter_map(|(slide, block)| {
+                let r = d.live.rects.block(slide, block)?.rect;
+                let stored = d.block(slide, block)?.box_.as_ref();
                 // A placed block steps from where it is stored: the page's rects lag a frame.
                 let (x, y, w) = stored.map_or_else(|| gesture::to_box_percent(r, dims.w, dims.h), |b| (b.x, b.y, b.w));
                 Some(json!({ "target": { "slide": slide, "block": block }, "box": { "x": x + dx / dims.w * 100.0, "y": y + dy / dims.h * 100.0, "w": w } }))
@@ -459,13 +332,12 @@ mod tests {
     use lythos_engine::{BlockRect, CardRect, ShotInfo};
     use std::{cell::RefCell, rc::Rc};
 
-    const DIMS: Dims = Dims { w: 1600.0, h: 900.0 };
+    const DIMS: StageDimensions = StageDimensions { w: 1600.0, h: 900.0 };
 
     fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
         Rect { x, y, w, h }
     }
 
-    /// A deck open on slide 7 with the rectangles its page reported when measured.
     fn setup() -> (LythosApp, Rc<RefCell<NullLog>>) {
         let log = Rc::new(RefCell::new(NullLog::default()));
         let mut app = LythosApp::new(Box::new(NullStage::with_log(log.clone())), Services::default());
@@ -514,7 +386,6 @@ mod tests {
 
     fn drag(app: &mut LythosApp, from: (f64, f64), to: (f64, f64), shift: bool, no_snap: bool) {
         assert!(app.begin_drag(from, 8.0), "a drag should begin at {from:?}");
-        // Move in a few steps, as a pointer does.
         for i in 1..=4 {
             let f = f64::from(i) / 4.0;
             app.update_drag((from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f), DIMS, shift, no_snap);
@@ -531,9 +402,8 @@ mod tests {
         app.update_drag((301.0, 450.5), DIMS, false, false);
         app.finish_drag(DIMS);
         assert_eq!(undo_count(&mut app), before, "a click is not a gesture");
-        // From empty stage it draws a selection box instead.
         assert!(app.begin_drag((1200.0, 800.0), 8.0));
-        assert!(matches!(app.drag, Some(Drag::Marquee(_))));
+        assert!(matches!(app.drag.as_ref().map(|d| &d.action), Some(DragAction::Marquee { .. })));
         app.finish_drag(DIMS);
     }
 
@@ -572,7 +442,6 @@ mod tests {
     fn free_app() -> (LythosApp, Rc<RefCell<NullLog>>) {
         let (mut app, log) = setup();
         app.run("block.box", json!({ "target": { "slide": 6, "block": 4 }, "box": { "x": 30.0, "y": 50.0, "w": 30.0 } })).expect("place");
-        // The page now reports the free block where it sits: x 480, y 450, w 480 stage px.
         let uid = app.session.active().unwrap().uid;
         let mut rs = app.session.active().unwrap().live.rects.clone();
         if let Some(b) = rs.blocks.iter_mut().find(|b| b.index == 4) {
@@ -620,12 +489,15 @@ mod tests {
 
     #[test]
     fn the_right_handle_of_a_flow_block_sets_its_maximum_width() {
-        let (mut app, _log) = setup();
+        let (mut app, log) = setup();
+        app.run("deck.runtime", json!({})).unwrap();
         app.run("select.set", json!({ "targets": [{ "kind": "block", "slide": 6, "block": 4 }] })).unwrap();
-        // The right handle is at x 662, y the block's middle (491.8).
         drag(&mut app, (662.0, 491.8), (562.0, 491.8), false, true);
         let w = blocks(&app)[4].style.as_ref().and_then(|s| s.get("maxWidth")).cloned().expect("a maximum width");
         assert_eq!(w, "29.5vw", "472 px of a 1600 px stage, stored in viewport units");
+        let log = log.borrow();
+        let preview = log.sent.iter().rev().find(|m| m["op"] == "block.set").unwrap();
+        assert_eq!(preview["data"]["style"]["maxWidth"], w);
     }
 
     #[test]
@@ -633,7 +505,6 @@ mod tests {
         let (mut app, _log) = setup();
         app.run("select.set", json!({ "targets": [{ "kind": "block", "slide": 6, "block": 1 }] })).unwrap();
         let before = undo_count(&mut app);
-        // Bottom-right corner of the title: (662, 246.3). Dragging 286 px right doubles its width.
         drag(&mut app, (662.0, 246.3), (948.0, 246.3), false, true);
         let b = &blocks(&app)[1];
         let st = b.style.as_ref().unwrap();
@@ -652,7 +523,6 @@ mod tests {
         app.nudge(0, 1, true, DIMS);
         let y = blocks(&app)[4].box_.clone().unwrap().y;
         assert!((y - (50.0 + 10.0 / 9.0)).abs() < 0.02, "{y}");
-        // A flow block: Up swaps it with the one above.
         let (mut app2, _l) = setup();
         app2.run("select.set", json!({ "targets": [{ "kind": "block", "slide": 6, "block": 3 }] })).unwrap();
         let moved = blocks(&app2)[3].html.clone();
@@ -684,8 +554,6 @@ mod tests {
         assert!((last["data"]["box"]["x"].as_f64().unwrap() - 30.0).abs() < 0.02, "the page shows the original placement again");
     }
 
-    /// The whole gesture through real pointer events: press on a block, move, release. The drag
-    /// must end on the release, and the reorder must be one undo step.
     #[test]
     fn a_drag_with_real_pointer_events_ends_on_the_release() {
         let (app, _log) = setup();
@@ -720,7 +588,6 @@ mod tests {
         let want = touched(&app.session.active().unwrap().live.rects, r(0.0, 0.0, 1600.0, 900.0));
         let blocks_caught = want.iter().filter(|t| matches!(t, Target::Block { .. })).count();
         assert!(blocks_caught > 1);
-        // From the far corner back across the whole stage.
         assert!(app.begin_drag((1599.0, 899.0), 8.0));
         app.update_drag((0.0, 0.0), DIMS, false, false);
         app.finish_drag(DIMS);

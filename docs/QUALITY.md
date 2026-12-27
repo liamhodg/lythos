@@ -14,7 +14,7 @@ Start with `tools/check.sh`. It needs a Rust toolchain and local loopback access
 
 ## Local verification
 
-The [performance notes](PERFORMANCE.md) identify the baseline and host. The candidate is a working tree with the same lockfile. Local verification used disposable fixture copies on Apple Silicon macOS. CI is configured separately.
+The [performance notes](PERFORMANCE.md) record the reference measurements and reproduction commands on Apple Silicon macOS. CI runs separately via `.github/workflows/check.yml`.
 
 | Check | Result |
 |---|---|

@@ -1,6 +1,3 @@
-//! Starting Chromium: the browser process and the helper entry, and the wake-up hook that lets
-//! Chromium ask the interface loop for a turn.
-
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -83,13 +80,9 @@ fn app() -> App {
     LysAppBuilder::new(LysApp)
 }
 
-/// What starting the program found out.
 pub enum Boot {
-    /// This process is a Chromium helper that has finished its work: exit with this code.
     Subprocess(i32),
-    /// This is the browser process; Chromium is initialised.
     Browser(Runtime),
-    /// Chromium could not start.
     Failed(String),
 }
 
@@ -150,7 +143,6 @@ pub fn boot(cache_dir: PathBuf) -> Boot {
     Boot::Browser(Runtime { _private: () })
 }
 
-/// The helper executable's whole body: run the sub-process Chromium asked for.
 pub fn run_helper() {
     let args = args::Args::new();
 

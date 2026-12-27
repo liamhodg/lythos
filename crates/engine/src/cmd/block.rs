@@ -1,12 +1,9 @@
-//! Block and text commands: what a card shows, and how.
-
-use indexmap::IndexMap;
 use lythos_model::{Block, DeckText, Kind, normalise_inline, strip_active};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::{CommandSpec, bad, cmd, f64_param, has_doc, str_of};
-use crate::{DocState, EngineError, Request, Result, Session};
+use crate::{DocState, EngineError, Request, Result, Session, StageDimensions};
 
 macro_rules! format_spec {
     ($id:literal,$label:literal,[$($menu:literal),*],$shortcut:expr,$params:literal) => {
@@ -43,21 +40,6 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// The stage a deck is laid out on, for converting pixels to the viewport units stored in `style`.
-#[derive(Clone, Copy)]
-pub(crate) struct Dims {
-    pub(crate) w: f64,
-    pub(crate) h: f64,
-}
-
-pub(crate) fn dims(d: &DocState) -> Dims {
-    match d.stage.as_ref().and_then(|s| s.stage.as_ref()) {
-        Some(s) if s.w >= 100.0 && s.h >= 100.0 => Dims { w: s.w, h: s.h },
-        _ => Dims { w: 1600.0, h: 900.0 },
-    }
-}
-
-/// Style keys a block may carry.
 pub const STYLE_KEYS: [&str; 80] = [
     "fontFamily",
     "fontSize",
@@ -148,7 +130,7 @@ pub(crate) fn trim_num(v: f64) -> String {
 
 /// Validate one style value and convert pixel lengths to the unit the file stores: `vw` for
 /// horizontal sizes and font sizes, `vh` for vertical offsets, so decks stay resolution independent.
-pub(crate) fn style_value(cmd: &str, key: &str, raw: &Value, dims: Dims) -> Result<String> {
+pub(crate) fn style_value(cmd: &str, key: &str, raw: &Value, dims: StageDimensions) -> Result<String> {
     let s = match raw {
         Value::String(s) => s.trim().to_owned(),
         Value::Number(n) => n.to_string(),
@@ -165,7 +147,6 @@ pub(crate) fn style_value(cmd: &str, key: &str, raw: &Value, dims: Dims) -> Resu
             } else if let Some(vw) = length("vw") {
                 vw / 100.0 * dims.w
             } else if ["em", "%", "cqw"].iter().any(|u| length(u).is_some()) || ["clamp(", "calc(", "min(", "max("].iter().any(|f| s.starts_with(f)) {
-                // Sizes that follow the text around them or the page are kept as written.
                 return Ok(s);
             } else {
                 return Err(bad(cmd, "`fontSize` is a length in px, vw, cqw, em, rem or %, or clamp(…)"));
@@ -191,8 +172,6 @@ pub(crate) fn style_value(cmd: &str, key: &str, raw: &Value, dims: Dims) -> Resu
         _ => Ok(s),
     }
 }
-
-// ---------------------------------------------------------------- targets
 
 impl BlockTarget {
     pub fn at(slide: usize, block: usize) -> Self {
@@ -257,11 +236,10 @@ pub(crate) fn edit_block(
     slide: usize,
     block: usize,
     runtime: bool,
-    f: impl FnOnce(&mut Block, Dims) -> Result<()>,
+    f: impl FnOnce(&mut Block, StageDimensions) -> Result<()>,
 ) -> Result<Value> {
-    let changed = s.edit(label, |d| {
-        let installed = if runtime { d.ensure_runtime()? } else { false };
-        let dm = dims(d);
+    s.edit_cards(label, runtime, |d| {
+        let dm = d.stage_dimensions();
         let seed = d.uid ^ (d.revision << 20) ^ ((slide as u64) << 8) ^ block as u64;
         let t = d.text_mut()?;
         let gone = || EngineError::Other("no such block".into());
@@ -272,19 +250,14 @@ pub(crate) fn edit_block(
             b.id = Some(id);
         }
         f(b, dm)?;
-        d.touch_text();
-        // Maths typed into words needs the stylesheet as much as an equation block does.
-        Ok(super::equation::sync_katex(d)? || installed)
+        Ok([Request::Block { slide, block }])
     })?;
-    s.push_request(if changed { Request::Reload } else { Request::Block { slide, block } });
     Ok(json!({ "slide": slide, "block": block }))
 }
 
 pub(crate) fn block_of(s: &Session, slide: usize, block: usize) -> Result<&Block> {
     s.doc()?.block(slide, block).ok_or_else(|| EngineError::Other("no such block".into()))
 }
-
-// ---------------------------------------------------------------- content
 
 fn plain(html: &str) -> String {
     let n = normalise_inline(html);
@@ -301,7 +274,6 @@ fn plain(html: &str) -> String {
     out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
 }
 
-/// The most HTML one block holds.
 pub const MAX_BLOCK_HTML: usize = 256 * 1024;
 
 fn too_big(html: &str, cmd: &str) -> Result<()> {
@@ -350,12 +322,6 @@ impl SetBlockText {
         },"anyOf":[{"required":["target"]},{"required":["slide","block"]}],
              "examples":[Self::at(0,0,"Title".into()),{"slide":0,"block":"caption","html":"New caption"}]})
     }
-
-    /// Typed callers use the same registry, history, authorization and journal as JSON callers.
-    pub fn execute(&self, s: &mut Session, context: crate::EditContext) -> Result<Value> {
-        s.require_context(context)?;
-        s.dispatch("block.text", self, |s, _| apply_text(s, &self.target, &self.html))
-    }
 }
 
 fn text(s: &mut Session, p: &Value) -> Result<Value> {
@@ -363,7 +329,7 @@ fn text(s: &mut Session, p: &Value) -> Result<Value> {
     apply_text(s, &target, str_of(p, "html", "block.text")?)
 }
 
-fn apply_text(s: &mut Session, target: &BlockTarget, html: &str) -> Result<Value> {
+pub(super) fn apply_text(s: &mut Session, target: &BlockTarget, html: &str) -> Result<Value> {
     let (slide, block) = target.resolve(s.doc()?, "block.text")?;
     too_big(html, "block.text")?;
     let kind = block_of(s, slide, block)?.kind();
@@ -394,15 +360,6 @@ pub(super) fn apply_html(s: &mut Session, target: &BlockTarget, html: &str) -> R
         b.html = Some(html);
         Ok(())
     })
-}
-
-fn rendered(b: &Block) -> String {
-    match b.kind() {
-        Kind::Tag => format!("<div class=\"k\">{}</div>", b.tag.clone().unwrap_or_default()),
-        Kind::Title => format!("<div class=\"h\">{}</div>", b.title.clone().unwrap_or_default()),
-        Kind::Text => format!("<p class=\"p\">{}</p>", b.text.clone().unwrap_or_default()),
-        _ => b.html.clone().unwrap_or_default(),
-    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, serde::Deserialize)]
@@ -462,54 +419,50 @@ fn set_kind(s: &mut Session, slide: usize, block: usize, want: TextKind) -> Resu
         return Err(bad("block.kind", "equations and pictures keep their kind"));
     }
     edit_block(s, "Change kind", slide, block, false, |b, _| {
-        let content = match from {
-            Kind::Tag => b.tag.take().unwrap_or_default(),
-            Kind::Title => b.title.take().unwrap_or_default(),
-            Kind::Text => b.text.take().unwrap_or_default(),
-            _ => String::new(),
-        };
+        if matches!(want, TextKind::Html) {
+            b.html = Some(match from {
+                Kind::Tag => format!("<div class=\"k\">{}</div>", b.tag.as_deref().unwrap_or_default()),
+                Kind::Title => format!("<div class=\"h\">{}</div>", b.title.as_deref().unwrap_or_default()),
+                Kind::Text => format!("<p class=\"p\">{}</p>", b.text.as_deref().unwrap_or_default()),
+                _ => b.html.take().unwrap_or_default(),
+            });
+            b.tag = None;
+            b.title = None;
+            b.text = None;
+            return Ok(());
+        }
+        let words = match from {
+            Kind::Tag => b.tag.take(),
+            Kind::Title => b.title.take(),
+            Kind::Text => b.text.take(),
+            Kind::Html => b.html.take().map(|h| normalise_inline(&h)),
+            _ => None,
+        }
+        .unwrap_or_default();
+        b.html = None;
         match want {
-            TextKind::Html => {
-                let mut marked = Block { tag: b.tag.take(), title: b.title.take(), text: b.text.take(), ..Block::default() };
-                match from {
-                    Kind::Tag => marked.tag = Some(content),
-                    Kind::Title => marked.title = Some(content),
-                    Kind::Text => marked.text = Some(content),
-                    _ => {}
-                }
-                b.html = Some(if from == Kind::Html { b.html.clone().unwrap_or_default() } else { rendered(&marked) });
-            }
-            other => {
-                // From markup, keep what reads as text; from another text kind, keep the words.
-                let words = if from == Kind::Html { normalise_inline(&b.html.take().unwrap_or_default()) } else { content };
-                match other {
-                    TextKind::Tag => b.tag = Some(plain(&words)),
-                    TextKind::Title => b.title = Some(normalise_inline(&words)),
-                    _ => b.text = Some(normalise_inline(&words)),
-                }
-                b.html = None;
-            }
+            TextKind::Tag => b.tag = Some(plain(&words)),
+            TextKind::Title => b.title = Some(normalise_inline(&words)),
+            _ => b.text = Some(normalise_inline(&words)),
         }
         Ok(())
     })
 }
 
-// ---------------------------------------------------------------- style
-
-pub(crate) fn apply_style(b: &mut Block, dm: Dims, cmd: &str, set: &Map<String, Value>, unset: &[String]) -> Result<()> {
+pub(crate) fn apply_style(b: &mut Block, dm: StageDimensions, cmd: &str, set: &Map<String, Value>, unset: &[String]) -> Result<()> {
     for k in set.keys().chain(unset.iter()) {
         if !STYLE_KEYS.contains(&k.as_str()) {
             return Err(bad(cmd, format!("`{k}` is not a style property a block may carry")));
         }
     }
-    let mut next: IndexMap<String, String> = b.style.clone().unwrap_or_default();
+    let mut next = b.style.take().unwrap_or_default();
     for (k, v) in set {
         next.insert(k.clone(), style_value(cmd, k, v, dm)?);
     }
     for k in unset {
         next.shift_remove(k);
     }
-    b.style = if next.is_empty() { None } else { Some(next) };
+    b.style = (!next.is_empty()).then_some(next);
     Ok(())
 }
 
@@ -582,93 +535,63 @@ fn set_hidden(s: &mut Session, slide: usize, block: usize, v: bool) -> Result<Va
     })
 }
 
-// ---------------------------------------------------------------- formatting a whole block
+/// Whole-block wrappers in the order in which they are written, outermost first.
+const WRAPPERS: [(&str, &str, &str); 7] = [
+    ("b", "<b>", "</b>"),
+    ("i", "<i>", "</i>"),
+    ("u", "<u>", "</u>"),
+    ("s", "<s>", "</s>"),
+    ("sup", "<sup>", "</sup>"),
+    ("sub", "<sub>", "</sub>"),
+    ("span", "<span class=\"m\">", "</span>"),
+];
 
-/// Is all of `html` inside one `<tag>…</tag>`? (`span.m` matches `<span class="m">`.)
-fn wrapped_by(html: &str, tag: &str) -> bool {
-    let (name, open) = match tag {
-        "span.m" => ("span", "<span class=\"m\">"),
-        t => (t, ""),
-    };
-    let open_tag = if open.is_empty() { format!("<{name}>") } else { open.to_owned() };
-    let close_tag = format!("</{name}>");
-    if !html.starts_with(&open_tag) || !html.ends_with(&close_tag) {
-        return false;
-    }
-    // The first opening must close only at the very end: track nesting of this element name.
-    let mut depth = 0i32;
-    let mut i = 0;
-    while i < html.len() {
-        let rest = &html[i..];
-        if rest.starts_with(&format!("<{name}")) && rest[name.len() + 1..].starts_with(['>', ' ']) {
+/// Check nesting so two separate bold phrases don't count as one bold block.
+fn unwrap_tag<'a>(html: &'a str, name: &str, open: &str, close: &str) -> Option<&'a str> {
+    let inner = html.strip_prefix(open)?.strip_suffix(close)?;
+    let mut depth = 0usize;
+    for tag in inner.split('<').skip(1) {
+        if tag.starts_with(&close[1..]) {
+            depth = depth.checked_sub(1)?;
+        } else if tag.strip_prefix(name).is_some_and(|rest| rest.starts_with(['>', ' '])) {
             depth += 1;
-            i += name.len() + 1;
-        } else if rest.starts_with(&close_tag) {
-            depth -= 1;
-            i += close_tag.len();
-            if depth == 0 && i < html.len() {
-                return false;
-            }
-        } else {
-            i += rest.chars().next().map_or(1, char::len_utf8);
         }
     }
-    depth == 0
+    (depth == 0).then_some(inner)
 }
 
-/// Whole-block wrappers, outermost first, in the order they are written back.
-const WRAP_ORDER: [&str; 7] = ["b", "i", "u", "s", "sup", "sub", "span.m"];
-
-fn open_close(tag: &str) -> (String, String) {
-    match tag {
-        "span.m" => ("<span class=\"m\">".to_owned(), "</span>".to_owned()),
-        t => (format!("<{t}>"), format!("</{t}>")),
-    }
-}
-
-/// Peel every wrapper that covers the whole of `html`: the tags (in any nesting order) and what
-/// is inside them.
-fn peel(html: &str) -> (Vec<&'static str>, String) {
-    let mut found = Vec::new();
-    let mut inner = html.to_owned();
-    'again: loop {
-        for tag in WRAP_ORDER {
-            if wrapped_by(&inner, tag) && !found.contains(&tag) {
-                let (o, c) = open_close(tag);
-                inner = inner[o.len()..inner.len() - c.len()].to_owned();
-                found.push(tag);
-                continue 'again;
+fn toggle_wrap(mut html: &str, tag: &str) -> String {
+    let mut active = [false; WRAPPERS.len()];
+    'peel: loop {
+        for (i, (name, open, close)) in WRAPPERS.iter().enumerate() {
+            if !active[i]
+                && let Some(inner) = unwrap_tag(html, name, open, close)
+            {
+                active[i] = true;
+                html = inner;
+                continue 'peel;
             }
         }
-        return (found, inner);
+        break;
     }
-}
-
-/// Add `tag` around the whole block, or take it off when it is already there, whatever order the
-/// other wrappers are nested in. Wrappers are written back in one fixed order, so toggling twice
-/// gives the text back as it was.
-fn toggle_wrap(html: &str, tag: &str) -> String {
-    let (mut found, inner) = peel(html);
-    match found.iter().position(|t| *t == tag) {
-        Some(i) => {
-            found.remove(i);
+    let mut out = String::with_capacity(html.len() + 32);
+    for (i, (name, open, _)) in WRAPPERS.iter().enumerate() {
+        if *name == tag {
+            active[i] = !active[i];
         }
-        None => {
-            if let Some(t) = WRAP_ORDER.iter().find(|t| **t == tag) {
-                found.push(t);
-            }
+        if active[i] {
+            out.push_str(open);
         }
     }
-    found.sort_by_key(|t| WRAP_ORDER.iter().position(|w| w == t));
-    let mut out = inner;
-    for t in found.iter().rev() {
-        let (o, c) = open_close(t);
-        out = format!("{o}{out}{c}");
+    out.push_str(html);
+    for (i, (_, _, close)) in WRAPPERS.iter().enumerate().rev() {
+        if active[i] {
+            out.push_str(close);
+        }
     }
     out
 }
 
-/// The block's inline markup, for the kinds that hold it.
 fn inline_mut(b: &mut Block) -> Option<&mut String> {
     match b.kind() {
         Kind::Title => b.title.as_mut(),
@@ -687,7 +610,6 @@ fn wrap(s: &mut Session, slide: usize, block: usize, cmd: &str, tag: &str) -> Re
     })
 }
 
-/// The properties that make text look the way it does; what "Copy style" carries over.
 const TEXT_LOOK: [&str; 15] = [
     "fontFamily",
     "fontSize",
@@ -711,27 +633,24 @@ fn wrapped(html: &str, tag: &str) -> bool {
     h.starts_with(&format!("<{tag}>")) && h.ends_with(&format!("</{tag}>"))
 }
 
-/// Give `target` the look of `from`: its style overrides and whole-block marks, then `look`, the
-/// values the page computes for `from` that the overrides alone do not carry.
 fn paint(s: &mut Session, slide: usize, block: usize, from: &BlockTarget, look: &Map<String, Value>) -> Result<Value> {
     let (from_slide, from_block) = from.resolve(s.doc()?, "format.paint")?;
-    let source = block_of(s, from_slide, from_block)?.clone();
+    let mut source = block_of(s, from_slide, from_block)?.clone();
     edit_block(s, "Copy style", slide, block, true, move |b, dm| {
-        let mut next: IndexMap<String, String> = b.style.clone().unwrap_or_default();
+        let mut next = b.style.take().unwrap_or_default();
         next.retain(|k, _| !TEXT_LOOK.contains(&k.as_str()));
         for (k, v) in source.style.iter().flatten().filter(|(k, _)| TEXT_LOOK.contains(&k.as_str())) {
             next.insert(k.clone(), v.clone());
         }
-        b.style = if next.is_empty() { None } else { Some(next) };
+        b.style = (!next.is_empty()).then_some(next);
         if !look.is_empty() {
             apply_style(b, dm, "format.paint", look, &[])?;
         }
-        let mut from_html = source.clone();
-        if let Some(src) = inline_mut(&mut from_html).map(|h| h.clone())
+        if let Some(src) = inline_mut(&mut source)
             && let Some(h) = inline_mut(b)
         {
             for tag in ["b", "i", "u", "s"] {
-                if wrapped(&src, tag) != wrapped(h, tag) {
+                if wrapped(src, tag) != wrapped(h, tag) {
                     *h = normalise_inline(&toggle_wrap(h, tag));
                 }
             }
@@ -740,23 +659,7 @@ fn paint(s: &mut Session, slide: usize, block: usize, from: &BlockTarget, look: 
     })
 }
 
-/// Sizes Grow and Shrink step through.
 const STEPS: [f64; 16] = [14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 36.0, 40.0, 44.0, 48.0, 52.0, 60.0, 72.0, 96.0, 120.0];
-
-/// The size now in force, in px: `from`, else the stored `fontSize`, else what the page reported.
-fn current_px(s: &Session, slide: usize, block: usize) -> Option<f64> {
-    let d = s.doc().ok()?;
-    let dm = dims(d);
-    let stored = block_of(s, slide, block)
-        .ok()
-        .and_then(|b| b.style.as_ref())
-        .and_then(|m| m.get("fontSize"))
-        .and_then(|v| v.strip_suffix("vw")?.parse::<f64>().ok());
-    if let Some(vw) = stored {
-        return Some(vw / 100.0 * dm.w);
-    }
-    d.live.rects.blocks.iter().find(|b| b.index == block).and_then(|b| b.font_px)
-}
 
 fn clear(s: &mut Session, slide: usize, block: usize) -> Result<Value> {
     edit_block(s, "Clear formatting", slide, block, false, |b, _| {
@@ -773,7 +676,6 @@ fn clear(s: &mut Session, slide: usize, block: usize) -> Result<Value> {
     })
 }
 
-/// Without an explicit target the active selection is resolved at execution.
 #[derive(Clone, Debug, Serialize)]
 pub struct Format {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -897,9 +799,8 @@ impl Format {
             return Err(bad(cmd, "give a target block"));
         }
         let (slide, block) = BlockTarget::selected(s.doc()?, self.target.as_ref(), cmd)?;
-        let has = |key: &str, value: &str| {
-            block_of(s, slide, block).ok().and_then(|b| b.style.as_ref()).and_then(|m| m.get(key)).is_some_and(|v| v == value)
-        };
+        let b = block_of(s, slide, block)?;
+        let has = |key: &str, value: &str| b.style_value(key) == Some(value);
         let (label, key, val) = match &self.style {
             Bold {} => return wrap(s, slide, block, cmd, "b"),
             Italic {} => return wrap(s, slide, block, cmd, "i"),
@@ -907,7 +808,7 @@ impl Format {
             Strike {} => return wrap(s, slide, block, cmd, "s"),
             Superscript {} => return wrap(s, slide, block, cmd, "sup"),
             Subscript {} => return wrap(s, slide, block, cmd, "sub"),
-            Maths {} => return wrap(s, slide, block, cmd, "span.m"),
+            Maths {} => return wrap(s, slide, block, cmd, "span"),
             Clear {} => return clear(s, slide, block),
             Paint { from, look } => return paint(s, slide, block, from, look),
             SmallCaps {} => ("Small caps", "fontVariant", (!has("fontVariant", "small-caps")).then(|| json!("small-caps"))),
@@ -924,7 +825,7 @@ impl Format {
             Grow { from } | Shrink { from } => {
                 let grow = matches!(self.style, Grow { .. });
                 let now = from
-                    .or_else(|| current_px(s, slide, block))
+                    .or_else(|| s.active()?.font_px(slide, block))
                     .filter(|v| v.is_finite())
                     .ok_or_else(|| bad(cmd, "the block's size is not known yet; give `from`"))?;
                 let next = if grow { STEPS.iter().copied().find(|&v| v > now + 0.01) } else { STEPS.iter().rev().copied().find(|&v| v < now - 0.01) };

@@ -1,6 +1,3 @@
-//! What is in the menu bar and what each entry does. The host draws it (the Mac's bar at the top
-//! of the screen); this crate only says what there is, so it can be tested without one.
-
 use egui::{Key, Modifiers};
 use serde_json::json;
 
@@ -8,15 +5,12 @@ use crate::app::LythosApp;
 use crate::backstage::Page;
 use crate::state::{Strip, ViewMode};
 
-/// What choosing an entry does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Does {
-    /// The same as pressing these keys in the window, so it follows whatever has the keyboard.
     Press(Modifiers, Key),
     Cut,
     Copy,
     Paste,
-    /// Handled by [`LythosApp::menu_action`].
     Run(&'static str),
 }
 
@@ -161,11 +155,9 @@ const SHOW: &[Entry] = &[
     Item("Presenter View", "", Run("presenter")),
 ];
 
-/// The menus between the application's own and Window.
 pub const MENUS: &[(&str, &[Entry])] =
     &[("File", FILE), ("Edit", EDIT), ("Insert", INSERT), ("Format", FORMAT), ("Slide", SLIDE), ("View", VIEW), ("Slide Show", SHOW)];
 
-/// The application menu's own entries (the host adds Hide and the like).
 pub const ABOUT: &str = "page.about";
 pub const SETTINGS: &str = "page.settings";
 pub const QUIT: &str = "quit";
@@ -181,13 +173,10 @@ impl LythosApp {
         self.ui.backstage_page = page;
     }
 
-    /// Something was chosen from the menu bar: command search, if open, gives up the keyboard so
-    /// that the choice is not lost to it.
     pub fn menu_opened(&mut self) {
         self.palette = None;
     }
 
-    /// Carry out a menu entry. An entry that has nothing to act on does nothing, or says why.
     pub fn menu_action(&mut self, ctx: &egui::Context, id: &str) {
         match id {
             "quit" => return ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -205,7 +194,6 @@ impl LythosApp {
             }
             return;
         }
-        // Everything else is about the deck in front.
         if self.session.active().is_none() {
             return;
         }
@@ -245,7 +233,7 @@ impl LythosApp {
                 }
             }
             "kind.tag" | "kind.title" | "kind.text" => {
-                if let Some(t) = crate::format::text_target(self).filter(|_| self.editing.is_none()) {
+                if let Some(t) = self.selected_block().filter(|_| self.editing.is_none()) {
                     self.run("block.kind", json!({ "target": { "slide": t.slide, "block": t.block }, "kind": &id[5..] }));
                 }
             }
@@ -256,7 +244,7 @@ impl LythosApp {
                 }
                 if self.editing.is_some() {
                     self.edit_exec(mark);
-                } else if crate::format::text_target(self).is_some() {
+                } else if self.selected_block().is_some() {
                     self.run(&format!("format.{mark}"), json!({}));
                 }
             }
@@ -292,7 +280,6 @@ impl LythosApp {
             "show.thumbs" => self.ui.show_thumbs = !self.ui.show_thumbs,
             "show.timeline" | "show.notes" => {
                 let strip = if id == "show.notes" { Strip::Notes } else { Strip::Timeline };
-                // Choosing the strip already showing puts it away.
                 self.ui.show_strip = !(self.ui.show_strip && self.ui.strip == strip);
                 self.ui.strip = strip;
             }

@@ -1,20 +1,5 @@
-//! Pure 3D camera geometry and keyframe interpolation for scene editing.
-//!
-//! # Coordinate Convention
-//!
-//! Lythos uses Three.js's right-handed, Y-up world space (`+X` right, `+Y` up, `+Z` toward the
-//! viewer). All functions in this module are pure mathematical transformations; the Chromium stage
-//! only renders the resulting poses.
-//!
-//! # Operations
-//!
-//! - [`Cam::orbit`]: spherical yaw/pitch rotation around `target` at constant radius.
-//! - [`Cam::pan`]: screen-space translation along the camera's local `(right, up)` basis.
-//! - [`Cam::dolly`]: exponential zoom along the viewing ray, clamped to `[MIN_DISTANCE, MAX_DISTANCE]`.
-//! - [`Cam::frame`] & [`fit_camera`]: bounding-sphere projection for automatic framing beside slide cards.
-//! - [`eval`] & [`key_at`]: piecewise cubic-Hermite / linear keyframe evaluation with post-key drift.
+//! Three.js coordinates are right-handed, with +Y up and +Z toward the viewer.
 
-/// Three-dimensional world-space coordinate or direction vector `[x, y, z]`.
 pub type Vec3 = [f64; 3];
 
 fn sub(a: Vec3, b: Vec3) -> Vec3 {
@@ -42,16 +27,12 @@ fn norm(a: Vec3) -> Vec3 {
 
 /// Degrees of yaw or pitch rotated per stage pixel during an orbit drag.
 pub const ORBIT_DEG_PER_PX: f64 = 0.3;
-/// Minimum allowed camera-to-target distance in world units.
 pub const MIN_DISTANCE: f64 = 2.0;
-/// Maximum allowed camera-to-target distance in world units.
 pub const MAX_DISTANCE: f64 = 3500.0;
 /// Default vertical field of view in degrees (matching `studio.js`).
 pub const DEFAULT_FOV: f64 = 38.0;
-/// Default elevated 3/4 direction vector from subject center toward the camera.
 pub const DEFAULT_FRAME_DIR: Vec3 = [0.22, 0.42, 0.88];
 
-/// Parameters controlling automatic camera framing in [`fit_camera`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FramingOptions {
     /// Vertical field of view in degrees (default [`DEFAULT_FOV`]).
@@ -74,7 +55,6 @@ impl Default for FramingOptions {
     }
 }
 
-/// Computed two-key camera path returned by [`fit_camera`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Framing {
     /// Starting camera position at `t = 0`.
@@ -87,22 +67,8 @@ pub struct Framing {
     pub radius: f64,
 }
 
-/// Compute a two-key camera path that frames a set of world-space bounding spheres beside a card.
-///
-/// Projects each sphere onto the orthonormal camera basis `(right, up, d)` derived from
-/// `opts.dir` rather than inflating spheres into axis-aligned cubes, then solves the perspective
-/// frustum extents:
-///
-/// `dist = (max(across / (tan(fov_x / 2) * room), up / (0.9 * tan(fov_y / 2))) + front) * margin`
-///
-/// # Arguments
-/// * `spheres` - Slice of `(center, radius)` world-space bounding spheres.
-/// * `opts` - Projection, framing offset, margin, view direction, and push-in parameters.
-///
-/// # Returns
-/// `None` if `spheres` is empty, any sphere coordinate/radius is non-finite or negative, `opts.dir`
-/// is non-finite or zero-length, `opts` has invalid projection/margin/push parameters
-/// (`opts.push >= 1.0`), or the resulting coordinates overflow to non-finite values.
+/// Fit two camera keys to world-space `(centre, radius)` spheres projected along `opts.dir`.
+/// Returns `None` for empty input, invalid geometry or a non-finite result.
 pub fn fit_camera(spheres: &[(Vec3, f64)], opts: FramingOptions) -> Option<Framing> {
     if spheres.is_empty()
         || !(opts.fov_deg.is_finite() && opts.fov_deg > 0.0 && opts.fov_deg < 180.0)
@@ -129,7 +95,6 @@ pub fn fit_camera(spheres: &[(Vec3, f64)], opts: FramingOptions) -> Option<Frami
         return None;
     }
     let d = scale(opts.dir, 1.0 / dir_len);
-    // Construct an orthonormal camera basis (right, up_ax, d) with world +Y as reference up.
     let rx_raw = [d[2], 0.0, -d[0]];
     let rlen = len(rx_raw);
     let right = if rlen > 1e-6 { scale(rx_raw, 1.0 / rlen) } else { [1.0, 0.0, 0.0] };
@@ -155,7 +120,6 @@ pub fn fit_camera(spheres: &[(Vec3, f64)], opts: FramingOptions) -> Option<Frami
     Some(Framing { start, end, target, radius })
 }
 
-/// A camera: where it is and what it looks at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cam {
     pub pos: Vec3,
@@ -186,8 +150,6 @@ impl Cam {
         Cam { pos, target: self.target }
     }
 
-    /// Position and target move together along the camera's right and up axes. One pixel moves
-    /// `distance * tan(fov / 2) * 2 / 900` units.
     pub fn pan(&self, dx: f64, dy: f64, fov: f64) -> Cam {
         let fwd = norm(sub(self.target, self.pos));
         let right = norm(cross(fwd, [0.0, 1.0, 0.0]));
@@ -205,7 +167,6 @@ impl Cam {
         Cam { pos: add(self.target, scale(dir, d)), target: self.target }
     }
 
-    /// A view along an axis (`x`, `y` or `z`, from the positive side) at the current distance.
     pub fn along(&self, axis: char) -> Cam {
         let d = self.distance();
         let dir = match axis {
@@ -220,8 +181,6 @@ impl Cam {
         Cam { pos, target: self.target }
     }
 
-    /// Frame Subject: the target is the centre of the union of the spheres; the position backs
-    /// away along the view direction by `r / sin(fov / 2) * 1.1`.
     pub fn frame(&self, spheres: &[(Vec3, f64)], fov: f64) -> Option<Cam> {
         let (c, r) = union(spheres)?;
         let dir = norm(sub(self.target, self.pos));
@@ -230,7 +189,6 @@ impl Cam {
     }
 }
 
-/// The smallest sphere (by a simple growing scheme) holding every sphere given.
 pub fn union(spheres: &[(Vec3, f64)]) -> Option<(Vec3, f64)> {
     let mut it = spheres.iter().filter(|(c, r)| c.iter().all(|v| v.is_finite()) && r.is_finite());
     let (mut c, mut r) = *it.next()?;
@@ -252,7 +210,6 @@ pub fn union(spheres: &[(Vec3, f64)]) -> Option<(Vec3, f64)> {
     Some((c, r))
 }
 
-/// One camera key as stored: time, position, target and the ease into it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Key {
     pub t: f64,
@@ -310,7 +267,6 @@ mod tests {
         assert!((up.pos[1] / up.distance()).asin().to_degrees() <= 89.0 + 1e-6);
         let down = c.orbit(0.0, -10_000.0);
         assert!(down.pos[1] >= 0.2);
-        // 0.3 degrees per pixel: 100 px is 30 degrees of yaw.
         let yaw = o.pos[0].atan2(o.pos[2]).to_degrees();
         assert!((yaw.abs() - 30.0).abs() < 1e-6, "{yaw}");
     }
@@ -368,15 +324,12 @@ mod tests {
         assert!(f.start[2] > f.end[2] && f.end[2] > 0.0, "the push-in comes closer: {f:?}");
         assert!(f.radius > 20.0);
 
-        // Multi-sphere framing centres the combined bounding box, vertical dir uses fallback right
-        // axis cleanly, and push = 0.0 holds the camera still.
         let top = fit_camera(&[([-10.0, 0.0, 0.0], 2.0), ([10.0, 0.0, 0.0], 2.0)], FramingOptions { dir: [0.0, 1.0, 0.0], push: 0.0, ..opts })
             .expect("top-down multi-sphere framing");
         assert_eq!(top.target, [0.0, 0.0, 0.0]);
         assert_eq!(top.start, top.end);
         assert!(top.start[1] > 0.0 && top.radius >= 12.0 - 1e-9);
 
-        // Invalid inputs are rejected cleanly.
         assert!(fit_camera(&[], opts).is_none());
         assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { dir: [0.0; 3], ..opts }).is_none());
         assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { dir: [f64::NAN, 0.0, 1.0], ..opts }).is_none());

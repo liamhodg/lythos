@@ -1,18 +1,10 @@
-//! The geometry of dragging, resizing and snapping on the stage ("Moving and
-//! resizing"). Everything here is pure: positions in stage pixels in, positions out, so the rules
-//! can be tested without a window. The interface applies the results as live previews and commits
-//! one command when the pointer is released.
-
 use lythos_engine::Rect;
 
 /// Snap range, in stage pixels.
 pub const SNAP: f64 = 6.0;
-/// A card's content margin from the stage edge that guides snap to.
 pub const SAFE_MARGIN: f64 = 48.0;
-/// How far past a card's edge a dragged flow block must go to leave the card.
 pub const DETACH: f64 = 40.0;
 
-/// A resize handle: the eight points around a selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handle {
     TopLeft,
@@ -64,7 +56,6 @@ impl Handle {
     }
 }
 
-/// Which handle, if any, is within `radius` of the point.
 pub fn hit_handle(r: Rect, available: &[Handle], x: f64, y: f64, radius: f64) -> Option<Handle> {
     available.iter().copied().find(|h| {
         let (hx, hy) = h.point(r);
@@ -72,19 +63,12 @@ pub fn hit_handle(r: Rect, available: &[Handle], x: f64, y: f64, radius: f64) ->
     })
 }
 
-/// The handles a block shows: a flow block has left and right handles (its width) and
-/// corners on text and pictures; top and bottom stay hidden. A free block has the same.
-pub fn handles_for(corners: bool) -> Vec<Handle> {
-    let mut v = vec![Handle::Left, Handle::Right];
-    if corners {
-        v.extend([Handle::TopLeft, Handle::TopRight, Handle::BottomLeft, Handle::BottomRight]);
-    }
-    v
+pub fn handles_for(corners: bool) -> &'static [Handle] {
+    const HANDLES: &[Handle] = &[Handle::Left, Handle::Right, Handle::TopLeft, Handle::TopRight, Handle::BottomLeft, Handle::BottomRight];
+    if corners { HANDLES } else { &HANDLES[..2] }
 }
 
-/// The best snap for a moving span: its left edge, centre or right edge against candidate lines.
-/// Returns the shift to apply and the line it lands on, or `None` when nothing is in range or
-/// snapping is off (Ctrl or Cmd held).
+/// Returns the smallest shift within snapping range and the matching guide.
 pub fn snap_span(left: f64, right: f64, lines: &[f64], off: bool) -> Option<(f64, f64)> {
     if off {
         return None;
@@ -102,8 +86,6 @@ pub fn snap_span(left: f64, right: f64, lines: &[f64], off: bool) -> Option<(f64
     best
 }
 
-/// Guide lines for one axis: the stage centre, the safe margins, the card's content edges and
-/// centre, and the edges and centres of the other blocks.
 pub fn guide_lines(stage_len: f64, card: Option<(f64, f64)>, others: &[(f64, f64)]) -> Vec<f64> {
     let mut v = vec![stage_len / 2.0, SAFE_MARGIN, stage_len - SAFE_MARGIN];
     if let Some((a, b)) = card {
@@ -115,8 +97,6 @@ pub fn guide_lines(stage_len: f64, card: Option<(f64, f64)>, others: &[(f64, f64
     v
 }
 
-/// A moved rectangle: `delta` applied, an axis locked when `shift` is held, then snapped.
-/// Returns the new rectangle and the guide lines it snapped to (x then y).
 pub struct Moved {
     pub rect: Rect,
     pub guide_x: Option<f64>,
@@ -149,8 +129,6 @@ pub fn move_rect(orig: Rect, dx: f64, dy: f64, shift: bool, xs: &[f64], ys: &[f6
     Moved { rect: r, guide_x: gx, guide_y: gy }
 }
 
-/// A resized rectangle: the handle dragged by (`dx`, `dy`). A corner keeps the aspect ratio when
-/// `keep_aspect`. Widths stay at least `min_w` (40 stage pixels).
 pub fn resize_rect(h: Handle, orig: Rect, dx: f64, dy: f64, keep_aspect: bool, min_w: f64) -> Rect {
     let mut r = orig;
     if h.left() {
@@ -183,15 +161,12 @@ pub fn resize_rect(h: Handle, orig: Rect, dx: f64, dy: f64, keep_aspect: bool, m
 pub fn insertion_index(rects: &[(usize, Rect)], dragged: usize, y: f64) -> usize {
     let mut others: Vec<&(usize, Rect)> = rects.iter().filter(|(i, _)| *i != dragged).collect();
     others.sort_by_key(|(i, _)| *i);
-    // The slot is the number of other blocks whose middle is above the pointer.
     let slot = others.iter().filter(|(_, r)| r.y + r.h / 2.0 < y).count();
-    // Block indices of the others, with the dragged one removed, are 0..n-1; the slot is an index in that list.
     let n_before = slot;
     // Convert to an index in the original numbering after removal and reinsertion: it is simply `slot`.
     n_before.min(others.len())
 }
 
-/// The y of the insertion line to draw for `index` (the dropped position), in stage pixels.
 pub fn insertion_line_y(rects: &[(usize, Rect)], dragged: usize, index: usize) -> Option<f64> {
     let mut others: Vec<&(usize, Rect)> = rects.iter().filter(|(i, _)| *i != dragged).collect();
     others.sort_by_key(|(i, _)| *i);
@@ -206,14 +181,11 @@ pub fn insertion_line_y(rects: &[(usize, Rect)], dragged: usize, index: usize) -
     })
 }
 
-/// Has a dragged flow block left its card? More than [`DETACH`] stage pixels past an edge.
 pub fn detached(card: Rect, x: f64, y: f64) -> bool {
     x < card.x - DETACH || x > card.x + card.w + DETACH || y < card.y - DETACH || y > card.y + card.h + DETACH
 }
 
-/// A rectangle as a percentage placement on a `w` × `h` stage: `(x%, y%, w%)`.
-/// Kept inside what a placement may be (see `block.place`), so a drag that goes too far stops at
-/// the limit rather than being refused when the button is let go.
+/// Clamp placement to the limits accepted by `block.place` before release.
 pub fn to_box_percent(r: Rect, w: f64, h: f64) -> (f64, f64, f64) {
     (clamp_pct(r.x / w * 100.0, -50.0, 150.0), clamp_pct(r.y / h * 100.0, -50.0, 150.0), clamp_pct(r.w / w * 100.0, 2.5, 100.0))
 }
@@ -232,14 +204,10 @@ mod tests {
 
     #[test]
     fn spans_snap_edge_centre_or_edge_to_the_nearest_line_in_range() {
-        // The left edge is 4 px from a line at 100.
         assert_eq!(snap_span(96.0, 196.0, &[100.0], false), Some((4.0, 100.0)));
-        // The centre (146) is 3 px from 143, nearer than the left edge's 47 px from anything.
         assert_eq!(snap_span(96.0, 196.0, &[143.0], false), Some((-3.0, 143.0)));
         assert_eq!(snap_span(96.0, 196.0, &[190.0], false), Some((-6.0, 190.0)), "the right edge is 6 px past the line");
-        // 7 px is out of range.
         assert_eq!(snap_span(0.0, 100.0, &[107.0], false), None);
-        // Holding Ctrl or Cmd turns snapping off.
         assert_eq!(snap_span(96.0, 196.0, &[100.0], true), None);
     }
 
@@ -260,7 +228,6 @@ mod tests {
     #[test]
     fn moving_applies_the_delta_then_snaps_each_axis_on_its_own() {
         let m = move_rect(r(90.0, 150.0, 200.0, 50.0), 7.0, 100.0, false, &[100.0], &[300.0], false);
-        // x: 97 -> snaps to 100; y: 250 -> its bottom (300) is exactly on the line.
         assert_eq!((m.rect.x, m.rect.y), (100.0, 250.0));
         assert_eq!((m.guide_x, m.guide_y), (Some(100.0), Some(300.0)));
     }
@@ -285,7 +252,6 @@ mod tests {
         let o = r(100.0, 100.0, 300.0, 80.0);
         assert_eq!(resize_rect(Handle::Right, o, 50.0, 99.0, false, 40.0), r(100.0, 100.0, 350.0, 80.0));
         assert_eq!(resize_rect(Handle::Left, o, 50.0, 99.0, false, 40.0), r(150.0, 100.0, 250.0, 80.0));
-        // Never narrower than 40 px, and the far edge stays put.
         let n = resize_rect(Handle::Left, o, 1000.0, 0.0, false, 40.0);
         assert_eq!((n.w, n.x + n.w), (40.0, 400.0));
         let n = resize_rect(Handle::Right, o, -1000.0, 0.0, false, 40.0);
@@ -310,10 +276,10 @@ mod tests {
         let all = handles_for(true);
         assert_eq!(all.len(), 6, "left, right and four corners; top and bottom stay hidden");
         assert!(!handles_for(false).iter().any(|h| h.is_corner()));
-        assert_eq!(hit_handle(o, &all, 302.0, 150.0, 8.0), Some(Handle::Right));
-        assert_eq!(hit_handle(o, &all, 100.0, 100.0, 8.0), Some(Handle::TopLeft));
-        assert_eq!(hit_handle(o, &all, 200.0, 100.0, 8.0), None, "the top handle is hidden");
-        assert_eq!(hit_handle(o, &all, 250.0, 150.0, 8.0), None);
+        assert_eq!(hit_handle(o, all, 302.0, 150.0, 8.0), Some(Handle::Right));
+        assert_eq!(hit_handle(o, all, 100.0, 100.0, 8.0), Some(Handle::TopLeft));
+        assert_eq!(hit_handle(o, all, 200.0, 100.0, 8.0), None, "the top handle is hidden");
+        assert_eq!(hit_handle(o, all, 250.0, 150.0, 8.0), None);
         assert_eq!(Handle::BottomLeft.point(o), (100.0, 200.0));
     }
 
@@ -321,11 +287,9 @@ mod tests {
     fn a_dragged_flow_block_drops_into_the_slot_nearest_the_pointer() {
         let blocks =
             [(0, r(90.0, 90.0, 100.0, 40.0)), (1, r(90.0, 150.0, 500.0, 90.0)), (2, r(90.0, 260.0, 500.0, 60.0)), (3, r(90.0, 340.0, 500.0, 80.0))];
-        // Dragging block 3 up above block 2: the pointer is above block 2's middle (290).
         assert_eq!(insertion_index(&blocks, 3, 270.0), 2);
         assert_eq!(insertion_index(&blocks, 3, 100.0), 0, "above everything");
         assert_eq!(insertion_index(&blocks, 3, 500.0), 3, "below everything: stays last");
-        // Dragging block 0 down past block 1's middle (195) but not block 2's (290).
         assert_eq!(insertion_index(&blocks, 0, 230.0), 1);
         let y = insertion_line_y(&blocks, 3, 2).unwrap();
         assert_eq!(y, 240.0 + 4.0, "the line sits just below the block it follows");

@@ -24,7 +24,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     s.execute("file.open", &open)?;
     let model = s.doc()?.text.as_ref().ok_or("missing text")?.clone();
     let source = model.to_json()?;
-    // Establish the runtime and destination outside the repeat measurements.
     s.execute("file.save_as", &json!({"path":output}))?;
     let mut samples = std::collections::BTreeMap::new();
     for trial in 0..55 {

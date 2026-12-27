@@ -1,5 +1,3 @@
-//! Text controls in the Format pane. Ribbon controls live in `tabs`.
-
 use egui::{Color32, RichText, vec2};
 use lythos_model::Kind;
 use serde_json::{Value, json};
@@ -7,47 +5,22 @@ use serde_json::{Value, json};
 use crate::app::LythosApp;
 use crate::theme::{self, Tokens};
 
-/// The one selected text block, if the selection is exactly that.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TextTarget {
-    pub slide: usize,
-    pub block: usize,
-    pub kind: Kind,
-}
-
-pub fn text_target(app: &LythosApp) -> Option<TextTarget> {
-    let d = app.session.active()?;
-    let [lythos_engine::Target::Block { slide, block }] = d.selection.targets.as_slice() else { return None };
-    let kind = d.block(*slide, *block)?.kind();
-    Some(TextTarget { slide: *slide, block: *block, kind })
-}
-
-/// The Text tab of the Format pane. Fields commit on Enter or when they lose focus.
-pub fn text_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
-    let Some(t) = text_target(app) else { return };
+pub(crate) fn text_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &crate::app::SelectedBlock) {
     let Some(d) = app.session.active() else { return };
-    let block = d.text.as_ref().map(|x| x.slides[t.slide].blocks[t.block].clone()).unwrap_or_default();
-    let dm_w = d.stage.as_ref().and_then(|s| s.stage.as_ref()).map_or(1600.0, |s| s.w);
-    let rect_font = d.live.rects.blocks.iter().find(|b| b.index == t.block).and_then(|b| b.font_px);
-    let style = block.style.clone().unwrap_or_default();
-    let stored_px = style.get("fontSize").and_then(|v| v.strip_suffix("vw")?.parse::<f64>().ok()).map(|vw| vw / 100.0 * dm_w);
-    let px = stored_px.or(rect_font);
-    let family = style.get("fontFamily").cloned().unwrap_or_default();
-    let fonts = app.page_fonts.clone();
-    let line_h = style.get("lineHeight").cloned().unwrap_or_default();
-    let colour = style.get("color").cloned().unwrap_or_default();
-    let content = crate::equation::to_source(
-        &match t.kind {
-            Kind::Tag => block.tag.clone(),
-            Kind::Title => block.title.clone(),
-            Kind::Text => block.text.clone(),
-            Kind::Html => block.html.clone(),
-            _ => None,
-        }
-        .unwrap_or_default(),
-    );
+    let Some(block) = d.block(t.slide, t.block) else { return };
+    let px = d.font_px(t.slide, t.block);
+    let family = block.style_value("fontFamily").unwrap_or_default();
+    let line_h = block.style_value("lineHeight").unwrap_or_default();
+    let colour = block.style_value("color").unwrap_or_default();
+    let source = match t.kind {
+        Kind::Tag => &block.tag,
+        Kind::Title => &block.title,
+        Kind::Text => &block.text,
+        Kind::Html => &block.html,
+        _ => return,
+    };
+    let content = crate::equation::to_source(source.as_deref().unwrap_or_default());
     let mut typed: Option<String> = None;
-    let mut convert = false;
     let hand_written = [block.title.as_deref(), block.text.as_deref(), block.html.as_deref()]
         .into_iter()
         .flatten()
@@ -63,10 +36,10 @@ pub fn text_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     };
     let target = json!({ "slide": t.slide, "block": t.block });
     let mut run: Vec<(&'static str, Value)> = Vec::new();
-    let editable_kind = matches!(t.kind, Kind::Tag | Kind::Title | Kind::Text | Kind::Html) && app.editing.is_none();
+    let editable_kind = app.editing.is_none();
 
     ui.label(RichText::new("Block").font(theme::bold(12.0)).color(tk.text));
-    crate::pane::row(ui, tk, "Kind", &mut |ui, lid| {
+    crate::pane::row(ui, tk, "Kind", |ui, lid| {
         let combo = egui::ComboBox::from_id_salt("kind").selected_text(kind_name(t.kind)).show_ui(ui, |ui| {
             for (k, name) in [("tag", "Tag"), ("title", "Title"), ("text", "Paragraph"), ("html", "HTML")] {
                 if ui.selectable_label(kind_name(t.kind) == name, name).clicked() && kind_name(t.kind) != name && editable_kind {
@@ -84,29 +57,21 @@ pub fn text_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
         .labelled_by(content_label.id);
     ui.data_mut(|d| d.insert_temp(id, text.clone()));
     if r.lost_focus() && text != content {
-        typed = Some(text.clone());
+        typed = Some(text);
         ui.data_mut(|d| d.remove_temp::<String>(id));
     }
-    if hand_written
-        && ui.button("Convert equations to LaTeX").on_hover_text("Turns every hand-written equation in the deck into a LaTeX one").clicked()
-    {
-        convert = true;
-    }
+    let convert = hand_written
+        && ui.button("Convert equations to LaTeX").on_hover_text("Turns every hand-written equation in the deck into a LaTeX one").clicked();
     ui.add_space(6.0);
     ui.label(RichText::new("Font").font(theme::bold(12.0)).color(tk.text));
     // While the block is edited in place the page owns it: the fields wait for the edit to end.
     let inline = matches!(t.kind, Kind::Title | Kind::Text | Kind::Tag) && app.editing.is_none();
-    let any_kind = app.editing.is_none();
-    crate::pane::row(ui, tk, "Family", &mut |ui, lid| {
+    crate::pane::row(ui, tk, "Family", |ui, lid| {
         let id = egui::Id::unique("fmt-family").with((t.slide, t.block));
-        let shown = if family.is_empty() {
-            "Deck font".to_owned()
-        } else {
-            family.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']).to_owned()
-        };
+        let shown = if family.is_empty() { "Deck font" } else { first_family(family) };
         ui.add_enabled_ui(inline, |ui| {
             let combo = egui::ComboBox::from_id_salt(id).width(150.0).selected_text(shown).show_ui(ui, |ui| {
-                for f in family_choices(&fonts) {
+                for f in family_choices(&app.page_fonts) {
                     if ui.selectable_label(false, &f).clicked() {
                         run.push(("format.font", json!({ "target": target, "family": css_family(&f) })));
                     }
@@ -114,17 +79,16 @@ pub fn text_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
             });
             combo.response.labelled_by(lid);
         });
-        if font_missing(&family, &fonts) {
-            ui.label(RichText::new("⚠").color(egui::Color32::from_rgb(0xC0, 0x80, 0x00))).on_hover_text(format!(
-                "{} is not in this deck, so the page uses a fallback.",
-                family.split(',').next().unwrap_or("").trim().trim_matches(['"', '\''])
-            ));
+        if font_missing(family, &app.page_fonts) {
+            ui.label(RichText::new("⚠").color(egui::Color32::from_rgb(0xC0, 0x80, 0x00)))
+                .on_hover_text(format!("{shown} is not in this deck, so the page uses a fallback."));
         }
     });
-    crate::pane::row(ui, tk, "Size", &mut |ui, lid| {
+    crate::pane::row(ui, tk, "Size", |ui, lid| {
         let id = egui::Id::unique("fmt-size").with((t.slide, t.block));
         let mut v = ui.data_mut(|d| d.get_temp::<f64>(id)).unwrap_or_else(|| px.unwrap_or(0.0));
-        let r = ui.add_enabled(any_kind, egui::DragValue::new(&mut v).range(6.0..=400.0).suffix(" px").speed(0.5).max_decimals(1)).labelled_by(lid);
+        let r =
+            ui.add_enabled(editable_kind, egui::DragValue::new(&mut v).range(6.0..=400.0).suffix(" px").speed(0.5).max_decimals(1)).labelled_by(lid);
         ui.data_mut(|d| d.insert_temp(id, v));
         if (r.drag_stopped() || r.lost_focus()) && px.is_none_or(|p| (p - v).abs() > 0.05) && v >= 6.0 {
             run.push(("format.size", json!({ "target": target, "px": v })));
@@ -133,12 +97,12 @@ pub fn text_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
             ui.data_mut(|d| d.remove_temp::<f64>(id));
         }
     });
-    if let Some(vw) = style.get("fontSize") {
+    if let Some(vw) = block.style_value("fontSize") {
         ui.label(RichText::new(format!("Scales with window: {vw} of width")).font(theme::font(11.0)).color(tk.text_faint));
     }
-    crate::pane::row(ui, tk, "Line height", &mut |ui, lid| {
+    crate::pane::row(ui, tk, "Line height", |ui, lid| {
         let id = egui::Id::unique("fmt-lh").with((t.slide, t.block));
-        let mut v = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| line_h.clone());
+        let mut v = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| line_h.to_owned());
         let r = ui.add_enabled(inline, egui::TextEdit::singleline(&mut v).hint_text("deck default").desired_width(80.0)).labelled_by(lid);
         ui.data_mut(|d| d.insert_temp(id, v.clone()));
         if r.lost_focus() && v != line_h {
@@ -149,14 +113,14 @@ pub fn text_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
             }
         }
     });
-    crate::pane::row(ui, tk, "Colour", &mut |ui, lid| {
+    crate::pane::row(ui, tk, "Colour", |ui, lid| {
         let id = egui::Id::unique("fmt-col").with((t.slide, t.block));
-        let mut v = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| colour.clone());
+        let mut v = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| colour.to_owned());
         if let Some(c) = parse_hex(&v) {
             let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
             ui.painter().rect_filled(r, 3.0, c);
         }
-        let r = ui.add_enabled(any_kind, egui::TextEdit::singleline(&mut v).hint_text("#1D1A17").desired_width(90.0)).labelled_by(lid);
+        let r = ui.add_enabled(editable_kind, egui::TextEdit::singleline(&mut v).hint_text("#1D1A17").desired_width(90.0)).labelled_by(lid);
         ui.data_mut(|d| d.insert_temp(id, v.clone()));
         if r.lost_focus() && v != colour && !v.trim().is_empty() {
             run.push(("format.colour", json!({ "target": target, "value": v.trim() })));
@@ -192,9 +156,6 @@ mod tests {
     }
 }
 
-/// A named font the page has neither declared nor can be expected to find on the computer: the
-/// page falls back, as CSS does, and the field says so.
-/// The fonts a block can use: those the page declares, then the generic families.
 fn family_choices(page: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for f in page.iter().map(|f| f.trim().trim_matches(['"', '\'']).to_owned()).chain(["serif", "sans-serif", "monospace"].map(String::from)) {
@@ -205,9 +166,12 @@ fn family_choices(page: &[String]) -> Vec<String> {
     out
 }
 
-/// A family name as CSS: names with spaces are quoted, and a generic family follows as fallback.
 fn css_family(name: &str) -> String {
     if matches!(name, "serif" | "sans-serif" | "monospace") { name.to_owned() } else { format!("'{name}', serif") }
+}
+
+pub(crate) fn first_family(family: &str) -> &str {
+    family.split(',').next().unwrap_or_default().trim().trim_matches(['"', '\''])
 }
 
 fn font_missing(family: &str, declared: &[String]) -> bool {
@@ -241,7 +205,7 @@ fn font_missing(family: &str, declared: &[String]) -> bool {
         "trebuchet ms",
         "sf pro",
     ];
-    let Some(first) = family.split(',').next().map(|f| f.trim().trim_matches(['"', '\'']).to_ascii_lowercase()) else { return false };
+    let first = first_family(family).to_ascii_lowercase();
     if first.is_empty() || first.starts_with("var(") || GENERIC.contains(&first.as_str()) || COMMON.contains(&first.as_str()) {
         return false;
     }

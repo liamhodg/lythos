@@ -1,5 +1,3 @@
-//! File > New: the blank studio and "New from a deck".
-
 use lythos_engine::Session;
 use serde_json::json;
 
@@ -43,7 +41,6 @@ fn a_new_deck_can_be_edited_like_any_other() {
     s.execute("block.text", &json!({ "target": { "slide": 0, "block": 0 }, "html": "My talk" })).unwrap();
     assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides[0].blocks[0].title.as_deref(), Some("My talk"));
     s.execute("insert.text", &json!({ "kind": "text", "slide": 0 })).unwrap();
-    // Title, subtitle and author, then the new box.
     assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides[0].blocks.len(), 4);
 }
 
@@ -69,12 +66,10 @@ fn words_elements_and_the_whole_deck_can_be_restyled_with_commands() {
     let t = json!({ "slide": 0, "block": 0 });
     s.execute("block.part", &json!({ "target": t, "text": "decompression", "set": { "color": "#a33", "fontSize": "1.2em" } })).unwrap();
     assert_eq!(title(&s), "Free <span style=\"color:#a33;font-size:1.2em\">decompression</span>");
-    // Styling the same words again changes the span they are in.
     s.execute("block.part", &json!({ "target": t, "text": "decompression", "set": { "fontWeight": "700" }, "unset": ["fontSize"] })).unwrap();
     assert_eq!(title(&s), "Free <span style=\"color:#a33;font-weight:700\">decompression</span>");
     assert!(s.execute("block.part", &json!({ "target": t, "text": "span", "set": { "color": "red" } })).is_err(), "tags are not words");
 
-    // A layout's own elements, by number.
     let html = "<div class=\"stats\"><div class=\"stat\">12</div><div class=\"stat\">7</div></div>";
     s.execute("block.insert", &json!({ "slide": 0, "block": { "html": html } })).unwrap();
     let n = s.doc().unwrap().text.as_ref().unwrap().slides[0].blocks.len() - 1;
@@ -86,7 +81,6 @@ fn words_elements_and_the_whole_deck_can_be_restyled_with_commands() {
     let got = s.doc().unwrap().text.as_ref().unwrap().slides[0].blocks[n].html.clone().unwrap();
     assert!(got.contains("<div class=\"stat\" style=\"background:#eee;border-top:3px solid #094183;--d:2\">7</div>"), "{got}");
 
-    // The deck's own rules, changed and taken away again.
     let page = |s: &Session| String::from_utf8_lossy(&s.doc().unwrap().archive.get("index.html").unwrap().bytes).into_owned();
     let before = page(&s);
     s.execute("design.style", &json!({ "selector": ".h", "set": { "fontFamily": "Georgia, serif", "letterSpacing": "0.02em" } })).unwrap();

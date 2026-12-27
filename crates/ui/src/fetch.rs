@@ -1,6 +1,4 @@
-//! Pictures from the web for the chat sidebar. The download is the system's `curl`, limited to
-//! web addresses, pictures and a size a deck can hold; it lands beside the attachments, never in
-//! the deck until it is added.
+//! Downloads stay with the chat attachments until explicitly added to a deck.
 
 use serde_json::{Value, json};
 use std::path::Path;
@@ -58,7 +56,6 @@ fn fetch(args: &Value, dir: &Path) -> Result<Value, String> {
         let _ = std::fs::remove_file(&part);
         return Err("That address is not a PNG, JPEG, GIF or WebP picture. Find the address of the picture file itself.".into());
     };
-    // Named after the picture it was, so the deck's copy reads well.
     let name: String = url
         .split(['?', '#'])
         .next()

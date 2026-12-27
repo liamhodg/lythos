@@ -1,6 +1,3 @@
-//! AutoRecover: copies are written on the spec's schedule, listed after a crash, and removed by a
-//! clean save.
-
 use std::time::{Duration, Instant};
 
 use lythos_engine::{Session, recovery};
@@ -32,7 +29,6 @@ fn a_copy_is_written_ten_seconds_after_the_last_edit_and_at_most_every_sixty() {
     assert_eq!(s.recovery_tick(t0 + Duration::from_secs(12)), 0);
     assert_eq!(s.recovery_tick(t0 + Duration::from_secs(30)), 0, "spacing keeps it to once a minute");
     assert_eq!(s.recovery_tick(t0 + Duration::from_secs(75)), 1);
-    // Nothing changed since: nothing to write.
     assert_eq!(s.recovery_tick(t0 + Duration::from_secs(200)), 0);
 }
 
@@ -50,11 +46,9 @@ fn a_killed_session_leaves_a_copy_that_opens_with_the_edit_and_a_clean_save_leav
     let mut next = Session::new();
     next.execute("file.open", &json!({ "path": found[0].file })).unwrap();
     assert!(next.doc().unwrap().archive.contains("notes/a.txt"), "the edit survived");
-    // A clean save removes the copy.
     s.execute("file.save_as", &json!({ "path": save_to.path().join("x.lys") })).unwrap();
     assert_eq!(files(dir.path()), 0);
     assert!(recovery::list(dir.path()).is_empty());
-    // Closing without saving removes it too.
     s.execute("archive.add", &json!({ "member": "notes/c.txt", "base64": "aGk=" })).unwrap();
     let t1 = Instant::now() + Duration::from_secs(300);
     s.recovery_tick(t1);

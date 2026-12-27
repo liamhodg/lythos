@@ -1,6 +1,4 @@
-//! The restricted inline HTML a `title` or `text` block may hold.
-//! [`normalise_inline`] enforces it on everything that comes from typing or pasting; it is never run
-//! over content the user has not edited. [`strip_active`] is the lighter rule for `html` blocks.
+//! Apply [`normalise_inline`] only to edited text. Raw HTML blocks use [`strip_active`].
 
 const ALLOWED_TAGS: [&str; 13] = ["i", "em", "b", "strong", "u", "s", "sub", "sup", "span", "a", "ul", "ol", "li"];
 /// Lists carry their own look: a deck's style sheet may remove markers, and saved and exported
@@ -14,7 +12,6 @@ fn is_zero_width(c: char) -> bool {
     matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}')
 }
 
-/// Byte offset of the next `<` after the first character, or the end.
 fn next_lt(s: &str) -> usize {
     let first = s.chars().next().map_or(0, char::len_utf8);
     s[first..].find('<').map_or(s.len(), |p| p + first)
@@ -24,8 +21,6 @@ pub(crate) fn esc_attr(v: &str) -> String {
     v.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// A tag read from markup: its lowercased name, whether it closes, its attributes and the bytes it
-/// takes up, `<` and `>` included.
 pub struct Tag {
     pub name: String,
     pub closing: bool,
@@ -35,7 +30,6 @@ pub struct Tag {
 
 pub use read_tag as read_tag_pub;
 
-/// Read a tag starting at `s[0] == '<'`. `None` if it is not a tag (a bare `<`).
 pub fn read_tag(s: &str) -> Option<Tag> {
     if !s.starts_with('<') {
         return None;
@@ -133,7 +127,6 @@ fn clean_href(v: &str) -> Option<String> {
     ["http://", "https://", "mailto:"].iter().any(|s| low.starts_with(s)).then(|| t.to_owned())
 }
 
-/// The opening tag text for an allowed element, with only the attributes it may keep.
 fn open_tag(t: &Tag) -> String {
     match t.name.as_str() {
         "ul" => return BULLETS_OPEN.to_owned(),
@@ -168,7 +161,6 @@ fn open_tag(t: &Tag) -> String {
     out
 }
 
-/// Normalise typed or pasted markup to the inline subset.
 pub fn normalise_inline(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     // Open elements: (name, kept, is_maths_span).
@@ -216,7 +208,6 @@ pub fn normalise_inline(input: &str) -> String {
                 }
                 "div" | "p" => pending_br = true,
                 "script" | "style" if !tag.closing => {
-                    // The element's text is dropped too.
                     let end = format!("</{name}>");
                     let low = input[i..].to_ascii_lowercase();
                     i += low.find(&end).map_or(input.len() - i, |e| e + end.len());
@@ -239,12 +230,10 @@ pub fn normalise_inline(input: &str) -> String {
                         stack.push((n.to_owned(), true, maths));
                     }
                 }
-                // Unknown elements go, their children stay.
                 _ => {}
             }
             continue;
         }
-        // Text up to the next tag.
         let next = next_lt(rest);
         let chunk = &rest[..next];
         i += next;
@@ -299,8 +288,6 @@ pub fn normalise_inline(input: &str) -> String {
     out
 }
 
-/// Turn the lines of a text block into a bulleted or numbered list, or a list of that kind back
-/// into lines. A list of the other kind changes kind.
 pub fn toggle_list(html: &str, ordered: bool) -> String {
     let (open, close) = if ordered { (NUMBERS_OPEN, "</ol>") } else { (BULLETS_OPEN, "</ul>") };
     let was_this = html.starts_with(open) && html.ends_with(close);
@@ -373,22 +360,17 @@ mod tests {
             ("a <i>b</i> c", "a <i>b</i> c"),
             ("<b>x</b><em>y</em><strong>z</strong>", "<b>x</b><em>y</em><strong>z</strong>"),
             ("H<sub>2</sub>O and x<sup>2</sup>", "H<sub>2</sub>O and x<sup>2</sup>"),
-            // Unknown elements go, their children stay.
             ("<font color=red>hi</font>", "hi"),
             ("<h1>Title</h1>", "Title"),
             ("<table><tr><td>cell</td></tr></table>", "cell"),
-            // div and p boundaries become <br>.
             ("<div>one</div><div>two</div>", "one<br>two"),
             ("<p>one</p><p>two</p>", "one<br>two"),
             ("one<br>two", "one<br>two"),
             ("<div>only</div>", "only"),
-            // Comments and zero-width characters.
             ("a<!-- hidden -->b", "ab"),
             ("a\u{200B}b\u{FEFF}c", "abc"),
-            // Scripts and styles lose their text too.
             ("a<script>alert(1)</script>b", "ab"),
             ("a<style>p{}</style>b", "ab"),
-            // Attributes: only the allowed ones survive.
             ("<span class=\"m\" onclick=\"x()\" title=\"t\">z</span>", "<span class=\"m\">z</span>"),
             (
                 "<span style=\"color: red; background-image: url(x); font-size: 20px\">t</span>",
@@ -397,19 +379,15 @@ mod tests {
             ("<span style=\"color: expression(alert(1))\">t</span>", "<span>t</span>"),
             ("<span id=\"ro-fd\" class=\"ro\">1</span>", "<span class=\"ro\" id=\"ro-fd\">1</span>"),
             ("<span data-tex=\"x^2\">k</span>", "<span data-tex=\"x^2\">k</span>"),
-            // Links.
             ("<a href=\"https://e.com\" target=\"_blank\">l</a>", "<a href=\"https://e.com\">l</a>"),
             ("<a href=\"javascript:alert(1)\">l</a>", "<a>l</a>"),
             ("<a href=\"mailto:a@b.c\">m</a>", "<a href=\"mailto:a@b.c\">m</a>"),
-            // Entities and bare characters.
             ("a &amp; b &lt; c", "a &amp; b &lt; c"),
             ("a & b", "a &amp; b"),
             ("1 < 2 > 0", "1 &lt; 2 &gt; 0"),
-            // Non-breaking spaces collapse to one space, except inside inline maths.
             ("a&nbsp;&nbsp;&nbsp;b", "a b"),
             ("a\u{a0}\u{a0}b", "a b"),
             ("<span class=\"m\">a&nbsp;&nbsp;b</span>", "<span class=\"m\">a&nbsp;&nbsp;b</span>"),
-            // Stray and unclosed tags.
             ("a</i>b", "ab"),
             ("<i>open", "<i>open</i>"),
             ("<b><i>x</b>y", "<b><i>x</i></b>y"),

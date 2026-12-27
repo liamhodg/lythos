@@ -1,11 +1,7 @@
-//! Brief notices over the window's bottom edge: shown once, gone after a few seconds or when
-//! closed.
-
 use egui::{Align2, CornerRadius, Margin, Stroke, vec2};
 
 use crate::theme::{self, Tokens};
 
-/// How long a toast stays, in milliseconds.
 const SHOW_MS: f64 = 8000.0;
 
 pub struct Toast {
@@ -23,7 +19,6 @@ impl Toast {
     }
 }
 
-/// Render and dismiss the active toast.
 pub fn show(toast: &mut Option<Toast>, ctx: &egui::Context) {
     let Some(t) = toast.as_ref() else { return };
     if crate::clock::now_ms() - t.at > SHOW_MS {

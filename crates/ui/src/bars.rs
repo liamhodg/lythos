@@ -1,7 +1,3 @@
-//! Notices under the ribbon: members skipped on open, a text.json that does not
-//! parse, a deck that never started, a file changed by another program; and the list of script
-//! errors behind the status bar's red dot.
-
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -16,14 +12,11 @@ const DISK_CHECK: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct BarState {
-    /// When the stage of each deck was last started, to notice one that never reports ready.
     started: HashMap<u64, Instant>,
     /// The file's modification time as we last wrote or read it.
     disk: HashMap<u64, SystemTime>,
     checked: Option<Instant>,
-    /// Decks whose file changed on disk and the user has not answered yet.
     pub changed: Vec<u64>,
-    /// Decks whose skipped-members bar was dismissed.
     dismissed: Vec<u64>,
     pub errors_open: bool,
 }
@@ -42,7 +35,6 @@ fn mtime(path: &str) -> Option<SystemTime> {
 }
 
 impl LythosApp {
-    /// Per-frame: the start timers and the check for a file changed by another program.
     pub fn bars_pump(&mut self, ctx: &egui::Context) {
         let Some(d) = self.session.active() else { return };
         let uid = d.uid;
@@ -65,7 +57,6 @@ impl LythosApp {
         }
     }
 
-    /// Run the on-disk check now, as if the window had just regained focus.
     pub fn bars_pump_for_test(&mut self) {
         self.bars.checked = None;
         let ctx = egui::Context::default();
@@ -93,7 +84,6 @@ fn bar(ui: &mut Ui, fill: Color32, ink: Color32, text: &str, buttons: &mut dyn F
     });
 }
 
-/// The bars, as a panel under the ribbon. Nothing is drawn when there is nothing to say.
 pub fn show(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     let Some(d) = app.session.active() else { return };
     let uid = d.uid;
@@ -213,7 +203,6 @@ pub fn show(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     });
 }
 
-/// The script errors the page raised, newest last (the last 50).
 pub fn errors_window(app: &mut LythosApp, ctx: &egui::Context, t: &Tokens) {
     if !app.bars.errors_open {
         return;
@@ -252,7 +241,6 @@ impl LythosApp {
         }
     }
 
-    /// Start the stage page again, at the same shot.
     pub fn reload_stage(&mut self) {
         if let Some(d) = self.session.active() {
             self.bars.started.insert(d.uid, Instant::now());

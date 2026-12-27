@@ -2,9 +2,6 @@ use super::{Run, save};
 use lythos_ui::LythosApp;
 use serde_json::json;
 
-// The `equations` scenario: type a formula key by key into the LaTeX panel, break it on purpose, convert
-// the two hand-written equations of slide 7, and check `katex.css` comes and goes.
-
 const FORMULA: &str = "m(z)=\\frac{1}{n}\\operatorname{tr}(A-zI)^{-1}";
 
 fn has_css(app: &LythosApp) -> bool {
@@ -69,7 +66,6 @@ pub(super) fn equations(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
                     .unwrap_or_default();
                 eprintln!("[equations] stored html has KaTeX: {} ({} bytes)", html.contains("class=\"katex\""), html.len());
             }
-            // Break it: `\fra` is not a command.
             if let Some(l) = app.eq.latex.as_mut() {
                 l.source = "m(z)=\\fra".to_owned();
             }
@@ -116,7 +112,6 @@ pub(super) fn equations(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
                 .map(|x| x.slides[6].blocks.iter().map(|b| format!("{:?}", b.kind())).collect())
                 .unwrap_or_default();
             eprintln!("[equations] slide 7 block kinds: {kinds:?}");
-            // Delete every equation, save, and see the stylesheet go.
             let targets: Vec<_> = app
                 .session
                 .active()
@@ -144,9 +139,6 @@ pub(super) fn equations(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
         _ => {}
     }
 }
-
-// The `convert` scenario: turn the deck's hand-written equations into native LaTeX ones through
-// the app's own typesetter, then save the result to `LYTHOS_CONVERT_OUT`.
 
 fn tally(app: &mut LythosApp) -> String {
     let r = app.session.execute("inspect.equations", &json!({})).unwrap_or_default();

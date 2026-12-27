@@ -1,7 +1,3 @@
-//! Pictures a deck holds under `media/`: reading an image's size without
-//! decoding it, and naming the archive member a new one is stored as.
-
-/// Width and height in pixels of a PNG, JPEG, GIF or WebP, read from the header.
 pub fn image_size(b: &[u8]) -> Option<(u32, u32)> {
     if b.len() >= 24 && b.starts_with(b"\x89PNG\r\n\x1a\n") && &b[12..16] == b"IHDR" {
         return Some((u32::from_be_bytes(b[16..20].try_into().ok()?), u32::from_be_bytes(b[20..24].try_into().ok()?)));
@@ -48,7 +44,6 @@ pub fn image_size(b: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-/// The file extension a picture's bytes call for, from its signature.
 pub fn image_ext(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("png")
@@ -108,7 +103,6 @@ mod tests {
         let mut gif = b"GIF89a".to_vec();
         gif.extend([0x20, 0x01, 0x10, 0x00]);
         assert_eq!(image_size(&gif), Some((288, 16)));
-        // A JPEG with an APP0 segment before its SOF0.
         let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
         jpg.extend([0u8; 14]);
         jpg.extend([0xFF, 0xC0, 0x00, 0x11, 0x08, 0x01, 0xE0, 0x02, 0x80]);

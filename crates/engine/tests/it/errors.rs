@@ -1,5 +1,3 @@
-//! Engine error cases, one test each.
-
 use lythos_archive::Archive;
 use lythos_engine::{Session, ShotInfo};
 use serde_json::json;

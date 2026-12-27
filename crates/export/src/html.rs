@@ -1,6 +1,3 @@
-//! The standalone HTML file: the whole deck in one document that opens by double-click with no
-//! server and no network.
-
 use lythos_archive::Archive;
 use lythos_web::mime;
 
@@ -24,10 +21,7 @@ fn script_safe(s: &str) -> String {
     safe
 }
 
-/// The page with every member inside it. The deck needs its runtime for that, so a deck still on
-/// its own loader gets `lythos.js` first, in the copy that is written, not in the archive.
 pub fn standalone(archive: &Archive) -> Result<Vec<u8>, String> {
-    // Borrow the archive's media. Only the playable page needs to be rewritten.
     let page = &archive.get("index.html").ok_or("the deck has no index.html")?.bytes;
     let page = std::str::from_utf8(page).map_err(|_| "index.html is not text")?;
     let mut members: Vec<_> = archive.iter().filter(|(p, _)| !p.starts_with(".lythos/")).map(|(p, e)| (p, e.bytes.as_ref())).collect();
@@ -84,7 +78,6 @@ pub fn standalone(archive: &Archive) -> Result<Vec<u8>, String> {
     Ok(out.into_bytes())
 }
 
-/// `url(x)` in a stylesheet, for a member of the deck, as a data URI.
 fn inline_urls(css: &str, archive: &Archive) -> String {
     let mut out = String::with_capacity(css.len());
     let mut rest = css;

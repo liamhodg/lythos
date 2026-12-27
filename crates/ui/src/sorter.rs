@@ -1,7 +1,3 @@
-//! The shot sorter: every shot as a tile, grouped under the cards' sections,
-//! wrapping to the window. Click selects (see `picks` for several), double-click or Enter returns to
-//! Normal at that shot, dragging a tile onto another moves the picked cards there.
-
 use egui::{Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use lythos_chrome::theme::{self, Tokens};
 
@@ -31,11 +27,9 @@ pub fn show(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
         let name_of =
             |card: usize| sections.iter().find(|s| s.rows.iter().any(|r| r.index == card)).map_or_else(|| "Untitled".to_owned(), |s| s.name.clone());
         let h = w * crate::app::height_over_width(app.session.active());
-        // The card each shot belongs to, counting from 0.
         let card_at = |i: usize| shots[..=i].iter().skip(1).filter(|s| !s.same).count();
         let hidden = |key: &str| d.stage.as_ref().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(key)).and_then(|o| o.hidden).unwrap_or(false);
         let hidden: Vec<bool> = shots.iter().map(|sh| hidden(&sh.key)).collect();
-        // The heading above a tile: its section's name and size, when a section starts here.
         let mut heads: Vec<Option<String>> = Vec::with_capacity(shots.len());
         let mut i = 0;
         while i < shots.len() {

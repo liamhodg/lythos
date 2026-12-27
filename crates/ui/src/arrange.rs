@@ -1,77 +1,53 @@
-//! The Arrange menu, "Copy style", and the two ways of getting a picture onto the slide that do
-//! not start on the ribbon's big Picture button.
-
 use std::collections::BTreeMap;
 
 use egui::Ui;
-use lythos_engine::{BlockRect, Target};
 use serde_json::{Map, Value, json};
 
 use crate::app::{LythosApp, stage_size};
 
-/// What "Copy style" picked up, waiting for the block to give it to.
 #[derive(Clone, Debug)]
 pub struct Painter {
     slide: usize,
     block: usize,
-    /// The source's computed appearance, taken while it was on the stage.
     look: BTreeMap<String, String>,
 }
 
-/// The selected blocks, as `(slide, block)`.
-fn selected(app: &LythosApp) -> Vec<(usize, usize)> {
-    app.session.active().map_or_else(Vec::new, |d| {
-        d.selection
-            .targets
-            .iter()
-            .filter_map(|t| match t {
-                Target::Block { slide, block } => Some((*slide, *block)),
-                _ => None,
-            })
-            .collect()
-    })
-}
-
-/// The block's rectangle and computed text, when its card is the one on the stage.
-fn on_stage(app: &LythosApp, slide: usize, block: usize) -> Option<BlockRect> {
-    let d = app.session.active()?;
-    d.live.rects.card.filter(|c| c.slide == slide)?;
-    d.live.rects.blocks.iter().find(|r| r.index == block).cloned()
+/// Copy style and Arrange ignore labels and other non-block targets.
+fn one_block(app: &LythosApp) -> Option<(usize, usize)> {
+    let mut blocks = app.session.active()?.selection.blocks();
+    let first = blocks.next()?;
+    blocks.next().is_none().then_some(first)
 }
 
 fn computed(app: &LythosApp, slide: usize, block: usize) -> BTreeMap<String, String> {
-    let Some(r) = on_stage(app, slide, block) else { return BTreeMap::new() };
-    let mut look = r.look;
+    let Some(r) = app.session.active().and_then(|d| d.live.rects.block(slide, block)) else { return BTreeMap::new() };
+    let mut look = r.look.clone();
     if let Some(px) = r.font_px {
         look.insert("fontSize".into(), format!("{}px", (px * 100.0).round() / 100.0));
     }
     look
 }
 
-// ---------------------------------------------------------------- Copy style
-
 pub fn can_copy_style(app: &LythosApp) -> bool {
-    app.editing.is_none() && selected(app).len() == 1
+    app.editing.is_none() && one_block(app).is_some()
 }
 
-/// The button: pick up the selected block's style, or put it down again.
 pub fn toggle_painter(app: &mut LythosApp) {
     if app.ui.painter.take().is_some() {
         return;
     }
-    if let [(slide, block)] = selected(app).as_slice() {
-        app.ui.painter = Some(Painter { slide: *slide, block: *block, look: computed(app, *slide, *block) });
+    if let Some((slide, block)) = one_block(app) {
+        app.ui.painter = Some(Painter { slide, block, look: computed(app, slide, block) });
     }
 }
 
-/// Once a frame: the next block selected receives what was picked up; Escape puts it down.
 pub fn painter(app: &mut LythosApp, ctx: &egui::Context) {
-    let Some(p) = app.ui.painter.clone() else { return };
+    let Some(p) = &app.ui.painter else { return };
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.ui.painter = None;
         return;
     }
-    let [(slide, block)] = *selected(app).as_slice() else { return };
+    let Some((slide, block)) = one_block(app) else { return };
     if (slide, block) == (p.slide, p.block) || app.editing.is_some() {
         return;
     }
@@ -81,21 +57,18 @@ pub fn painter(app: &mut LythosApp, ctx: &egui::Context) {
         ctx.request_repaint();
         return;
     }
-    let own = app.session.block(slide, block).and_then(|b| b.style.clone()).unwrap_or_default();
-    // Only what would otherwise still differ is written onto the target.
+    let own = app.session.block(slide, block);
     let look: Map<String, Value> = p
         .look
         .iter()
-        .filter(|(k, v)| !v.is_empty() && (now.get(*k) != Some(*v) || own.contains_key(k.as_str())))
+        .filter(|(k, v)| !v.is_empty() && (now.get(*k) != Some(*v) || own.is_some_and(|b| b.style_value(k).is_some())))
         .map(|(k, v)| (k.clone(), json!(v)))
         .collect();
+    let from = json!({ "slide": p.slide, "block": p.block });
     app.ui.painter = None;
-    app.run("format.paint", json!({ "from": { "slide": p.slide, "block": p.block }, "target": { "slide": slide, "block": block }, "look": look }));
+    app.run("format.paint", json!({ "from": from, "target": { "slide": slide, "block": block }, "look": look }));
 }
 
-// ---------------------------------------------------------------- Arrange
-
-/// Where the edges of a placed block go, as `0` (left or top), `1` (middle) or `2`.
 #[derive(Clone, Copy)]
 enum Align {
     X(u8),
@@ -106,12 +79,13 @@ fn align(app: &mut LythosApp, how: Align) {
     let Some(d) = app.session.active() else { return };
     let size = stage_size(d);
     let (w, h) = (f64::from(size.w), f64::from(size.h));
-    let items: Vec<Value> = selected(app)
-        .into_iter()
+    let items: Vec<Value> = d
+        .selection
+        .blocks()
         .filter_map(|(slide, block)| {
-            let r = on_stage(app, slide, block)?.rect;
-            let placed = app.session.block(slide, block)?.box_.clone();
-            let bw = placed.as_ref().map_or(r.w / w * 100.0, |b| b.w).clamp(2.5, 100.0);
+            let r = d.live.rects.block(slide, block)?.rect;
+            let placed = d.block(slide, block)?.box_.as_ref();
+            let bw = placed.map_or(r.w / w * 100.0, |b| b.w).clamp(2.5, 100.0);
             let (mut x, mut y) = placed.map_or((r.x / w * 100.0, r.y / h * 100.0), |b| (b.x, b.y));
             let place = |side: u8, len: f64| f64::from(side) * (100.0 - len) / 2.0;
             match how {
@@ -126,17 +100,11 @@ fn align(app: &mut LythosApp, how: Align) {
     }
 }
 
-/// The contents of the Arrange menu.
 pub fn menu(app: &mut LythosApp, ui: &mut Ui) {
-    let picks = selected(app);
-    let one = match picks.as_slice() {
-        [(slide, block)] => app
-            .session
-            .active()
-            .and_then(|d| d.slide(*slide))
-            .and_then(|s| s.blocks.get(*block).map(|b| (*slide, *block, s.blocks.len(), b.box_.is_some()))),
-        _ => None,
-    };
+    let one = one_block(app).and_then(|(slide, block)| {
+        let blocks = &app.session.active()?.slide(slide)?.blocks;
+        Some((slide, block, blocks.len(), blocks.get(block)?.box_.is_some()))
+    });
     if let Some((slide, block, len, free)) = one {
         // Placed blocks stack; blocks in the card's flow come one after another.
         let steps: &[(&str, usize, bool)] = &[
@@ -176,17 +144,13 @@ pub fn menu(app: &mut LythosApp, ui: &mut Ui) {
     }
 }
 
-// ---------------------------------------------------------------- pictures
-
-/// Pick a file and put it in place of the selected picture.
 pub fn replace_picture(app: &mut LythosApp) {
-    let [(slide, block)] = *selected(app).as_slice() else { return };
+    let Some((slide, block)) = one_block(app) else { return };
     let Some(pick) = app.services.pick_picture.as_mut() else { return };
     let Some(path) = pick() else { return };
     app.run("block.img_replace", json!({ "target": { "slide": slide, "block": block }, "from": path.to_string_lossy() }));
 }
 
-/// The pictures the deck already holds; choosing one places it on the slide.
 pub fn deck_pictures(app: &mut LythosApp, ui: &mut Ui) {
     let pictures: Vec<String> = app
         .run("archive.list", json!({}))

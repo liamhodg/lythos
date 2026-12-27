@@ -1,13 +1,9 @@
-//! The bridge between the stage pages and the engine session: reading what pages post, and
-//! hit testing against the rectangles they report.
-
 use lythos_engine::{Rects, ShotInfo, Target};
 use serde::Deserialize;
 use serde_json::Value;
 
-/// Commands whose replies or temporary effects belong to a particular page.
-/// Keep the shim's field names in one place for editor and background pages.
 pub(crate) enum StageCommand<'a> {
+    SetBlock { slide: usize, block: usize, data: &'a lythos_model::Block },
     BeginEdit { id: u64, slide: usize, block: usize, kind: &'a str, point: Option<(i32, i32)> },
     EndEdit { id: u64 },
     RenderTex { id: u64, tex: &'a str, display: bool, macros: &'a Value },
@@ -26,6 +22,7 @@ impl StageCommand<'_> {
     pub(crate) fn wire(self) -> Value {
         use serde_json::json;
         match self {
+            Self::SetBlock { slide, block, data } => json!({"op":"block.set","slide":slide,"block":block,"data":data}),
             Self::BeginEdit { id, slide, block, kind, point } => {
                 let mut msg = json!({"op":"edit.begin","editId":id,"slide":slide,"block":block,"kind":kind});
                 if let Some((x, y)) = point {
@@ -55,7 +52,6 @@ impl StageCommand<'_> {
     }
 }
 
-/// A message a page posted to the host.
 #[derive(Debug, PartialEq)]
 pub enum PageMsg {
     Ready {
@@ -65,19 +61,14 @@ pub enum PageMsg {
         labels: Vec<lythos_engine::LabelInfo>,
         fonts: Vec<String>,
     },
-    /// The strings the page draws in the current shot.
     Strings(Vec<String>),
-    /// The deck's own "needs WebGL" message is showing.
     NoGl,
-    /// The authored camera of a shot, sampled (answer to `cam.sample`).
     CamSampled(CamSampled),
-    /// The camera on show now (answer to `cam.get`).
     CamState {
         pos: [f64; 3],
         target: [f64; 3],
         fov: f64,
     },
-    /// World bounding spheres of the visible groups (answer to `cam.frame`).
     CamFramed {
         id: u64,
         spheres: Vec<([f64; 3], f64)>,
@@ -99,7 +90,6 @@ pub enum PageMsg {
         texts: Vec<TextRun>,
     },
     Error(String),
-    /// The edited block's content changed.
     TextInput {
         slide: usize,
         block: usize,
@@ -110,35 +100,28 @@ pub enum PageMsg {
         slide: usize,
         block: usize,
     },
-    /// The text selection changed in the block being edited.
     SelState(SelState),
-    /// The page was asked to copy or cut: this is the selected text.
     Clip {
         text: String,
         cut: bool,
     },
-    /// The page wants the edit to end (Enter in a tag).
     EditCommit,
     /// Tab went past the last text of a box: move to the neighbouring block.
     EditNeighbour {
         forward: bool,
     },
-    /// The page could not start editing.
     EditFail(String),
     /// The page finished ending an edit, after a last `text.input`.
     EditEnded,
-    /// The deck asked for fullscreen (its button or the F key) or to leave it.
     Fullscreen {
         on: bool,
     },
-    /// KaTeX's answer to a `tex.render` request.
     TexResult(TexResult),
     /// `$source$` was just typed in the block being edited; `back` characters before the caret.
     EditDollar {
         tex: String,
         back: usize,
     },
-    /// Anything else, kept so tests and the control channel can see it.
     Other(String),
 }
 
@@ -152,7 +135,6 @@ pub struct TextRun {
     pub h: f64,
 }
 
-/// The authored camera path of one shot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CamSampled {
     pub id: u64,
@@ -162,7 +144,6 @@ pub struct CamSampled {
     pub drift: [f64; 3],
 }
 
-/// What typesetting one formula came to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TexResult {
     pub id: u64,
@@ -287,7 +268,6 @@ pub fn parse(v: &Value) -> Option<PageMsg> {
     })
 }
 
-/// Which inline formatting covers the selection (or the caret) in the block being edited.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SelState {
     pub bold: bool,
@@ -302,13 +282,10 @@ pub struct SelState {
     pub collapsed: bool,
 }
 
-/// What is under a point of the stage.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
-    /// One of the deck's own buttons (previous, next, fullscreen).
     Control(String),
     Element(Target),
-    /// Nothing but the scene.
     Scene,
 }
 
@@ -327,7 +304,6 @@ pub fn hit_test(r: &Rects, x: f64, y: f64) -> Hit {
     {
         return Hit::Element(Target::Block { slide: card.slide, block: b.index });
     }
-    // The card's dashed edge: a thin band around its rectangle that holds no block.
     if let Some(card) = &r.card {
         let c = card.rect;
         let outer = lythos_engine::Rect { x: c.x - CARD_EDGE, y: c.y - CARD_EDGE, w: c.w + 2.0 * CARD_EDGE, h: c.h + 2.0 * CARD_EDGE };
@@ -346,13 +322,9 @@ pub fn hit_test(r: &Rects, x: f64, y: f64) -> Hit {
     Hit::Scene
 }
 
-/// The rectangle of a selected target in the current rects, if it is on show.
 pub fn rect_of(r: &Rects, t: &Target) -> Option<lythos_engine::Rect> {
     match t {
-        Target::Block { slide, block } => {
-            r.card.as_ref().filter(|c| c.slide == *slide)?;
-            r.blocks.iter().find(|b| b.index == *block).map(|b| b.rect)
-        }
+        Target::Block { slide, block } => r.block(*slide, *block).map(|b| b.rect),
         Target::Card { slide } => r.card.as_ref().filter(|c| c.slide == *slide).map(|c| c.rect),
         Target::Label { id } => r.labels.iter().find(|l| &l.id == id || (l.id.is_empty() && &l.text == id)).map(|l| l.rect),
         Target::Inset => r.inset,

@@ -5,7 +5,7 @@ use lythos_engine::ShotInfo;
 use lythos_ui::{LythosApp, NullStage, Services};
 use serde_json::json;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let out = args.next().unwrap_or_else(|| "window.png".into());
     let tab = args.next();
@@ -64,11 +64,7 @@ fn main() {
         .with_pixels_per_point(1.5)
         .build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
     h.run();
-    match h.render() {
-        Ok(img) => {
-            let _ = img.save(&out);
-            println!("wrote {out}");
-        }
-        Err(e) => println!("render failed: {e}"),
-    }
+    h.render()?.save_with_format(&out, image::ImageFormat::Png)?;
+    println!("wrote {out}");
+    Ok(())
 }

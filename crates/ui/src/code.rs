@@ -1,4 +1,3 @@
-//! The Code sidebar: the deck's scripts and styles as text, with find and replace and colouring.
 use crate::app::LythosApp;
 use crate::theme::{self, Tokens};
 use egui::{
@@ -56,7 +55,6 @@ impl LythosApp {
     }
 }
 
-/// Split `text` into coloured runs that cover it exactly.
 pub fn tokenize(text: &str, lang: Lang) -> Vec<(Range<usize>, Kind)> {
     let b = text.as_bytes();
     let mut out: Vec<(Range<usize>, Kind)> = Vec::new();
@@ -146,7 +144,6 @@ pub fn find_all(text: &str, needle: &str, case: bool) -> Vec<Range<usize>> {
     text.match_indices(needle).map(|(start, m)| start..start + m.len()).collect()
 }
 
-/// The match starting at or after `pos`, wrapping round.
 pub fn next_match(ms: &[Range<usize>], pos: usize) -> Option<Range<usize>> {
     ms.iter().find(|m| m.start >= pos).or_else(|| ms.first()).cloned()
 }
@@ -211,8 +208,6 @@ fn char_index(text: &str, byte: usize) -> usize {
     text[..byte].chars().count()
 }
 
-/// What drawing the editor needs, worked out again only when the text, the search or the file
-/// kind changes: tokenising and searching a large file every frame would be felt.
 struct Drawn {
     key: u64,
     job: LayoutJob,
@@ -235,7 +230,6 @@ fn drawn(ui: &egui::Ui, text: &str, find: &str, case: bool, lang: Lang, tk: &Tok
     d
 }
 
-/// The sidebar: pick a member, edit, find and replace, Apply.
 pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     use lythos_chrome::{icons::Icon, widgets::small_button};
     let members: Vec<String> = app
@@ -310,8 +304,6 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     let go_next = std::cell::Cell::new(false);
     let replace_one = std::cell::Cell::new(false);
     let replace_every = std::cell::Cell::new(false);
-    // Each row is two sides: the buttons on the right take what they need and the field on the
-    // left takes the rest. A row is one line high; nothing is sized from a guess.
     let dim = tk.text_dim;
     let small = |t: &str| RichText::new(t.to_owned()).font(theme::font(12.0)).color(dim);
     egui::Sides::new().show(

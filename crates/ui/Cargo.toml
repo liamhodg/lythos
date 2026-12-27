@@ -30,9 +30,9 @@ craft-window = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 log = "0.4"
-indexmap = "2"
 getrandom = "0.4"
 tempfile = "3"
 
 [dev-dependencies]
-egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
+egui_kittest.workspace = true
+image.workspace = true

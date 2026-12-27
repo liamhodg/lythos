@@ -1,5 +1,3 @@
-//! Read-only queries for automation: what is open, and what is in the archive (File > Info).
-
 use lythos_archive::Origin;
 use serde_json::{Value, json};
 
@@ -13,7 +11,6 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// What a member is, in the words of File > Info.
 pub fn role(path: &str) -> &'static str {
     match path {
         "index.html" => "Page",

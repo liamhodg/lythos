@@ -86,7 +86,14 @@ jobs:
           path: ${{ runner.temp }}/cef
           key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
       - shell: bash
-        run: echo "CEF_PATH=${{ runner.temp }}/cef" >> "$GITHUB_ENV"
+        run: |
+          echo "CEF_PATH=${{ runner.temp }}/cef" >> "$GITHUB_ENV"
+          export CEF_PATH="${{ runner.temp }}/cef"
+          if python3 --version >/dev/null 2>&1; then
+            python3 tools/fetch_cef.py
+          else
+            python tools/fetch_cef.py
+          fi
       - run: cargo +stable build --locked --workspace
       - run: cargo +stable check --workspace --locked --all-targets --all-features
       - if: runner.os == 'macOS'

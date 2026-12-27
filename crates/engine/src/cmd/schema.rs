@@ -1,5 +1,3 @@
-//! The compatibility adapters accept both flat and nested block selectors.
-//! Clients see the same schema on either automation transport.
 use crate::Action;
 use serde_json::{Value, json};
 

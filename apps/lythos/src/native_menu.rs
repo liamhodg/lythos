@@ -11,13 +11,10 @@ use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
 pub struct NativeMenu {
     chosen: Receiver<String>,
-    /// The recent decks the bar was built with.
     recent: Vec<(String, String)>,
     /// Kept alive while the system shows it.
     menu: Option<Menu>,
-    /// Entries for the app, carried out on its next turn.
     pending: Vec<String>,
-    /// Something was chosen since the app's last turn.
     used: bool,
 }
 
@@ -29,7 +26,6 @@ fn item(id: &str, label: &str, shortcut: &str) -> MenuItem {
     MenuItem::with_id(id, label, true, accelerator(shortcut))
 }
 
-/// Every entry's id is its label path, so the choice can be looked up again.
 fn fill(into: &Submenu, entries: &[Entry], path: &str, recent: &[(String, String)]) -> muda::Result<()> {
     for entry in entries {
         match entry {
@@ -84,7 +80,6 @@ fn build(recent: &[(String, String)]) -> muda::Result<Menu> {
     Ok(bar)
 }
 
-/// The entry with this id.
 fn find(id: &str) -> Option<Does> {
     fn look(entries: &[Entry], rest: &str) -> Option<Does> {
         entries.iter().find_map(|entry| match entry {
@@ -111,7 +106,6 @@ impl NativeMenu {
         NativeMenu { chosen, recent: Vec::new(), menu: None, pending: Vec::new(), used: false }
     }
 
-    /// Put the bar up, and again when the recent decks change.
     pub fn update(&mut self, app: &LythosApp) {
         let recent = app.recent_decks();
         if self.menu.is_some() && recent == self.recent {
@@ -127,7 +121,6 @@ impl NativeMenu {
         }
     }
 
-    /// An entry was chosen (by the menu, or a self-test standing in for it).
     pub fn choose(&mut self, id: &str, raw: &mut egui::RawInput) {
         self.used = true;
         match find(id) {
@@ -143,12 +136,10 @@ impl NativeMenu {
                 }
             }
             Some(Does::Run(action)) => self.pending.push(action.to_owned()),
-            // The application menu and the recent decks are their own ids.
             None => self.pending.push(id.to_owned()),
         }
     }
 
-    /// Turn what was chosen since the last frame into input.
     pub fn input(&mut self, raw: &mut egui::RawInput) {
         for id in self.chosen.try_iter().collect::<Vec<_>>() {
             self.choose(&id, raw);

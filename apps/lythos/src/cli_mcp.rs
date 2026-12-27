@@ -1,7 +1,3 @@
-//! `lythos mcp`: the engine's commands as Model Context Protocol tools over stdio, so another
-//! program can open a deck, edit it and export it. One tool per command id; the session lives for
-//! as long as the process, so `file.open` comes first and later calls edit what it opened.
-
 use std::io::{BufRead, Write};
 
 use lythos_engine::{Session, command_specs};
@@ -9,7 +5,6 @@ use serde_json::{Value, json};
 
 const PROTOCOL: &str = "2024-11-05";
 
-/// The tool list: every command, its title, where it sits in the interface and its parameters.
 pub fn tools() -> Vec<Value> {
     command_specs()
         .iter()
@@ -61,7 +56,6 @@ pub fn handle(session: &mut Session, req: &Value) -> Option<Value> {
     })
 }
 
-/// Serve on stdin and stdout until stdin closes.
 pub fn serve() -> i32 {
     let mut session = Session::new();
     let stdin = std::io::stdin();
@@ -128,9 +122,10 @@ mod tests {
         let mut typed = Session::new();
         typed.add_document(s.doc().unwrap().clone());
         let ctx = typed.doc().unwrap().context();
-        let op = lythos_engine::cmd::block::SetBlockText::at(0, 0, "<div>A</div><div>B</div>".into());
-        op.execute(&mut typed, ctx).unwrap();
-        let response = call(&mut s, "tools/call", json!({"name":"block.text","arguments":{"slide":0,"block":0,"html":op.html}}));
+        let html = "<div>A</div><div>B</div>";
+        let op = lythos_engine::cmd::block::SetBlockText::at(0, 0, html.into());
+        typed.execute_typed(ctx, lythos_engine::Command::SetBlockText(op)).unwrap();
+        let response = call(&mut s, "tools/call", json!({"name":"block.text","arguments":{"slide":0,"block":0,"html":html}}));
         assert_eq!(response["result"]["isError"], false);
         assert_eq!(typed.doc().unwrap().text, s.doc().unwrap().text);
         assert_eq!(typed.doc().unwrap().selection, s.doc().unwrap().selection);

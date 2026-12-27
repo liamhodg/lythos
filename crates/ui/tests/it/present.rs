@@ -1,6 +1,3 @@
-//! Fullscreen is for presenting: the deck plays, and nothing on it can be changed until the show
-//! is left. The two-display presenter view keeps its editor.
-
 use super::{live_app, on_slide_7, ready, say};
 use lythos_ui::present::Show;
 use lythos_ui::{LythosApp, StageKey};
@@ -63,7 +60,6 @@ fn moving_around_still_works_in_fullscreen_and_editing_returns_when_it_is_left()
 #[test]
 fn the_presenter_view_with_two_displays_keeps_its_editor() {
     let mut app = ready_app();
-    // Presenting through an audience window leaves the editor window as it is.
     fullscreen(&mut app, false);
     app.present.audience_open = true;
     assert!(!app.edits_locked());
@@ -86,7 +82,6 @@ fn a_show_never_starts_on_a_hidden_slide() {
     app.logic(&egui::Context::default());
     let gotos: Vec<_> = log.borrow().sent.iter().filter(|m| m["op"] == "goto").map(|m| m["shot"].as_u64().unwrap()).collect();
     assert_eq!(gotos.last(), Some(&1), "from the beginning skips the hidden first slide: {gotos:?}");
-    // Two hidden in a row.
     app.end_show();
     app.run("shot.hide", json!({ "key": k1 })).unwrap();
     app.logic(&egui::Context::default());
@@ -132,8 +127,6 @@ fn second_copy(dir: &std::path::Path) -> std::path::PathBuf {
     to
 }
 
-/// Whatever was half done in one deck (a LaTeX panel, a drag, a text edit, a thumbnail run) must
-/// not leak into the deck that is opened next.
 #[test]
 fn opening_a_second_deck_leaves_nothing_of_the_first_behind() {
     let (mut app, log) = live_app();
@@ -154,7 +147,6 @@ fn opening_a_second_deck_leaves_nothing_of_the_first_behind() {
     assert_eq!(app.thumbs.doc, None, "thumbnails of the first deck are still on show");
     assert!(app.thumbs.images.is_empty());
     assert!(!app.session.documents().iter().find(|d| d.uid == first).unwrap().is_dirty(), "switching away must not mark the first deck changed");
-    // Switching back works and the first deck keeps its edits.
     app.run("block.text", json!({ "target": { "slide": 6, "block": 1 }, "html": "In the second" })).unwrap();
     let i = app.session.documents().iter().position(|d| d.uid == first).unwrap();
     app.session.set_active(i);
@@ -189,7 +181,6 @@ fn a_move_asked_while_the_page_reloads_is_held_and_made_once_it_is_back() {
     say(&log, 1, ready(8));
     let ctx = egui::Context::default();
     app.logic(&ctx);
-    // Many structural edits and a jump, all in one frame.
     for _ in 0..4 {
         app.run("shot.duplicate", json!({})).unwrap();
     }

@@ -1,6 +1,3 @@
-//! Equations in the interface: the LaTeX panel, typesetting through the page, Convert, macros and
-//! inline maths.
-
 use super::{Log, say, sent_ops, slide_7_app};
 use egui_kittest::kittest::Queryable;
 use lythos_ui::LythosApp;
@@ -61,7 +58,6 @@ fn every_clean_keystroke_typesets_and_reaches_the_block() {
     assert_eq!(b.tex.as_deref(), Some("m(z)=\\frac{1}{n}"));
     assert!(b.html.unwrap().contains("<span class=\"katex\">m</span>"));
     assert_eq!(app.eq.latex.as_ref().unwrap().status, lythos_ui::equation::Status::Ok { ms: 2.0 });
-    // Nothing more is asked while the source is unchanged.
     app.logic(&egui::Context::default());
     assert_eq!(renders(&log).len(), 1);
 }
@@ -79,7 +75,6 @@ fn a_bad_command_keeps_the_last_good_render_and_reports_its_position() {
     assert_eq!(tex_of(&app, slide, block), good, "the stored render is not touched while the source is in error");
     let l = app.eq.latex.as_ref().unwrap();
     assert_eq!(lythos_ui::equation::error_line(&l.status), "Undefined control sequence: \\fra, at 5");
-    // Done with the error: the bad source is kept in `tex`, the last good `html` stays.
     app.close_latex();
     let b = tex_of(&app, slide, block);
     assert_eq!(b.tex.as_deref(), Some("a=b+\\fra"));
@@ -166,7 +161,6 @@ fn a_macro_that_does_not_typeset_changes_nothing() {
 #[test]
 fn typing_dollars_makes_inline_maths_after_the_literal_text_is_its_own_step() {
     let (mut app, log) = slide_7_app();
-    // Slide 7 block 4 is a paragraph.
     app.begin_edit(6, 4, None);
     assert!(app.editing.is_some());
     say(&log, 1, json!({ "op": "text.input", "slide": 6, "block": 4, "html": "A $x^2$" }));
@@ -240,16 +234,12 @@ fn typing_a_backslash_in_the_equation_editor_keeps_the_panel_steady() {
     assert!(row.max.y < 900.0, "the completion row is off screen: {row:?}");
 }
 
-// ---------------------------------------------------------------- text with formulas
-
 #[test]
 fn text_with_formulas_is_edited_as_dollar_source_and_saved_typeset() {
     let (mut app, log) = slide_7_app();
     let span = lythos_model::inline_html("x^2", "<span class=\"katex\">x2</span>");
     app.run("block.text", json!({ "target": { "slide": 6, "block": 4 }, "html": format!("so {span} holds") })).unwrap();
-    // The Content field shows the formula as source, not as the markup that draws it.
     assert_eq!(lythos_ui::equation::to_source(&tex_of(&app, 6, 4).text.unwrap()), "so $x^2$ holds");
-    // Editing around it keeps the old formula's picture and asks the page only for the new one.
     log.borrow_mut().sent.clear();
     app.commit_content(6, 4, lythos_model::Kind::Text, "so $x^2$ holds, and $y^3$ too");
     let asked = renders(&log);
@@ -451,7 +441,6 @@ fn latex_caret_stays_visible_while_focused_and_moves_with_the_insertion_point() 
         h.run_steps(2);
         let end = visible_caret(&h).expect("after typing");
         assert!(end.x > start.x);
-        // Sample a full idle second at the harness's four frames per second.
         for _ in 0..4 {
             h.step();
             assert_eq!(visible_caret(&h), Some(end));

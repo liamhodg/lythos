@@ -1,7 +1,3 @@
-//! Exporting what the stage draws: a PDF with a text layer, or one PNG per shot. Each shot is
-//! settled at its moment on an Export page (hidden controls, pinned pixel ratio), its frame is
-//! read, and the pages are written when the last one is in.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,9 +27,7 @@ enum Phase {
         shot: usize,
         since: Instant,
     },
-    /// The page says it has drawn the shot. A picture is taken once the compositor has delivered
-    /// frames since then and, for a shot held still by a freeze, once two looks `STABLE` apart
-    /// agree: a held frame must be the same whenever it is taken.
+    /// For frozen shots, wait for two matching frames at least `STABLE` apart.
     Capturing {
         id: u64,
         shot: usize,
@@ -151,7 +145,6 @@ impl LythosApp {
         self.export.as_ref().map(|j| j.status.clone()).or_else(|| self.export_note.clone())
     }
 
-    /// Export > PDF or Images: ask where, then start.
     pub fn start_export(&mut self) {
         let kind = self.ui.export.kind;
         let name = self.session.active().map_or_else(|| "deck".to_owned(), |d| d.title());
@@ -162,7 +155,6 @@ impl LythosApp {
         }
     }
 
-    /// Start exporting to `dest` with the options on the Export page.
     pub fn start_export_to(&mut self, dest: PathBuf) {
         // The page is built from the archive, so it must hold the newest text and stage edits.
         if self.export_busy() {
@@ -179,7 +171,6 @@ impl LythosApp {
         let Some(d) = self.session.active() else { return };
         let o = self.ui.export.clone();
         let cards: Vec<usize> = d.live.shots.iter().map(|s| s.card).collect();
-        // A hidden slide is as good as deleted: it is left out unless it is the one asked for.
         let shown: Vec<usize> = (0..cards.len()).filter(|i| !crate::export_job::shot_hidden(d, *i)).collect();
         let shots: Vec<usize> = match o.range {
             2 if d.live.cur < cards.len() => vec![d.live.cur],
@@ -293,7 +284,6 @@ impl LythosApp {
         }
     }
 
-    /// Move the export along: settle the next shot, or read a finished frame.
     pub fn export_pump(&mut self, ctx: &egui::Context) {
         let Some(job) = self.export.as_mut() else { return };
         ctx.request_repaint_after(Duration::from_millis(30));
@@ -397,7 +387,6 @@ impl LythosApp {
     }
 }
 
-/// A shot the author hid: it is not part of the show, so it is not part of an export either.
 pub(crate) fn shot_hidden(d: &lythos_engine::DocState, shot: usize) -> bool {
     let Some(key) = d.live.shots.get(shot).map(|s| &s.key) else { return false };
     d.stage.as_ref().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(key)).and_then(|o| o.hidden).unwrap_or(false)
@@ -410,10 +399,8 @@ pub(crate) fn nearest_visible(d: &lythos_engine::DocState, from: usize) -> usize
     (from..n).chain((0..from.min(n)).rev()).find(|i| !shot_hidden(d, *i)).unwrap_or(from)
 }
 
-/// How long a held shot's picture must stay the same before it is taken.
 const STABLE: Duration = Duration::from_millis(150);
 
-/// The colour the page paints in the corner for settle `id`.
 fn mark_colour(id: u64) -> [u8; 3] {
     [((id * 53) % 251) as u8, (((id / 251) * 53) % 251) as u8, 77]
 }
@@ -430,7 +417,6 @@ fn shows_mark(bgra: &[u8], w: u32, id: u64) -> bool {
     bgra.get(i + 2).is_some_and(|r| near(*r, c[0])) && near(bgra[i + 1], c[1]) && near(bgra[i], c[2])
 }
 
-/// Paint the mark out of the picture with the colour beside it.
 fn wipe_mark(rgb: &mut [u8], w: u32, id: u64) {
     let c = mark_colour(id);
     let w = w as usize;
@@ -458,7 +444,6 @@ fn wipe_mark(rgb: &mut [u8], w: u32, id: u64) {
     }
 }
 
-/// A cheap fingerprint of a frame: enough to tell whether it changed.
 fn frame_hash(bgra: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for px in bgra.as_chunks::<4>().0.iter().step_by(37) {
@@ -467,7 +452,6 @@ fn frame_hash(bgra: &[u8]) -> u64 {
     h
 }
 
-/// Whether a freeze holds this shot still, so that its picture never changes.
 fn shot_held(d: &lythos_engine::DocState, shot: usize) -> bool {
     let key = d.live.shots.get(shot).map(|s| s.key.clone()).unwrap_or_default();
     let ov = d.stage.as_ref().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(&key));
@@ -560,7 +544,6 @@ fn publish_pngs(stage: tempfile::TempDir, dest: &Path, shots: &[ShotPlan]) -> Re
 }
 
 impl LythosApp {
-    /// Export folder, zip or standalone HTML: ask where, then run the engine command.
     pub fn export_archive(&mut self, kind: usize) {
         let name = self.session.active().map_or_else(|| "deck".to_owned(), |d| d.title());
         let (cmd, suggested) = match kind {
@@ -585,12 +568,10 @@ impl LythosApp {
         }
     }
 
-    /// Info > Export folder.
     pub fn export_folder(&mut self) {
         self.export_archive(3);
     }
 
-    /// Info > Add file.
     pub fn add_file_with_picker(&mut self) {
         let Some(pick) = self.services.pick_open.as_mut() else { return };
         if let Some(p) = pick() {

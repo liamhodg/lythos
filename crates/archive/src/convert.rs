@@ -1,5 +1,3 @@
-//! Import and export of other containers (zip, folder, HTML).
-
 use crate::archive::finish_import;
 use crate::{Archive, ArchiveError, Entry, MAX_ARCHIVE_BYTES, MAX_MEMBER_BYTES, MAX_MEMBERS, OpenReport, Origin, SkipReason, Skipped, validate_path};
 use bytes::Bytes;
@@ -7,7 +5,6 @@ use indexmap::IndexMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// Names skipped on folder and zip import.
 const IGNORED_DIRS: [&str; 3] = ["node_modules", ".git", "__MACOSX"];
 const IGNORED_FILES: [&str; 2] = [".DS_Store", "Thumbs.db"];
 
@@ -91,7 +88,6 @@ pub fn import_folder(dir: &Path) -> Result<(Archive, OpenReport), ArchiveError> 
     Ok(finish_import(import.entries, import.report))
 }
 
-/// Open a zip as a deck.
 pub fn import_zip(bytes: &[u8]) -> Result<(Archive, OpenReport), ArchiveError> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| ArchiveError::Zip(e.to_string()))?;
     let mut import = Import::default();
@@ -134,7 +130,6 @@ pub fn export_folder(a: &Archive, dir: &Path, confirmed: bool) -> Result<(), Arc
     Ok(())
 }
 
-/// Refuse `member` if any step of it below `dir` is a symbolic link.
 fn refuse_links(dir: &Path, member: &str) -> Result<(), ArchiveError> {
     let mut at = dir.to_path_buf();
     for part in Path::new(member).components() {

@@ -142,8 +142,6 @@ fn reference_deck_is_level_two_and_both_anchors_are_found() {
     let (pre, post) = find_anchor_lines(&app);
     assert!(pre.is_some() && post.is_some() && pre < post, "{pre:?} {post:?}");
     let lvl = classify(true, Some(&text_of(&a, "text.json")), Some(&app), a.contains("src/main.js"), a.contains("package.json"));
-    // The fixture holds src/main.js and package.json, so it is the code level; Lythos hides
-    // that level in version 1 and works at level 2.
     assert_eq!(lvl, Level::Code);
     assert_eq!(classify(true, Some(&text_of(&a, "text.json")), Some(&app), false, false), Level::Scene);
 }
@@ -156,7 +154,6 @@ fn levels_degrade_cleanly() {
     assert_eq!(classify(true, Some(r#"{"slides":[]}"#), None, false, false), Level::Text);
     assert_eq!(classify(true, Some(r#"{"slides":[]}"#), Some("var NSH = shots.length;\n"), false, false), Level::Text);
     assert_eq!(classify(true, Some(r#"{"slides":[]}"#), Some("  const NSH = shots.length;\n let m0 = /shot-(\\d+)/;\n"), false, false), Level::Scene);
-    // a module deck carries the hook marker in its tiny entry file
     assert_eq!(classify(true, Some(r#"{"slides":[]}"#), Some("import('./main.js'); // lythos-hook\n"), false, false), Level::Scene);
 }
 
@@ -165,8 +162,6 @@ fn anchors_match_only_at_line_start_after_indent() {
     let (a, b) = find_anchor_lines("x; var NSH = shots.length;\n// let m0 = /shot-/\n");
     assert!(a.is_none() && b.is_none());
 }
-
-// ---------------------------------------------------------------- engine patches
 
 use lythos_model::{HOOK_MARK, Patched, patch_engine};
 
@@ -218,8 +213,6 @@ fn the_reference_engine_patches_and_keeps_every_other_line() {
     assert_eq!(kept, app.lines().collect::<Vec<_>>());
     assert_eq!(out.ends_with('\n'), app.ends_with('\n'));
 }
-
-// ---------------------------------------------------------------- patch 1
 
 use lythos_model::{LoaderPatch, RUNTIME_TAG, patch_loader};
 

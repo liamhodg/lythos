@@ -20,7 +20,6 @@ fn fixture() -> String {
     format!("{}/../../fixtures/free-decompression-v3.lys", env!("CARGO_MANIFEST_DIR"))
 }
 
-// Assemble exceptional test inputs before opening them as live documents.
 fn fixture_with(s: &mut Session, change: impl FnOnce(&mut lythos_engine::DocState)) {
     let mut deck = s.doc().unwrap().clone();
     change(&mut deck);
@@ -71,7 +70,6 @@ fn save_as_then_reopen_keeps_every_member() {
     let r = s2.execute("file.open", &json!({ "path": out })).unwrap();
     assert_eq!(r["files"], 12);
     assert_eq!(r["slides"], 30);
-    // An untouched deck saves to the same bytes it was read from.
     assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(fixture()).unwrap());
 }
 
@@ -172,7 +170,6 @@ fn save_needs_a_lys_path_for_imported_decks() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = opened();
     let folder = dir.path().join("talk");
-    // Export through the archive crate, then open the folder as an import.
     let a = &s.doc().unwrap().archive;
     lythos_archive::convert::export_folder(a, &folder, false).unwrap();
     let mut s2 = Session::new();
@@ -246,8 +243,6 @@ fn automation_roots_confine_open_and_extract() {
         assert!(allowed.path().join("r.md").exists());
     });
 }
-
-// ---------------------------------------------------------------- stage navigation
 
 use lythos_engine::{Request, ShotInfo};
 
@@ -343,8 +338,6 @@ fn page_errors_are_kept_but_only_the_last_fifty() {
     assert_eq!((e.len(), e.first().map(String::as_str), e.last().map(String::as_str)), (50, Some("e10"), Some("e59")));
 }
 
-// ---------------------------------------------------------------- text and style edits
-
 fn title_of(s: &Session, slide: usize, block: usize) -> serde_json::Value {
     serde_json::to_value(&s.doc().unwrap().text.as_ref().unwrap().slides[slide].blocks[block]).unwrap()
 }
@@ -409,7 +402,6 @@ fn the_reference_acceptance_edits_persist_and_touch_exactly_three_members() {
     let original = std::fs::read(fixture()).unwrap();
     let (orig_archive, _) = lythos_archive::Archive::from_bytes(&original).unwrap();
     let mut s = opened();
-    // Retitle slide 7, make one word italic, set the title to 60 px.
     s.execute("block.text", &json!({ "target": { "slide": 6, "block": 1 }, "html": "<i>Stieltjes</i> transform, restated" })).unwrap();
     s.execute("block.style", &json!({ "target": { "slide": 6, "block": 1 }, "set": { "fontSize": "60px" } })).unwrap();
     assert!(s.take_requests().contains(&Request::Reload), "installing the runtime reloads the page");
@@ -429,7 +421,6 @@ fn the_reference_acceptance_edits_persist_and_touch_exactly_three_members() {
     let mut differ = differ;
     differ.sort_unstable();
     assert_eq!(differ, ["index.html", "lythos.js", "text.json"]);
-    // index.html changed only where its loader script was.
     let html = String::from_utf8(saved.get("index.html").unwrap().bytes.to_vec()).unwrap();
     assert!(html.contains("<script src=\"lythos.js\"></script>") && !html.contains("fetch('text.json')"));
 }
@@ -515,6 +506,22 @@ fn format_toggles_wrap_and_unwrap_the_whole_block() {
     assert_eq!(title_of(&s, 6, 4)["text"], before, "toggling back leaves the text as it was");
     assert!(s.execute("format.bold", &json!({ "target": { "slide": 6, "block": 0 } })).is_err(), "a tag is plain text");
     assert!(s.execute("format.bold", &json!({ "target": { "slide": 6, "block": 2 } })).is_err(), "an html block keeps its markup");
+}
+
+#[test]
+fn toggling_whole_block_marks_preserves_separate_phrases_and_nested_spans() {
+    let mut s = opened();
+    let target = json!({ "slide": 6, "block": 4 });
+    for (cmd, original, marked) in [
+        ("format.bold", "<b>α</b> and <b>β</b>", "<b><b>α</b> and <b>β</b></b>"),
+        ("format.maths", r#"<span class="x">x</span>"#, r#"<span class="m"><span class="x">x</span></span>"#),
+    ] {
+        s.execute("block.text", &json!({ "target": target, "html": original })).unwrap();
+        s.execute(cmd, &target).unwrap();
+        assert_eq!(title_of(&s, 6, 4)["text"], marked);
+        s.execute(cmd, &target).unwrap();
+        assert_eq!(title_of(&s, 6, 4)["text"], original);
+    }
 }
 
 #[test]
@@ -616,14 +623,11 @@ fn undo_and_redo_tell_the_stage_what_changed() {
     assert_eq!(s.take_requests(), [Request::Card { slide: 6 }], "only the card the undo changed is redrawn");
     s.execute("edit.redo", &json!({})).unwrap();
     assert_eq!(s.take_requests(), [Request::Card { slide: 6 }]);
-    // Undoing the edit that installed the runtime removes members: the page must reload.
     s.execute("edit.undo", &json!({})).unwrap();
     let _ = s.take_requests();
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(s.take_requests(), [Request::Reload]);
 }
-
-// ---------------------------------------------------------------- layout, boxes, pictures, clipboard
 
 fn slide_blocks(s: &Session, slide: usize) -> Vec<serde_json::Value> {
     s.doc().unwrap().text.as_ref().unwrap().slides[slide].blocks.iter().map(|b| serde_json::to_value(b).unwrap()).collect()
@@ -730,7 +734,6 @@ fn blocks_delete_and_one_undo_brings_them_all_back() {
 fn dragging_a_paragraph_above_another_block_reorders_the_blocks() {
     let mut s = opened();
     let before: Vec<_> = slide_blocks(&s, 6).iter().map(|b| b["html"].clone()).collect();
-    // The paragraph is block 4; move it above block 2.
     s.execute("block.move", &json!({ "target": { "slide": 6, "block": 4 }, "to": 2 })).unwrap();
     let after = slide_blocks(&s, 6);
     assert!(after[2]["text"].as_str().unwrap().starts_with("The spectrum"));
@@ -853,7 +856,6 @@ fn box_style_and_items_edit_a_recognised_box() {
     let st = &slide_blocks(&s, 18)[idx]["style"];
     assert_eq!((st["background"].as_str(), st["border"].as_str()), (Some("#FFF8EE"), Some("2px solid #8E1F0E")));
     assert!(s.execute("box.set", &json!({ "target": t, "prop": "sparkle", "value": 1 })).is_err());
-    // Not a box: an equation.
     assert!(s.execute("box.set", &json!({ "target": { "slide": 6, "block": 2 }, "prop": "fill", "value": "#fff" })).is_err());
     assert!(s.execute("box.item_add", &json!({ "target": { "slide": 6, "block": 2 } })).is_err());
 }
@@ -877,7 +879,6 @@ fn copy_cut_and_paste_carry_blocks_and_their_pictures_to_another_card() {
     let pasted_ids: Vec<_> = blocks.iter().rev().take(2).map(|b| b["id"].as_str().unwrap().to_owned()).collect();
     let originals: Vec<_> = slide_blocks(&s, 6).iter().filter_map(|b| b["id"].as_str().map(str::to_owned)).collect();
     assert!(pasted_ids.iter().all(|i| !originals.contains(i)), "pasted blocks get new ids");
-    // The system clipboard text pastes into a fresh session's deck too, picture included.
     let mut t = opened();
     t.execute("edit.paste", &json!({ "slide": 3, "text": text })).unwrap();
     assert!(t.doc().unwrap().archive.contains("media/fig.png"));
@@ -951,7 +952,6 @@ fn formatting_a_selection_the_text_no_longer_has_is_refused_not_a_crash() {
         .unwrap();
     assert!(s.doc().unwrap().selection.targets.is_empty(), "the selection went with the block");
     assert!(s.execute("format.bold", &json!({})).is_err());
-    // However a selection comes to be stale, the command says so.
     fixture_with(&mut s, |d| d.selection = kept);
     assert!(s.execute("format.bold", &json!({})).is_err());
     s.execute("edit.delete", &json!({})).unwrap();
@@ -1013,7 +1013,6 @@ fn every_template_makes_a_deck_in_its_own_colours_and_face() {
         if theme.id != "parchment" {
             assert!(!page.contains("241,234,219") && !page.contains("#8E1F0E"), "{} keeps none of the first look's colours", theme.name);
         }
-        // The face the page asks for first is one the deck carries.
         let body = page.split("--body:").nth(1).unwrap().split([',', '}']).next().unwrap();
         assert!(member("fonts.css").contains(&format!("font-family:'{body}'")), "{}: {body}", theme.name);
     }
@@ -1035,7 +1034,6 @@ fn the_camera_can_be_told_to_cut_between_slides() {
 
 #[test]
 fn the_unit_converter_leaves_embedded_data_alone() {
-    // Fonts are base64 inside `url(...)` once a page is exported, and base64 can spell `4vh/`.
     for theme in &lythos_web::THEMES {
         let mut s = Session::new();
         s.execute("file.new", &json!({ "template": theme.id })).unwrap();
@@ -1155,15 +1153,15 @@ fn damaged_stage_is_preserved_until_an_explicit_undoable_repair() {
 
 #[test]
 fn typed_text_and_legacy_targets_share_validation_and_effects() {
-    use lythos_engine::cmd::block::SetBlockText;
+    use lythos_engine::{Command, cmd::block::SetBlockText};
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     let context = s.doc().unwrap().context();
-    let edit = SetBlockText::at(0, 0, "First".into());
-    edit.execute(&mut s, context).unwrap();
+    let edit = || Command::SetBlockText(SetBlockText::at(0, 0, "First".into()));
+    s.execute_typed(context, edit()).unwrap();
     let id = s.block(0, 0).unwrap().id.clone().unwrap();
     let before = observe(&s);
-    assert_eq!(edit.execute(&mut s, context).unwrap_err().code(), "stale_revision");
+    assert_eq!(s.execute_typed(context, edit()).unwrap_err().code(), "stale_revision");
     for p in [json!({"html":"x"}), json!({"slide":0,"block":1,"html":"x"}), json!({"slide":0,"block":0,"html":"x".repeat(262145)})] {
         assert!(s.execute("block.text", &p).is_err());
     }

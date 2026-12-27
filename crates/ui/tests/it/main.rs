@@ -43,7 +43,6 @@ fn an_open_deck_shows_cards_sections_and_archive_state() {
     h.run();
     h.get_by_label_contains("30 cards");
     h.get_by_label_contains("12 files");
-    // Sections come from the cards' tags; the reference deck has Motivation and Method.
     h.get_by_label_contains("Motivation");
     assert!(h.query_all_by_label_contains("Method").count() >= 2, "Method returns later in the deck");
 }
@@ -55,7 +54,6 @@ fn the_title_says_edited_only_after_a_change() {
     app.run("archive.add", json!({ "member": "notes/x.txt" })).expect("add");
     assert_eq!(app.window_title(), "free-decompression-v3 — Edited");
     app.run("edit.undo", json!({})).expect("undo");
-    // Undo is itself a change to the in-memory deck until it is saved.
     assert!(app.window_title().ends_with("— Edited"));
 }
 
@@ -77,7 +75,6 @@ fn the_stage_is_opened_for_the_active_deck_and_closed_with_it() {
     assert!(app.errors.is_empty());
     app.run("file.close", json!({}));
     app.logic(&ctx);
-    // No deck, no page: the window falls back to its empty state.
     let mut h = harness(app);
     h.run();
     h.get_by_label_contains("No deck open");
@@ -96,8 +93,6 @@ fn the_file_page_lists_every_member_with_its_role() {
     h.get_by_label_contains("Lythos deck · tar, uncompressed");
     h.get_by_label("Blocked");
 }
-
-// ---------------------------------------------------------------- the bridge and thumbnails
 
 type Log = Rc<RefCell<NullLog>>;
 
@@ -134,7 +129,6 @@ fn a_ready_page_gives_the_engine_its_shots_and_starts_thumbnails() {
     let d = app.session.active().unwrap();
     assert_eq!(d.live.shots.len(), 5);
     assert!(app.run("nav.goto", json!({ "shot": 2 })).is_some(), "navigation is available once shots are known");
-    // A Thumb page was opened at a quarter of the stage's pixels.
     let opened = log.borrow().opened.clone();
     assert_eq!(opened.len(), 2);
     assert_eq!(opened[1].1, PageRole::Thumb);
@@ -247,8 +241,6 @@ fn the_status_bar_names_the_shot_and_the_slide() {
     h.get_by_label_contains("Shot 5 of 5 · Slide 4 of 30");
 }
 
-// ---------------------------------------------------------------- edits reach the stage
-
 fn ready_app() -> (LythosApp, Log) {
     let (mut app, log) = live_app();
     say(&log, 1, ready(5));
@@ -283,7 +275,6 @@ fn only_live_motion_uses_buffered_playback() {
 #[test]
 fn the_first_text_edit_of_a_plain_deck_republishes_and_reloads_every_page() {
     let (mut app, log) = ready_app();
-    // The deck has not been given the runtime, so the page cannot redraw one block.
     app.run("block.text", json!({ "target": { "slide": 6, "block": 1 }, "html": "Reworded" })).expect("edit");
     app.logic(&egui::Context::default());
     assert_eq!(log.borrow().updated.len(), 1);
@@ -306,6 +297,23 @@ fn a_style_edit_installs_the_runtime_and_reloads_then_later_edits_redraw_one_blo
     assert_eq!((m["slide"].as_u64(), m["block"].as_u64(), m["data"]["title"].as_str()), (Some(6), Some(1), Some("Again")));
     assert_eq!(m["data"]["style"]["fontSize"], "3.75vw");
     assert_eq!(sent.iter().filter(|m| m["op"] == "block.set").count(), 2, "to the live page and the thumbnail page");
+}
+
+#[test]
+fn a_batch_publishes_one_archive_and_redraws_each_changed_block() {
+    let (mut app, log) = ready_app();
+    let ctx = egui::Context::default();
+    app.run("deck.runtime", json!({})).expect("install runtime");
+    app.logic(&ctx);
+    log.borrow_mut().updated.clear();
+    log.borrow_mut().sent.clear();
+    for (block, html) in [(0, "New tag"), (1, "New title")] {
+        app.run("block.text", json!({ "slide": 6, "block": block, "html": html })).expect("edit");
+    }
+    app.logic(&ctx);
+    assert_eq!(log.borrow().updated.len(), 1);
+    let updates = sent_ops(&log, "block.set");
+    assert_eq!(updates.iter().map(|m| m["block"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 0, 1, 1]);
 }
 
 #[test]
@@ -339,7 +347,6 @@ fn a_changed_card_marks_its_shots_stale_and_they_are_redone_after_a_pause() {
     let mut announced = None;
     for _ in 0..50 {
         app.logic(&ctx);
-        // The thumbnail page is opened again for the stale shot, and announces itself.
         if let Some(p) = app.thumbs.page.map(|p| p.0).filter(|p| announced != Some(*p)) {
             say(&log, p, json!({"op": "ready", "level": 2, "shots": []}));
             announced = Some(p);
@@ -352,8 +359,6 @@ fn a_changed_card_marks_its_shots_stale_and_they_are_redone_after_a_pause() {
     }
     assert_eq!(asked, [2], "only the shot showing the edited card is redone, once, however many edits there were");
 }
-
-// ---------------------------------------------------------------- the Format Text pane
 
 fn selected_title_app() -> LythosApp {
     let mut app = app_with_deck();
@@ -426,8 +431,6 @@ fn a_tag_is_plain_text_so_inline_formatting_is_off_with_a_reason() {
     assert!(h.get_by_label(BOLD_LABEL).accesskit_node().is_disabled());
     assert!(!h.get_by_label("Title").accesskit_node().is_disabled(), "but it can become a title");
 }
-
-// ---------------------------------------------------------------- editing text in place
 
 fn sent_ops(log: &Log, op: &str) -> Vec<serde_json::Value> {
     log.borrow().sent.iter().filter(|m| m["op"] == op).cloned().collect()
@@ -604,7 +607,6 @@ fn typed_text_and_editing_keys_go_to_the_page_while_editing() {
     assert!(inputs.iter().any(|i| matches!(i, StageInput::Key { key: lythos_ui::StageKey::Backspace, down: true, .. })));
     assert!(inputs.iter().any(|i| matches!(i, StageInput::Key { key: lythos_ui::StageKey::Left, mods, .. } if mods.shift)));
     assert_eq!(sent_ops(&log, "edit.insert")[0]["text"], "pasted");
-    // None of it reached the engine.
     assert_eq!(title_html(h.state()), "Stieltjes transform and its inverse");
 }
 
@@ -619,8 +621,6 @@ fn escape_ends_the_edit_and_is_not_sent_to_the_deck() {
     assert_eq!(sent_ops(&log, "edit.end").len(), 1);
     assert!(!log.borrow().inputs.iter().any(|i| matches!(i, StageInput::Key { key: lythos_ui::StageKey::Escape, .. })));
 }
-
-// ---------------------------------------------------------------- typing bursts, undo, Tab, IME
 
 fn type_into(log: &Log, html: &str) {
     say(log, 1, json!({"op": "text.input", "slide": 6, "block": 1, "html": html}));
@@ -649,7 +649,6 @@ fn a_pause_in_typing_ends_a_burst_and_each_burst_is_its_own_undo_step() {
     assert_eq!(undo_labels(&mut app), ["Edit text", "Edit text"]);
     assert!(app.editing.is_some(), "the edit is still open");
     assert!(sent_ops(&log, "block.set").is_empty() && log.borrow().reloaded.is_empty(), "the page that holds the caret is never redrawn mid-edit");
-    // Undoing steps back one burst at a time.
     app.end_edit();
     say(&log, 1, json!({"op": "edit.ended"}));
     app.logic(&ctx);
@@ -707,10 +706,8 @@ fn tab_moves_the_edit_to_the_next_text_block_of_the_card() {
     say(&log, 1, json!({"op": "edit.ended"}));
     h.state_mut().logic(&egui::Context::default());
     h.run();
-    // Blocks 2 and 3 are html blocks (the equations), which are edited in place too.
     let e = h.state().editing.as_ref().expect("editing the next block");
     assert_eq!((e.slide, e.block), (6, 2));
-    // Block 2 is markup: Shift+Tab asks the page, which answers that it is already at the first text.
     h.event(egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT });
     h.run();
     assert_eq!(sent_ops(&log, "edit.tab").last().unwrap()["forward"], false);
@@ -747,9 +744,6 @@ fn the_format_pane_fields_wait_while_a_block_is_edited_in_place() {
     h.get_by_label("Format Text");
 }
 
-// ---------------------------------------------------------------- Insert tab, gallery, panes, box editing
-
-/// Make slide 7 the card on show: the page reports one shot per card and is on shot 6.
 fn on_slide_7(app: &mut LythosApp) {
     let uid = app.session.active().unwrap().uid;
     let shots: Vec<lythos_engine::ShotInfo> =
@@ -913,7 +907,6 @@ fn tab_in_a_box_asks_the_page_to_move_between_its_texts_and_the_page_hands_over_
     h.run();
     assert_eq!(sent_ops(&log, "edit.tab")[0]["forward"], true);
     assert!(sent_ops(&log, "edit.end").is_empty(), "the box keeps the edit while it has more texts");
-    // Past the last text the page says so, and the host ends the edit and moves on.
     say(&log, 1, json!({"op": "edit.neighbour", "forward": false}));
     h.state_mut().logic(&egui::Context::default());
     assert_eq!(sent_ops(&log, "edit.end").len(), 1);
@@ -930,7 +923,6 @@ fn copy_and_paste_buttons_carry_a_selected_block_to_the_system_clipboard_text() 
     assert!(app.session.clipboard.is_some());
     app.paste_text("");
     assert_eq!(blocks_of(&app, 6).len(), n + 1);
-    // Text copied from another window pastes through the marker.
     let text = lythos_engine::BlockClip { blocks: vec![blocks_of(&app, 6)[4].clone()], media: vec![] }.to_text();
     app.paste_text(&text);
     assert_eq!(blocks_of(&app, 6).len(), n + 2);
@@ -942,7 +934,6 @@ fn copy_and_paste_buttons_carry_a_selected_block_to_the_system_clipboard_text() 
 fn the_thumbnail_page_visiting_other_shots_does_not_end_the_users_edit() {
     let (mut app, log) = edit_app();
     app.begin_edit(6, 1, None);
-    // The thumbnail page (page 2) reports navigating to other shots while it refreshes a thumbnail.
     say(&log, 1, json!({"op": "ready", "level": 2, "shots": []}));
     say(&log, 2, json!({"op": "nav", "shot": 9}));
     say(&log, 2, json!({"op": "nav", "shot": 3}));
@@ -952,8 +943,6 @@ fn the_thumbnail_page_visiting_other_shots_does_not_end_the_users_edit() {
     assert!(app.editing.as_ref().is_some_and(|e| !e.dirty), "the edit goes on");
     assert!(sent_ops(&log, "edit.end").is_empty());
 }
-
-// ---------------------------------------------------------------- notices
 
 #[test]
 fn a_text_json_that_does_not_parse_shows_a_bar_with_the_error() {
@@ -991,7 +980,6 @@ fn a_file_changed_by_another_program_offers_reload_or_keep_mine() {
     app.run("file.open", json!({ "path": out })).expect("open");
     let ctx = egui::Context::default();
     app.logic(&ctx);
-    // Another program rewrites the file later.
     std::thread::sleep(std::time::Duration::from_millis(1100));
     std::fs::write(&out, std::fs::read(fixture()).unwrap()).unwrap();
     let mut h = harness(app);
@@ -1026,15 +1014,11 @@ fn the_format_pane_opens_and_closes_only_from_its_button() {
 #[test]
 fn thumbnails_stay_when_the_page_reloads() {
     let (mut app, log, ctx, _) = app_with_thumbnails();
-    // The live page reloads (an edit installed the runtime, a shot was added): it lists its shots
-    // again. The pictures are still there.
     say(&log, 1, ready(5));
     app.logic(&ctx);
     app.logic(&ctx);
     assert_eq!(app.thumbs.done(), 5, "nothing went blank");
 }
-
-// ---------------------------------------------------------------- dragging slides in the list
 
 #[test]
 fn dragging_a_slide_in_the_list_moves_its_card_and_keeps_its_shots_together() {
@@ -1051,7 +1035,6 @@ fn dragging_a_slide_in_the_list_moves_its_card_and_keeps_its_shots_together() {
     let mut h = harness(app);
     h.run();
 
-    // The last slide, dropped above the first.
     let to = h.get_by_label("Slide 1").rect().center_top() + egui::vec2(0.0, 2.0);
     drag(&mut h, "Slide 5", to);
     assert_eq!(keys(h.state()), ["s4", "s0", "s1", "s2", "s3"]);
@@ -1061,19 +1044,16 @@ fn dragging_a_slide_in_the_list_moves_its_card_and_keeps_its_shots_together() {
     assert_eq!(after[0], before[3], "its text went with it");
     assert_eq!(after[1..4], before[0..3]);
 
-    // A card with two shots, taken by its second one, goes to the very top as a whole.
     let to = h.get_by_label("Slide 1").rect().center_top() + egui::vec2(0.0, 2.0);
     drag(&mut h, "Slide 5", to);
     assert_eq!(keys(h.state()), ["s2", "s3", "s4", "s0", "s1"]);
 
-    // Dropped between the two shots of a card, a slide lands beside the pair, not inside it.
     let to = h.get_by_label("Slide 1").rect().center_bottom() + egui::vec2(0.0, 1.0);
     drag(&mut h, "Slide 5", to);
     let k = keys(h.state());
     let at = k.iter().position(|k| k == "s2").unwrap();
     assert_eq!(k[at + 1], "s3", "{k:?}");
 
-    // Each drag was one undo step.
     for _ in 0..3 {
         h.state_mut().run("edit.undo", json!({}));
     }
@@ -1114,7 +1094,6 @@ fn the_new_slide_menu_offers_the_layouts_and_adds_the_one_picked() {
     let before = app.session.active().unwrap().live.shots.len();
     let mut h = harness(app);
     h.run();
-    // The arrow beside the button opens the pictures of the layouts.
     let arrow = h.query_all_by_label_contains("New Slide").last().unwrap().rect().center();
     let press = |pressed| egui::Event::PointerButton { pos: arrow, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
     h.event(egui::Event::PointerMoved(arrow));
@@ -1133,7 +1112,6 @@ fn the_new_slide_menu_offers_the_layouts_and_adds_the_one_picked() {
     assert_eq!(d.text.as_ref().unwrap().slides[card].layout, "lt cols");
 }
 
-/// Press and release `label` with `modifiers` held.
 fn click_with(h: &mut Harness<'static, LythosApp>, label: &str, modifiers: egui::Modifiers) {
     let pos = h.get_by_label(label).rect().center();
     let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
@@ -1171,7 +1149,6 @@ fn the_thumbnail_pane_picks_several_slides_and_cuts_copies_and_pastes_them() {
 
     click_with(&mut h, "Slide 2", none);
     assert_eq!(picked(&h), ["s1"]);
-    // The arrows step, and with Shift take the slides passed over.
     tap(&mut h, egui::Key::ArrowDown, shift);
     tap(&mut h, egui::Key::ArrowDown, shift);
     assert_eq!(picked(&h), ["s1", "s2", "s3"]);
@@ -1179,7 +1156,6 @@ fn the_thumbnail_pane_picks_several_slides_and_cuts_copies_and_pastes_them() {
     assert_eq!(picked(&h), ["s1", "s2"]);
     tap(&mut h, egui::Key::ArrowDown, none);
     assert_eq!(picked(&h), ["s3"]);
-    // Shift+click takes a range; Cmd or Ctrl+click adds and takes away one.
     click_with(&mut h, "Slide 1", shift);
     assert_eq!(picked(&h), ["s0", "s1", "s2", "s3"]);
     click_with(&mut h, "Slide 2", cmd);
@@ -1187,7 +1163,6 @@ fn the_thumbnail_pane_picks_several_slides_and_cuts_copies_and_pastes_them() {
     click_with(&mut h, "Slide 5", egui::Modifiers::CTRL);
     assert_eq!(picked(&h), ["s0", "s2", "s3", "s4"]);
 
-    // Copy and paste: the copies go after the last picked, and are the selection.
     click_with(&mut h, "Slide 1", none);
     click_with(&mut h, "Slide 2", shift);
     h.event(egui::Event::Copy);
@@ -1199,18 +1174,15 @@ fn the_thumbnail_pane_picks_several_slides_and_cuts_copies_and_pastes_them() {
     assert_eq!(keys(h.state()).len(), 7);
     assert_eq!(picked(&h), keys(h.state())[5..]);
 
-    // Cut takes the picked away; Delete does too.
     h.event(egui::Event::Cut);
     h.run();
     assert_eq!(keys(h.state()), ["s0", "s1", "s2", "s3", "s4"]);
     tap(&mut h, egui::Key::Backspace, none);
     assert_eq!(keys(h.state()), ["s0", "s1", "s2", "s3"]);
-    // Select all, then deleting is refused: a deck keeps a slide.
     tap(&mut h, egui::Key::A, cmd);
     assert_eq!(picked(&h).len(), 4);
     tap(&mut h, egui::Key::Delete, none);
     assert_eq!(keys(h.state()).len(), 4);
-    // Cmd+Up carries the slide showing.
     click_with(&mut h, "Slide 3", none);
     tap(&mut h, egui::Key::ArrowUp, cmd);
     assert_eq!(keys(h.state()), ["s0", "s2", "s1", "s3"]);

@@ -1,15 +1,4 @@
-//! Native desktop integration quarantine: Finder file-open hooks, PDF rasterization, and sRGB.
-//!
-//! # Safety Boundary
-//!
-//! This crate is one of only **two crates in the workspace permitted to call `unsafe` code**
-//! (enforced via `unsafe_code = "deny"` here and in `lythos-stage`, vs. `unsafe_code = "forbid"`
-//! across the other 8 crates). Every `#[allow(unsafe_code)]` block here is confined to documented
-//! macOS AppKit / CoreGraphics calls:
-//!
-//! - [`finder`]: intercepts macOS Finder Open-With and Dock drop delegate events.
-//! - [`pdf`]: renders PDF pages to PNG via CoreGraphics `CGPDFDocument` (macOS) or `pdftoppm`.
-//! - [`tag_srgb`]: tags the window's `CAMetalLayer` as sRGB on macOS so WebGL colors match sRGB.
+//! Platform integration. Unsafe code is limited to documented macOS FFI calls.
 pub mod finder;
 pub mod pdf;
 

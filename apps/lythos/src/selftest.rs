@@ -1,7 +1,4 @@
-//! Self-test scenarios: with `LYTHOS_SELFTEST=<dir>` the app drives itself through a scripted run
-//! and prints what happened, so a build can be checked without a screen. `LYTHOS_SELFTEST_MODE`
-//! picks the scenario (`roundtrip`, `edit`, `boxes`, `plain`, `equations`, `scene`, `present`,
-//! `export`, `recovery_a`, `recovery_b`, `recovery_c`; the default checks navigation and thumbnails).
+//! Set `LYTHOS_SELFTEST` to the output directory and `LYTHOS_SELFTEST_MODE` to the scenario.
 
 use std::path::{Path, PathBuf};
 
@@ -21,11 +18,9 @@ mod script;
 use lythos_ui::{LythosApp, StageKey};
 use serde_json::json;
 
-/// Where a scenario is up to.
 #[derive(Default)]
 pub struct Run {
     pub dir: PathBuf,
-    /// Frames the scenario has seen, for counting how long an answer took.
     pub frames: u64,
     pub step: u8,
     pub sub: usize,
@@ -47,7 +42,6 @@ impl Run {
     }
 }
 
-/// Write the stage's newest frame as a PNG.
 pub(crate) fn save(app: &LythosApp, dir: &Path, name: &str) {
     match app.capture_stage() {
         Some((w, h, bgra)) => {
@@ -69,7 +63,6 @@ pub(crate) fn save(app: &LythosApp, dir: &Path, name: &str) {
     }
 }
 
-/// One tick of the chosen scenario.
 pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     if !run.reported_transport
         && let Some(path) = app.stage_frame_transport()
@@ -166,7 +159,6 @@ fn default(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             report(app, "after open");
             run.step = 1;
         }
-        // Thumbnails for every shot, within 12 s of the shots being known.
         1 if t > 25.0 || (!app.thumbs.images.is_empty() && app.thumbs.remaining() == 0 && app.thumbs.page.is_none()) => {
             eprintln!(
                 "[selftest] thumbnails: {} of {} in {:?}, skipped {:?}",
@@ -207,7 +199,6 @@ fn default(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             }
             app.run("select.set", json!({ "targets": [{ "kind": "block", "slide": 6, "block": 2 }] }));
             save(app, &run.dir, "shot-b.png");
-            // Right is ignored while something is selected; Escape deselects.
             app.run("select.clear", json!({}));
             app.press_stage_key(StageKey::Right);
             run.mark = t;
@@ -224,7 +215,6 @@ fn default(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
 }
 
 fn plain(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
-    // The saved deck, served like a static page: just look at it and leave.
     if run.step == 0 && t > 9.0 {
         save(app, &run.dir, "plain.png");
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -256,7 +246,6 @@ fn roundtrip(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             let out = run.dir.join("edited.lys");
             let r = app.run("file.save_as", json!({ "path": out }));
             eprintln!("[roundtrip] saved: {r:?}");
-            // A second edit now redraws just the block, with no reload.
             app.run("block.text", json!({ "target": { "slide": 6, "block": 1 }, "html": "<i>Stieltjes</i> transform, again" }));
             run.mark = t;
             run.step = 3;
@@ -264,7 +253,6 @@ fn roundtrip(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
         3 if t > run.mark + 3.0 => {
             eprintln!("[roundtrip] after in-place redraw: {:?} title {:?} errors {:?}", live(app), title(app), app.errors);
             save(app, &run.dir, "roundtrip-inplace.png");
-            // The deck is edited and unsaved; the self-test leaves without asking.
             app.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             run.step = 4;
@@ -345,7 +333,6 @@ fn edit(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     }
 }
 
-/// Slide 7's blocks as the engine holds them.
 fn slide_blocks(app: &LythosApp) -> Vec<lythos_model::Block> {
     app.session.active().and_then(|d| d.text.clone()).map(|t| t.slides[6].blocks.clone()).unwrap_or_default()
 }
@@ -357,7 +344,6 @@ fn boxes_picture(app: &mut LythosApp, run: &mut Run, t: f32) {
             run.mark = t;
             run.step = 1;
         }
-        // A PNG on the system clipboard becomes a free picture.
         1 if t > run.mark + 3.0 => {
             let (w, h) = (120usize, 80usize);
             let mut rgba = Vec::with_capacity(w * h * 4);
@@ -398,7 +384,6 @@ fn boxes_insert(app: &mut LythosApp, run: &mut Run, t: f32) {
     use lythos_ui::StageInput;
     let kinds = lythos_model::BoxKind::ALL;
     match run.step {
-        // Every box kind inserts and is editable in place.
         3 if t > run.mark + 1.6 => {
             let k = kinds[run.sub];
             let r = app.run("insert.box", json!({ "slide": 6, "kind": k.id() }));
@@ -438,7 +423,6 @@ fn boxes_insert(app: &mut LythosApp, run: &mut Run, t: f32) {
 
 fn boxes_drag(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     match run.step {
-        // Dragging a paragraph above another reorders the blocks.
         8 if t > run.mark + 1.0 => {
             app.run("select.clear", json!({}));
             let before: Vec<Option<String>> =

@@ -1,6 +1,4 @@
-//! The window's frame, as DeckCraft draws it: title bar, tab row, the white ribbon card, and the
-//! status bar. Geometry and behaviour follow `deckcraft-ui-egui` (ribbon.rs, title_bar.rs,
-//! status.rs); the tabs and what is in them are Lythos's.
+//! Window layout and behaviour follow `deckcraft-ui-egui`.
 
 use egui::{Align2, CornerRadius, Rect, Sense, Ui, pos2, vec2};
 use lythos_chrome::icons::Icon;
@@ -13,20 +11,18 @@ use crate::state::ViewMode;
 
 pub const TITLE_H: f32 = 38.0;
 
-/// The ribbon's tabs, File first (it opens the backstage page).
 pub const TABS: [&str; 6] = ["Home", "Insert", "Design", "Scene", "Slide Show", "View"];
 
-/// Contextual tabs that apply to the selection, with their ids.
 fn contextual(app: &LythosApp) -> Vec<&'static str> {
     let mut v = vec![];
-    if crate::format::text_target(app).is_some() && crate::equation::equation_target(app).is_none() {
-        v.push("Text Format");
-    }
+    let selected = app.selected_block();
     if crate::equation::equation_target(app).is_some() {
         v.push("Equation");
+    } else if selected.is_some() {
+        v.push("Text Format");
     }
-    if let Some(t) = crate::pane::target(app) {
-        if t.box_kind.is_some() {
+    if let Some(t) = selected {
+        if t.box_kind(app).is_some() {
             v.push("Box Format");
         }
         if t.kind == lythos_model::Kind::Img {
@@ -40,7 +36,6 @@ fn enabled(app: &LythosApp, id: &str) -> bool {
     lythos_engine::find_command(id).is_some_and(|command| (command.enabled)(&app.session).is_ok())
 }
 
-/// The window's title row: quick access on the left, the title, then actions.
 pub fn title_bar(app: &mut LythosApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     egui::Panel::top("title_bar").exact_size(TITLE_H).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
@@ -128,7 +123,6 @@ pub fn title_bar(app: &mut LythosApp, ui: &mut Ui) {
     });
 }
 
-/// Tab row and the ribbon card.
 pub fn ribbon(app: &mut LythosApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let ctx_tabs = contextual(app);
@@ -167,7 +161,6 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut Ui) {
             }
             x += w + 2.0;
         }
-        // The white card.
         let card = Rect::from_min_max(pos2(rect.min.x + 8.0, rect.min.y + 30.0), pos2(rect.max.x - 8.0, rect.min.y + 30.0 + RIBBON_H + 10.0));
         ui.painter().rect_filled(card.translate(vec2(0.0, 1.0)), CornerRadius::same(10), t.card_border);
         ui.painter().rect_filled(card, CornerRadius::same(10), t.card);
@@ -189,8 +182,6 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut Ui) {
     });
 }
 
-/// The status bar: shot and slide counters and the file state on the left; the strip, view and
-/// zoom controls on the right.
 pub fn status_bar(app: &mut LythosApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     egui::Panel::bottom("status").exact_size(28.0).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
@@ -309,7 +300,6 @@ pub fn status_bar(app: &mut LythosApp, ui: &mut Ui) {
     });
 }
 
-/// Fields in a pane read as white inputs with a hairline.
 pub fn pane_visuals(ui: &mut Ui, t: &Tokens) {
     let v = ui.visuals_mut();
     v.text_edit_bg_color = Some(t.card);

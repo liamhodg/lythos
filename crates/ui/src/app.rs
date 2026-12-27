@@ -1,9 +1,7 @@
-//! The application: owns the engine session and the stage, runs commands, and draws the window.
-
 use std::sync::Arc;
 
 use egui_wgpu::RenderState;
-use lythos_engine::{Request, Session};
+use lythos_engine::{Request, Session, StageDimensions};
 use serde_json::{Value, json};
 
 use crate::bridge::{self, Hit, PageMsg, SelState, StageCommand};
@@ -15,15 +13,30 @@ use crate::thumbs::Thumbs;
 use crate::toast::Toast;
 use lythos_model::Kind;
 
-/// A modal question over the window.
+/// The single block that the editor controls act on. It may be off stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SelectedBlock {
+    pub slide: usize,
+    pub block: usize,
+    pub kind: Kind,
+    pub free: bool,
+}
+
+impl SelectedBlock {
+    pub fn box_kind(self, app: &LythosApp) -> Option<lythos_model::BoxKind> {
+        if self.kind != Kind::Html {
+            return None;
+        }
+        lythos_model::recognise_box(app.session.block(self.slide, self.block)?.html.as_deref()?)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
-    /// Close with unsaved decks.
     Quit,
 }
 
-/// A text block being edited in place. The page holds the live text;
-/// the engine gets it once, as one undo step, when the edit ends.
+/// The page owns the live draft. Each accepted typing burst creates one undo step.
 #[derive(Clone, Debug)]
 pub struct Editing {
     target: lythos_engine::BlockId,
@@ -34,14 +47,12 @@ pub struct Editing {
     pub slide: usize,
     pub block: usize,
     pub kind: Kind,
-    /// The newest content the page reported.
     pub html: String,
     pub dirty: bool,
     pub state: SelState,
-    /// The content already given to the engine; a burst is what was typed since.
+    /// Last draft accepted by the engine.
     pub committed: String,
     pub last_input: std::time::Instant,
-    /// After this edit ends, begin editing another block of the same card (Tab).
     next: Option<usize>,
     /// Set once `edit.end` is sent: the edit is finished when the page confirms, or after a wait.
     ending: Option<std::time::Instant>,
@@ -76,7 +87,6 @@ impl Editing {
     }
 }
 
-/// Where a click on the stage landed and when, to tell single, double and triple clicks apart.
 #[derive(Clone, Copy)]
 struct LastClick {
     at: std::time::Instant,
@@ -85,7 +95,6 @@ struct LastClick {
     count: u8,
 }
 
-/// See [`LythosApp::press_replay`].
 #[derive(Clone, Copy)]
 struct PressReplay {
     x: i32,
@@ -104,36 +113,26 @@ pub struct LythosApp {
     pub quit_confirmed: bool,
     pub(crate) framework_host: Arc<craft_host::Host>,
     pub(crate) stage: Box<dyn StageHost>,
-    /// The Live page of the active deck: the document's uid it was opened for, and the page.
     pub(crate) live: Option<(u64, PageId)>,
-    /// A slide deck whose pages are being drawn, to be imported.
     pub(crate) importing: Option<crate::import::Importing>,
     pub(crate) tex: Option<StageTexture>,
     pub(crate) pointer: Option<(i32, i32)>,
     pub thumbs: Thumbs,
     seed_thumbs: Option<(u64, usize)>,
-    /// Why the last save failed, shown until it is dismissed.
     pub save_error: Option<String>,
     pub(crate) saves: crate::documents::DocumentSaves,
     crashes: Vec<std::time::Instant>,
     /// Three crashes in a minute: no more automatic recovery.
     pub crash_stopped: bool,
-    /// The page says WebGL is not available.
     pub no_webgl: bool,
-    /// Command search: the text typed so far while it is open.
     pub palette: Option<String>,
     page_fps: u32,
     window_focused: bool,
     fast_until: Option<std::time::Instant>,
-    /// Messages from the page that were unknown, malformed or too large, and so ignored.
     pub dropped_messages: u64,
-    /// The font families the live page has declared.
     pub page_fonts: Vec<String>,
-    /// A large picture waiting for the user's choice.
     pub big_picture: Option<crate::picture::Large>,
-    /// Where the page was when it crashed: the shot and its time, restored when it is ready.
     restore_to: Option<(usize, f64)>,
-    /// When the live page was last told to reload, until it says it is ready again.
     reloading_since: Option<std::time::Instant>,
     /// Moves asked of the stage while it was reloading, which the page would have dropped; they
     /// go in once it is ready.
@@ -142,42 +141,29 @@ pub struct LythosApp {
     after_edit: Option<lythos_engine::Target>,
     pub editing: Option<Editing>,
     edit_id: u64,
-    /// An edit to begin when the page has redrawn its block.
     edit_when_drawn: Option<(usize, usize, Option<(i32, i32)>)>,
-    /// Text the page was asked to copy; handed to the system clipboard on the next frame.
     pending_clip: Option<String>,
     last_click: Option<LastClick>,
-    /// The last primary press outside an edit (time, stage x, y), to catch a double press.
     press_prev: Option<(std::time::Instant, f32, f32)>,
-    /// A double press that began an edit: the press is handed to the page once the edit is
-    /// ready there, so a drag that follows it selects text as it would in any editor.
+    /// Replay the second press once the browser has focus so dragging extends the selection.
     press_replay: Option<PressReplay>,
     /// A press that began inside the edited block is still held, so moves and the release reach
     /// the page even when the pointer leaves the stage.
     edit_press: bool,
-    /// The input-method rectangle last sent to the window, so it is sent only when it moves.
     ime_rect: Option<egui::Rect>,
-    /// What is under the pointer on the stage, from the rectangles the page reports.
     pub(crate) hover: Option<Hit>,
     pub(crate) drag: Option<crate::drag::Drag>,
     /// Commands that were refused or failed, newest last; the control channel and tests read it.
     pub errors: Vec<String>,
     fonts_installed: bool,
-    /// Equations: the LaTeX panel, typesetting jobs, macros and the inline popover.
     pub eq: crate::equation::EqState,
-    /// Scene editing: camera mode, gestures, label drags.
     pub scene: crate::scene::SceneState,
-    /// Presenting: options, the fullscreen show, hold and the audience window.
     pub present: crate::present::PresentUi,
-    /// A PDF or image export under way, or its last result.
     pub(crate) export: Option<crate::export_job::ExportJob>,
     pub(crate) export_note: Option<String>,
-    /// Where the stage was drawn last frame, and the page size it was drawn for.
     pub(crate) last_stage: Option<(egui::Rect, StageSize)>,
-    /// Copies a previous run left behind, offered on launch.
     pub recovery_offer: Vec<lythos_engine::recovery::Entry>,
     pub bars: crate::bars::BarState,
-    /// The chat sidebar: the conversation and the process behind it.
     pub chat: crate::chat::Chat,
 }
 
@@ -240,8 +226,13 @@ impl LythosApp {
         }
     }
 
-    /// Run a command; a refusal or failure becomes a toast and is recorded, and the deck stays
-    /// as it was (the engine guarantees that).
+    pub(crate) fn selected_block(&self) -> Option<SelectedBlock> {
+        let d = self.session.active()?;
+        let [lythos_engine::Target::Block { slide, block }] = d.selection.targets.as_slice() else { return None };
+        let b = d.block(*slide, *block)?;
+        Some(SelectedBlock { slide: *slide, block: *block, kind: b.kind(), free: b.box_.is_some() })
+    }
+
     pub fn run(&mut self, id: &str, params: Value) -> Option<Value> {
         if self.edits_locked() && !allowed_while_locked(id) {
             let msg = "Editing is off while the stage is fullscreen. Press Esc to leave.".to_owned();
@@ -295,9 +286,7 @@ impl LythosApp {
         self.session.active().is_some_and(|d| d.live.ready && d.live.phase == 1 && !d.live.travelling)
     }
 
-    /// Choose the live frame after processing this tick's playback messages.
-    /// Interactive edits want the freshest pixels. Only motion benefits from
-    /// keeping an extra paint for the next tick.
+    /// Buffer an extra paint only during playback. Editing needs the latest frame.
     fn prepare_stage_frame(&mut self) {
         let Some((_, page)) = self.live else { return };
         let Some(d) = self.session.active() else { return };
@@ -333,12 +322,10 @@ impl LythosApp {
         }
     }
 
-    /// Start a show from the current shot (for the self-test).
     pub fn start_show_here(&mut self) {
         self.start_show(crate::present::From::CurrentShot);
     }
 
-    /// Whether the thumbnail page is open now.
     pub fn thumbs_page_open(&self) -> bool {
         self.thumbs.page.is_some()
     }
@@ -347,8 +334,6 @@ impl LythosApp {
         self.fast_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1500));
     }
 
-    /// A crashed renderer or GPU process: the page is recreated at the same shot and time. After
-    /// three crashes in a minute it stops trying and says so, with a Reload button.
     fn recover_from_crashes(&mut self) {
         let now = std::time::Instant::now();
         let new = self.stage.take_crashes();
@@ -363,25 +348,23 @@ impl LythosApp {
         }
         let Some(d) = self.session.active() else { return };
         self.restore_to = Some((d.live.cur, d.live.t));
-        self.reload_pages();
+        if self.publish_stage() {
+            self.reload_pages();
+        }
     }
 
-    /// Reload after the crash bar's button: the count starts again.
     pub fn restart_after_crashes(&mut self) {
         self.crashes.clear();
         self.crash_stopped = false;
         self.reload_stage();
     }
 
-    /// The commands that can run without parameters, matching `text`, enabled ones first.
-    fn palette_matches(&self, text: &str) -> Vec<lythos_engine::CommandInfo> {
+    fn palette_matches(&self, text: &str) -> Vec<&'static lythos_engine::CommandSpec> {
         let q = text.trim().to_lowercase();
-        let mut v: Vec<lythos_engine::CommandInfo> = self
-            .session
-            .commands()
-            .into_iter()
+        let mut v: Vec<_> = lythos_engine::command_specs()
+            .iter()
             .filter(|c| {
-                c.enabled
+                (c.enabled)(&self.session).is_ok()
                     && !lythos_engine::cmd::needs_arguments(c.params)
                     && (q.is_empty()
                         || c.label.to_lowercase().contains(&q)
@@ -397,7 +380,7 @@ impl LythosApp {
     fn command_search(&mut self, ctx: &egui::Context) {
         let Some(mut text) = self.palette.take() else { return };
         let matches = self.palette_matches(&text);
-        let mut chosen: Option<String> = None;
+        let mut chosen = None;
         let mut close = false;
         egui::Window::new("Command search")
             .title_bar(false)
@@ -409,29 +392,24 @@ impl LythosApp {
                 let r = ui.add(egui::TextEdit::singleline(&mut text).hint_text("Search commands").desired_width(f32::INFINITY));
                 r.request_focus();
                 if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    chosen = matches.first().map(|c| c.id.to_owned());
+                    chosen = matches.first().map(|c| c.id);
                     close = true;
                 }
                 ui.add_space(4.0);
                 for c in &matches {
                     let keys = c.shortcut.map_or(String::new(), |k| format!("   {k}"));
                     if ui.button(format!("{}{keys}", c.label)).clicked() {
-                        chosen = Some(c.id.to_owned());
+                        chosen = Some(c.id);
                         close = true;
                     }
                 }
             });
-        if close {
-            self.palette = None;
-        } else {
-            self.palette = Some(text);
-        }
+        self.palette = (!close).then_some(text);
         if let Some(id) = chosen {
-            self.run_command(&id);
+            self.run_command(id);
         }
     }
 
-    /// Give every card of a section the new name: each card's first tag takes the text.
     pub fn rename_section(&mut self, from: &str, to: &str, cards: &[usize]) {
         let to = to.trim();
         if to.is_empty() || to == from {
@@ -450,7 +428,6 @@ impl LythosApp {
         }
     }
 
-    /// Section: edit the tag of the current card, which names the section it starts.
     pub fn edit_card_tag(&mut self) {
         let Some(d) = self.session.active() else { return };
         let Some(card) = d.live.shots.get(d.live.cur).map(|s| s.card) else { return };
@@ -463,8 +440,6 @@ impl LythosApp {
         self.begin_edit(card, block, None);
     }
 
-    /// Per-frame work before drawing: give the browser its turn and keep the stage on the active
-    /// deck. Called first in `eframe::App::logic`.
     pub fn logic(&mut self, ctx: &egui::Context) {
         self.stage.pump();
         self.import_pump(ctx);
@@ -486,7 +461,6 @@ impl LythosApp {
         }
         self.bars_pump(ctx);
         self.open_dropped(ctx);
-        // A typing burst ends after a second without input.
         if self
             .editing
             .as_ref()
@@ -507,7 +481,6 @@ impl LythosApp {
         if self.edits_locked() {
             return;
         }
-        // Finish an edit already under way first, so this block's content is the committed one.
         if self.editing.is_some() {
             if !self.commit_burst() {
                 return;
@@ -520,8 +493,7 @@ impl LythosApp {
         let Some(target) = d.block_id(slide_id, lythos_engine::BlockIndex::new(block)) else { return };
         let Ok(b) = d.read_block(target) else { return };
         let kind = b.kind();
-        // A diagram's SVG words cannot be typed into: they are made into ordinary ones first, and
-        // the edit starts once the page has them.
+        // Convert SVG labels to editable text before placing the caret.
         if kind == Kind::Html && b.html.as_deref().and_then(lythos_engine::cmd::labels::convert).is_some() {
             if self.run("block.convert_labels", serde_json::json!({ "target": { "slide": slide, "block": block } })).is_some() {
                 self.edit_when_drawn = Some((slide, block, point));
@@ -571,8 +543,7 @@ impl LythosApp {
         });
     }
 
-    /// Leave Text edit. The page sends its last content and confirms; then the text goes to the
-    /// engine as one undoable `block.text`.
+    /// Wait for the page’s final input and acknowledgment before switching blocks.
     pub fn end_edit(&mut self) {
         let Some((_, page)) = self.live else {
             self.finish_edit();
@@ -607,7 +578,6 @@ impl LythosApp {
         true
     }
 
-    /// Explicitly abandon a rejected edit, rebuilding the page from the current document.
     pub fn discard_rejected_draft(&mut self) {
         if self.editing.as_ref().is_some_and(|e| e.rejected) {
             self.editing = None;
@@ -632,7 +602,6 @@ impl LythosApp {
         }
     }
 
-    /// Tab and Shift+Tab: finish this block and edit the next (or previous) text block of the card.
     fn edit_neighbour(&mut self, forward: bool) {
         let Some(edit) = self.editing.as_mut() else { return };
         let blocks = self.session.active().and_then(|d| d.slide(edit.slide)).map_or(&[][..], |slide| slide.blocks.as_slice());
@@ -645,8 +614,6 @@ impl LythosApp {
         self.end_edit();
     }
 
-    /// Undo or redo while editing: what was typed is committed first, the edit ends, and the
-    /// engine's step is applied (the page redraws the card).
     fn edit_history(&mut self, redo: bool) {
         self.run(if redo { "edit.redo" } else { "edit.undo" }, json!({}));
     }
@@ -664,8 +631,6 @@ impl LythosApp {
         }
     }
 
-    /// Paste what the system clipboard holds as text: blocks copied from Lythos, else whatever the
-    /// app's own clipboard has.
     pub fn paste_text(&mut self, text: &str) {
         if lythos_engine::BlockClip::from_text(text).is_some() {
             self.run("edit.paste", json!({ "text": text }));
@@ -689,7 +654,6 @@ impl LythosApp {
         }
     }
 
-    /// A picture from a file: inserted, or, when it is large, the user is asked first.
     pub fn insert_picture_path(&mut self, p: &std::path::Path) {
         let path = p.to_string_lossy().into_owned();
         match lythos_engine::io::read_file(&path) {
@@ -701,7 +665,6 @@ impl LythosApp {
         }
     }
 
-    /// Over 20 MB or 8000 px: offer a 4000 px JPEG, or the picture as it is. Otherwise insert.
     pub fn insert_picture_bytes(&mut self, bytes: Vec<u8>, name: String) {
         if crate::picture::is_large(&bytes) {
             self.big_picture = Some(crate::picture::Large { bytes, name });
@@ -711,12 +674,10 @@ impl LythosApp {
         self.run("insert.picture", json!({ "base64": b64, "name": name }));
     }
 
-    /// Drag from one stage point to another as the pointer would (for automation and the
-    /// self-test); the same code path as the interface's own gestures.
     pub fn drag_stage(&mut self, from: (f64, f64), to: (f64, f64)) {
         let Some(d) = self.session.active() else { return };
         let size = stage_size(d);
-        let dims = crate::drag::Dims { w: f64::from(size.w), h: f64::from(size.h) };
+        let dims = size.dimensions();
         if !self.begin_drag(from, 8.0) {
             return;
         }
@@ -727,38 +688,31 @@ impl LythosApp {
         self.finish_drag(dims);
     }
 
-    /// Hand an input event to the live page, as the keyboard or pointer would. For automation and
-    /// the self-test; the interface itself goes through `Self::forward_input`.
     pub fn send_stage_input(&mut self, e: StageInput) {
         if let Some((_, page)) = self.live {
             self.stage.input(page, e);
         }
     }
 
-    /// Send a bridge message to the live page.
     pub fn send_stage_message(&mut self, msg: &Value) {
         if let Some((_, page)) = self.live {
             self.stage.send(page, msg);
         }
     }
 
-    /// Bullets or numbering: at the caret while editing, otherwise on the selected paragraph.
     pub fn toggle_list(&mut self, ordered: bool) {
         if self.editing.is_some() {
             self.edit_exec(if ordered { "numbering" } else { "bullets" });
             return;
         }
-        let Some(t) = crate::format::text_target(self).filter(|t| t.kind == Kind::Text) else { return };
-        let text = self.session.block(t.slide, t.block).and_then(|b| b.text.clone());
-        let Some(text) = text else { return };
-        let html = lythos_model::html::toggle_list(&text, ordered);
+        let Some(t) = self.selected_block().filter(|t| t.kind == Kind::Text) else { return };
+        let Some(text) = self.session.block(t.slide, t.block).and_then(|b| b.text.as_deref()) else { return };
+        let html = lythos_model::html::toggle_list(text, ordered);
         self.run("block.text", json!({ "target": { "slide": t.slide, "block": t.block }, "html": html }));
     }
 
-    /// Apply inline formatting to the selection of the block being edited.
     pub fn edit_exec(&mut self, cmd: &str) {
         let (Some((_, page)), Some(_)) = (self.live, self.editing.as_ref()) else { return };
-        // A formatting command ends the typing burst before it.
         if !self.commit_burst() {
             return;
         }
@@ -774,7 +728,6 @@ impl LythosApp {
         self.stage.send(page, &json!({ "op": "exec", "cmd": "colour", "value": value }));
     }
 
-    /// Before a save: hand the engine the thumbnails that are current, to be stored in the deck.
     pub(crate) fn stash_thumbs(&mut self) {
         let Some(uid) = self.thumbs.doc else { return };
         if !self.thumbs.images.is_empty() && self.session.document(uid).is_some() {
@@ -782,7 +735,6 @@ impl LythosApp {
         }
     }
 
-    /// Read what the pages posted and tell the engine.
     fn pump_bridge(&mut self) {
         for (page, raw) in self.stage.drain() {
             let Some(msg) = bridge::parse(&raw) else {
@@ -807,8 +759,7 @@ impl LythosApp {
                 }
                 continue;
             };
-            // Browser input/acknowledgments belong to one edit, even when a new
-            // edit has already started on the same block.
+            // A reopened block can receive late messages from its previous edit.
             if let Some(id) = raw.get("editId").and_then(Value::as_u64)
                 && !self.editing.as_ref().is_some_and(|e| e.id == id)
             {
@@ -844,40 +795,8 @@ impl LythosApp {
                         self.stage.send(page, &StageCommand::Goto { shot: d.selection.shot, travel: false, time: None }.wire());
                     }
                 }
-                PageMsg::TextLimit { slide, block } => {
-                    if let Some(e) = self.editing.as_mut().filter(|e| e.slide == slide && e.block == block) {
-                        if let Some(seq) = raw["sequence"].as_u64() {
-                            if seq <= e.sequence {
-                                continue;
-                            }
-                            e.sequence = seq;
-                        }
-                        e.browser_only = true;
-                        e.dirty = true;
-                        e.ending = None;
-                        self.commit_burst();
-                    }
-                }
-                PageMsg::TextInput { slide, block, html } => {
-                    if let Some(e) = self.editing.as_mut().filter(|e| e.slide == slide && e.block == block) {
-                        if let Some(seq) = raw["sequence"].as_u64() {
-                            if seq <= e.sequence {
-                                continue;
-                            }
-                            e.sequence = seq;
-                        }
-                        e.browser_only = false;
-                        e.html = html;
-                        e.dirty = e.html != e.committed;
-                        e.last_input = std::time::Instant::now();
-                        e.rejected = false;
-                        if e.html.len() > lythos_engine::cmd::block::MAX_BLOCK_HTML {
-                            e.ending = None;
-                            e.rejected = true;
-                            self.toast = Some(Toast::error("This block exceeds 256 KiB. Shorten or copy the text before leaving."));
-                        }
-                    }
-                }
+                PageMsg::TextLimit { slide, block } => self.text_input(slide, block, raw["sequence"].as_u64(), None),
+                PageMsg::TextInput { slide, block, html } => self.text_input(slide, block, raw["sequence"].as_u64(), Some(html)),
                 PageMsg::SelState(st) => {
                     if let Some(e) = self.editing.as_mut() {
                         e.state = st;
@@ -909,8 +828,31 @@ impl LythosApp {
         }
     }
 
-    /// The live page has listed the shots: thumbnails stored in the deck and still current are
-    /// shown at once, and the thumbnail page opens only for what is left (see `advance_thumbs`).
+    /// Over-limit drafts stay in the browser but still advance the input sequence.
+    fn text_input(&mut self, slide: usize, block: usize, sequence: Option<u64>, html: Option<String>) {
+        let Some(e) = self.editing.as_mut().filter(|e| e.slide == slide && e.block == block) else { return };
+        if let Some(seq) = sequence {
+            if seq <= e.sequence {
+                return;
+            }
+            e.sequence = seq;
+        }
+        e.browser_only = html.is_none();
+        let Some(html) = html else {
+            e.dirty = true;
+            self.commit_burst();
+            return;
+        };
+        e.html = html;
+        e.dirty = e.html != e.committed;
+        e.last_input = std::time::Instant::now();
+        e.rejected = e.html.len() > lythos_engine::cmd::block::MAX_BLOCK_HTML;
+        if e.rejected {
+            e.ending = None;
+            self.toast = Some(Toast::error("This block exceeds 256 KiB. Shorten or copy the text before leaving."));
+        }
+    }
+
     fn start_thumbs(&mut self, uid: u64, count: usize) {
         if count == 0 {
             return;
@@ -919,8 +861,6 @@ impl LythosApp {
             self.stage.close(old);
             self.thumbs.page_ready = false;
         }
-        // The page reloaded (an edit, a new shot) but it is the same deck: the pictures stay, and
-        // only the shots that no longer match what they were drawn under are drawn again.
         if self.thumbs.doc == Some(uid) {
             self.thumbs_follow();
             self.thumbs.resize(count);
@@ -940,14 +880,12 @@ impl LythosApp {
         self.seed_thumbs = Some((uid, count));
     }
 
-    /// Put the pictures in the order the shots are listed in now.
     pub(crate) fn thumbs_follow(&mut self) {
         let Some(d) = self.session.active().filter(|d| self.thumbs.doc == Some(d.uid)) else { return };
         let keys: Vec<String> = d.live.shots.iter().map(|s| s.key.clone()).collect();
         self.thumbs.follow(&keys);
     }
 
-    /// Add a slide after the current one, laid out as `layout` (see `shot.new`).
     pub(crate) fn new_slide(&mut self, layout: &str) {
         if !self.commit_drafts() {
             return;
@@ -957,7 +895,6 @@ impl LythosApp {
         self.thumbs_follow();
     }
 
-    /// Needs an egui context to make textures, so it runs on the next frame.
     fn seed_thumbs_now(&mut self, ctx: &egui::Context) {
         let Some((uid, count)) = self.seed_thumbs.take() else { return };
         let Some(d) = self.session.document(uid) else { return };
@@ -989,9 +926,6 @@ impl LythosApp {
         }
     }
 
-    /// A deck that carries thumbnails shows them the moment it opens, before its page has loaded
-    /// and listed its shots. They are checked against the page afterwards (`start_thumbs`), and
-    /// only those that no longer match are drawn again.
     fn show_stored_thumbs(&mut self, ctx: &egui::Context) {
         let Some(d) = self.session.active() else { return };
         let uid = d.uid;
@@ -1016,8 +950,7 @@ impl LythosApp {
             return;
         }
         if self.thumbs.page.is_none() {
-            // Opened only while something needs drawing: a second page costs a deck's worth of
-            // rendering that the live one would otherwise share.
+            // Close the thumbnail page when idle to free its renderer.
             if self.live.is_some() && !self.thumbs.images.is_empty() && self.thumbs.wants_page() {
                 self.open_thumb_page();
             }
@@ -1033,115 +966,77 @@ impl LythosApp {
         }
     }
 
-    /// A block or card changed. With the runtime in the deck the pages redraw just that block; a
-    /// deck still on its own loader reloads. Thumbnails of the shots showing the card are redone
-    /// once edits pause.
-    fn block_changed(&mut self, slide: usize, block: Option<usize>) {
-        let d = match self.session.synced_doc() {
-            Ok(d) => d,
+    /// All requests drained together describe the same committed archive.
+    fn publish_stage(&mut self) -> bool {
+        match self.session.synced_doc() {
+            Ok(d) => {
+                self.stage.update(d.uid, &d.archive);
+                true
+            }
             Err(e) => {
                 self.toast = Some(Toast::error(format!("Cannot reload the stage. {e}")));
-                return;
+                false
             }
-        };
-        let uid = d.uid;
-        let msg = d.slide(slide).and_then(|sl| match block {
-            Some(b) => sl
-                .blocks
-                .get(b)
-                .and_then(|bl| serde_json::to_value(bl).ok())
-                .map(|data| json!({ "op": "block.set", "slide": slide, "block": b, "data": data })),
-            None => serde_json::to_value(sl).ok().map(|data| json!({ "op": "card.set", "slide": slide, "data": data })),
-        });
-        let has_runtime = d.has_runtime();
-        let in_session = block.is_some_and(|b| self.editing.as_ref().is_some_and(|e| e.slide == slide && e.block == b));
-        let shots: Vec<usize> = d.live.shots.iter().enumerate().filter(|(_, s)| s.card == slide).map(|(i, _)| i).collect();
-        let archive = d.archive.clone();
-        if in_session {
-            // The page already shows this text and holds the caret: publish the archive for later
-            // loads and refresh only the thumbnails.
-            self.stage.update(uid, &archive);
-            if let (Some(m), true, Some(tp)) = (&msg, has_runtime, self.thumbs.page) {
-                self.stage.send(tp, m);
-            }
-            self.thumbs.mark_stale(shots);
-            return;
         }
-        let (Some(msg), true) = (msg, has_runtime) else {
-            // `reload_pages` publishes the archive; the shots showing this card are stale too.
-            self.thumbs.mark_stale(shots);
-            self.reload_pages();
-            return;
-        };
-        self.stage.update(uid, &archive);
-        for p in self.live.iter().map(|(_, p)| *p).chain(self.thumbs.page) {
-            self.stage.send(p, &msg);
-        }
-        self.thumbs.mark_stale(shots);
     }
 
-    /// `stage.json` changed: publish the archive for later loads and tell the pages, which apply
-    /// it to the running deck.
-    fn stage_changed(&mut self) {
-        let d = match self.session.synced_doc() {
-            Ok(d) => d,
-            Err(e) => {
-                self.toast = Some(Toast::error(format!("Cannot reload the stage. {e}")));
-                return;
+    fn block_changed(&mut self, slide: usize, block: Option<usize>) {
+        let Some(d) = self.session.active() else { return };
+        self.thumbs.mark_stale(d.live.shots.iter().enumerate().filter_map(|(i, s)| (s.card == slide).then_some(i)));
+
+        // The live page already shows the draft. Redrawing it would move the caret.
+        let editing = self.editing.as_ref().is_some_and(|e| e.slide == slide && Some(e.block) == block);
+        let msg = d.slide(slide).filter(|_| d.has_runtime()).and_then(|card| match block {
+            Some(i) => card.blocks.get(i).map(|data| StageCommand::SetBlock { slide, block: i, data }.wire()),
+            None => Some(json!({ "op": "card.set", "slide": slide, "data": card })),
+        });
+        if let Some(msg) = msg {
+            if !editing && let Some((_, page)) = self.live {
+                self.stage.send(page, &msg);
             }
-        };
-        let (uid, archive, cur) = (d.uid, d.archive.clone(), d.live.cur);
-        let msg = json!({ "op": "stage.set", "stage": d.stage.as_ref().and_then(|s| serde_json::to_value(s).ok()).unwrap_or(Value::Null) });
-        self.stage.update(uid, &archive);
-        for p in self.live.iter().map(|(_, p)| *p).chain(self.thumbs.page) {
-            self.stage.send(p, &msg);
+            if let Some(page) = self.thumbs.page {
+                self.stage.send(page, &msg);
+            }
+        } else if !editing {
+            self.reload_pages();
         }
-        // A deck-wide setting (the palette, say) changes every picture, not just this one.
-        let mut stale = vec![cur];
-        if let Some(d) = self.session.active() {
-            let base = lythos_engine::thumbs::base_hash(d);
-            stale.extend(
-                (0..d.live.shots.len())
-                    .filter(|&i| self.thumbs.fingerprint_of(i).is_some_and(|f| f != lythos_engine::thumbs::fingerprint_with(base, d, i))),
-            );
+    }
+
+    fn stage_changed(&mut self) {
+        let Some(d) = self.session.active() else { return };
+        let msg = json!({ "op": "stage.set", "stage": d.stage });
+        for page in self.live.iter().map(|(_, page)| *page).chain(self.thumbs.page) {
+            self.stage.send(page, &msg);
         }
+        // A deck-wide setting such as the palette can change every thumbnail.
+        let base = lythos_engine::thumbs::base_hash(d);
+        let mut stale = vec![d.live.cur];
+        stale.extend(
+            (0..d.live.shots.len())
+                .filter(|&i| self.thumbs.fingerprint_of(i).is_some_and(|f| f != lythos_engine::thumbs::fingerprint_with(base, d, i))),
+        );
         self.thumbs.mark_stale(stale);
     }
 
-    /// Publish the archive again and reload every page of the active deck.
     fn reload_pages(&mut self) {
         self.scene.cancel_frame();
-        let d = match self.session.synced_doc() {
-            Ok(d) => d,
-            Err(e) => {
-                self.toast = Some(Toast::error(format!("Cannot reload the stage. {e}")));
-                return;
-            }
-        };
-        let (uid, archive) = (d.uid, d.archive.clone());
-        self.scene.rebuilding = Some(std::time::Instant::now());
-        self.reloading_since = Some(std::time::Instant::now());
+        let Some(d) = self.session.active() else { return };
+        let size = stage_size(d);
+        let now = std::time::Instant::now();
+        self.scene.rebuilding = Some(now);
+        self.reloading_since = Some(now);
         self.auto_hold();
-        self.stage.update(uid, &archive);
-        // The page's shape is one of the things a change may have altered.
-        if let Some(d) = self.session.active() {
-            let size = stage_size(d);
-            if let Some((_, p)) = self.live {
-                self.stage.resize(p, size);
-            }
-            if let Some(p) = self.thumbs.page {
-                self.stage.resize(p, StageSize { scale: lythos_engine::thumbs::RENDER_SCALE, ..size });
-            }
+        if let Some((_, page)) = self.live {
+            self.stage.resize(page, size);
+            self.stage.reload(page);
         }
-        let pages: Vec<PageId> = self.live.iter().map(|(_, p)| *p).chain(self.thumbs.page).collect();
-        for p in pages {
-            self.stage.reload(p);
+        if let Some(page) = self.thumbs.page {
+            self.stage.resize(page, StageSize { scale: lythos_engine::thumbs::RENDER_SCALE, ..size });
+            self.stage.reload(page);
         }
-        // The thumbnail page asks again once it is ready.
         self.thumbs.page_ready = false;
     }
 
-    /// Carry out what commands asked of the stage.
     fn forward_requests(&mut self) {
         let Some((_, page)) = self.live else {
             let _ = self.session.take_requests();
@@ -1151,30 +1046,31 @@ impl LythosApp {
         if !requests.is_empty() {
             self.page_busy();
         }
-        // Many undos in one frame ask for many reloads; one is enough, and also swallows the
-        // stage updates that the reload makes pointless.
+        let mut published = false;
         let mut reloaded = false;
         for r in requests {
-            if reloaded && matches!(r, Request::Reload | Request::Stage | Request::Block { .. } | Request::Card { .. }) {
-                continue;
-            }
-            // A page that is reloading drops what it is sent: hold moves until it is back.
-            if matches!(r, Request::Goto { .. } | Request::Time { .. } | Request::Key(_))
-                && self.reloading_since.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(20))
-            {
-                self.queued_moves.push(r);
-                continue;
+            if matches!(r, Request::Reload | Request::Stage | Request::Block { .. } | Request::Card { .. }) {
+                if reloaded || (!published && !self.publish_stage()) {
+                    continue;
+                }
+                published = true;
             }
             match r {
-                Request::Goto { .. } | Request::Time { .. } => self.send_move(page, r),
                 Request::Block { slide, block } => self.block_changed(slide, Some(block)),
                 Request::Card { slide } => self.block_changed(slide, None),
                 Request::Reload => {
-                    reloaded = true;
                     self.reload_pages();
+                    reloaded = true;
                 }
                 Request::Stage => self.stage_changed(),
-                Request::Key(name) => self.press_named_key(name),
+                Request::Goto { .. } | Request::Time { .. } | Request::Key(_) => {
+                    // A page drops movement messages while reloading.
+                    if self.reloading_since.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(20)) {
+                        self.queued_moves.push(r);
+                    } else {
+                        self.send_move(page, r);
+                    }
+                }
             }
         }
         if self.reloading_since.is_none()
@@ -1208,8 +1104,6 @@ impl LythosApp {
         }
     }
 
-    /// Open a Live page for the active deck when it changes, and close the page of a deck that
-    /// was closed.
     fn sync_stage(&mut self) {
         let active = self.session.active().map(|d| d.uid);
         if self.live.map(|(uid, _)| uid) == active {
@@ -1242,9 +1136,7 @@ impl LythosApp {
         }
     }
 
-    /// Everything that was open or under way for the deck that is no longer in front: a LaTeX
-    /// panel, a pending equation, a drag, camera mode, a half-made label. Left alone, it would
-    /// apply to whichever deck is in front next.
+    /// Pending gestures and edits belong to the outgoing deck.
     fn forget_half_done_work(&mut self) {
         self.eq = Default::default();
         self.scene.reset_for_deck();
@@ -1270,7 +1162,6 @@ impl LythosApp {
         self.last_click = None;
     }
 
-    /// Hand the pictures of the deck in front to the deck itself before another one takes over.
     fn keep_thumbnails(&mut self, uid: u64) {
         if self.thumbs.doc != Some(uid) || self.thumbs.done() == 0 {
             return;
@@ -1278,8 +1169,6 @@ impl LythosApp {
         self.stash_thumbs();
     }
 
-    /// Close every page and let the browser finish: called when the window is going away, before
-    /// the browser engine is shut down.
     pub fn shutdown_stage(&mut self) {
         if let Some((_, page)) = self.live.take() {
             self.stage.close(page);
@@ -1302,7 +1191,6 @@ impl LythosApp {
         out
     }
 
-    /// Press and release a key on the stage, as the deck would receive it from the keyboard.
     pub fn press_stage_key(&mut self, key: StageKey) {
         self.page_busy();
         if let Some((_, page)) = self.live {
@@ -1315,7 +1203,6 @@ impl LythosApp {
         self.editing.as_ref().is_some_and(|e| e.dirty) || self.eq.has_draft()
     }
 
-    /// The title bar's centre text: `<file name> — Edited` when there are unsaved changes.
     pub fn window_title(&self) -> String {
         match self.session.active() {
             Some(d) if d.is_dirty() || self.has_unsaved_draft() => format!("{} — Edited", d.title()),
@@ -1324,7 +1211,6 @@ impl LythosApp {
         }
     }
 
-    /// Open a deck, or take a picture, from a path the system gave us (Finder, the Dock).
     pub fn open_path(&mut self, p: &std::path::Path) {
         let lower = p.to_string_lossy().to_ascii_lowercase();
         if [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|e| lower.ends_with(e)) && self.session.active().is_some() {
@@ -1334,7 +1220,6 @@ impl LythosApp {
         }
     }
 
-    /// A deck from File > Recent. One that is gone is taken off the list, with the reason.
     pub fn open_recent(&mut self, path: &str) -> bool {
         if let Some(d) = self.session.documents().iter().position(|d| d.path.as_deref() == Some(path)) {
             if !self.commit_drafts() {
@@ -1352,8 +1237,6 @@ impl LythosApp {
         false
     }
 
-    /// Run a command picked from command search: the ones that need a file dialog or a panel
-    /// go through the window's own flow, the rest run as they are.
     pub fn run_command(&mut self, id: &str) {
         match id {
             "file.save" => {
@@ -1370,7 +1253,6 @@ impl LythosApp {
         }
     }
 
-    /// Design > Add Font.
     pub fn add_font_file(&mut self) {
         let Some(pick) = self.services.pick_font.as_mut() else { return };
         if let Some(p) = pick() {
@@ -1385,22 +1267,19 @@ impl LythosApp {
         }
     }
 
-    /// Keys that work anywhere in the window: save, save as, open, undo and redo.
     pub fn global_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers as M};
         if self.dialog.is_some() || self.save_error.is_some() {
             return;
         }
         if self.palette.is_some() {
-            // Command search has the keyboard.
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.palette = None;
             }
             return;
         }
         let pressed = |ctx: &egui::Context, m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        // A field in the Format pane holds its value until it loses focus, so a save lets go of
-        // it first and writes a couple of frames later.
+        // Saving waits for focused pane fields to commit on blur.
         if let Some((as_new, frames)) = self.saves.deferred.take() {
             if frames == 0 {
                 self.request_save(as_new);
@@ -1437,8 +1316,6 @@ impl LythosApp {
         }
         // Undo and redo belong to the text being typed while there is some; the page keeps its own.
         let typing = self.editing.is_some() || ctx.egui_wants_keyboard_input();
-        // The arrow keys move between slides, unless text is being typed, something is selected
-        // (the arrows nudge it) or the deck is being presented (the page has the keys then).
         let selected = self.session.active().is_none_or(|d| !d.selection.targets.is_empty());
         if !typing && !selected && !self.presenting() && !self.scene.camera && !self.list_has_keys(ctx) {
             if pressed(ctx, M::NONE, Key::ArrowRight) || pressed(ctx, M::NONE, Key::ArrowDown) {
@@ -1456,14 +1333,10 @@ impl LythosApp {
         }
     }
 
-    /// Draw one frame of the window. `rs` is the render state of the wgpu backend, used to put
-    /// the stage frame in a texture.
     pub fn ui(&mut self, ui: &mut egui::Ui, rs: Option<&RenderState>) {
         let ctx = ui.ctx().clone();
         if !self.fonts_installed {
             crate::theme::install_fonts(&ctx);
-            // Card text can use symbols the bundled faces lack (arrows, maths); draw a box for
-            // those rather than stop. The script-fallback fonts come back with the asset pass.
             ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
             self.fonts_installed = true;
         }
@@ -1628,9 +1501,6 @@ impl LythosApp {
         }
     }
 
-    /// Pointer and key input over the stage. With nothing selected the stage is
-    /// the deck: keys navigate and a click on empty stage advances. Clicking an element selects
-    /// it, and Escape or a click on empty stage deselects. `rect` is where the frame is drawn.
     pub(crate) fn forward_input(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, size: StageSize) {
         let Some((uid, page)) = self.live else { return };
         if self.edits_locked() {
@@ -1653,14 +1523,14 @@ impl LythosApp {
         if self.double_press_edit(ui, rect, response, &to_stage, &rects) {
             return;
         }
-        let dims = crate::drag::Dims { w: f64::from(size.w), h: f64::from(size.h) };
+        let dims = size.dimensions();
         let handle_radius = f64::from(7.0 / (rect.width() / size.w as f32));
         if self.drag_input(ui, response, &to_stage, dims, handle_radius) {
             return;
         }
         if let (Some((r, handles)), Some(p)) = (self.selection_handles(), response.hover_pos()) {
             let (x, y) = to_stage(p);
-            if let Some(h) = crate::gesture::hit_handle(r, &handles, x, y, handle_radius) {
+            if let Some(h) = crate::gesture::hit_handle(r, handles, x, y, handle_radius) {
                 use crate::gesture::Handle as H;
                 ui.ctx().set_cursor_icon(match h {
                     H::Left | H::Right => egui::CursorIcon::ResizeHorizontal,
@@ -1709,8 +1579,7 @@ impl LythosApp {
         {
             let (x, y) = to_stage(p);
             match bridge::hit_test(&rects, x, y) {
-                // Editing: the deck's own buttons and a click on empty stage do nothing, so a
-                // click never advances the slide. Navigation is by keys, the cards and the timeline.
+                // Ignore the deck’s navigation buttons while editing.
                 Hit::Control(_) => {}
                 Hit::Element(t) => {
                     let additive = ui.input(|i| i.modifiers.shift);
@@ -1738,7 +1607,6 @@ impl LythosApp {
                 self.stage.input(page, StageInput::Wheel { x: x.round() as i32, y: y.round() as i32, dx: d.x as i32, dy: d.y as i32 });
             }
         }
-        // Keys go to the deck unless one of the chrome's own widgets has the keyboard.
         if crate::framework::widget_has_keyboard(ui.ctx()) {
             return;
         }
@@ -1751,9 +1619,7 @@ impl LythosApp {
 }
 
 impl LythosApp {
-    /// A second press on a text block within a double-click's time and distance begins the edit
-    /// there and then, not when the button comes up, so holding it and dragging selects text.
-    /// True when it did, and the frame's input is spent.
+    /// Start on the second press so the user can drag to extend the selection.
     fn double_press_edit(
         &mut self,
         ui: &egui::Ui,
@@ -1788,13 +1654,12 @@ impl LythosApp {
         true
     }
 
-    /// A drag or resize in progress or just starting. True when it took the frame's input.
     fn drag_input(
         &mut self,
         ui: &egui::Ui,
         response: &egui::Response,
         to_stage: &dyn Fn(egui::Pos2) -> (f64, f64),
-        dims: crate::drag::Dims,
+        dims: StageDimensions,
         handle_radius: f64,
     ) -> bool {
         if self.drag.is_none()
@@ -1821,7 +1686,6 @@ impl LythosApp {
         true
     }
 
-    /// Clipboard and block shortcuts on the stage.
     fn stage_shortcuts(&mut self, ui: &egui::Ui, selected: bool) {
         let events: Vec<egui::Event> = ui.input(|i| i.events.clone());
         let mut pasted_picture = false;
@@ -1842,7 +1706,6 @@ impl LythosApp {
         }
     }
 
-    /// Go to the first shot of the next (or previous) slide that is not hidden.
     pub fn step_slide(&mut self, delta: i32) {
         let Some(d) = self.session.active() else { return };
         let hidden = |key: &str| d.stage.as_ref().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(key)).and_then(|o| o.hidden).unwrap_or(false);
@@ -1858,9 +1721,7 @@ impl LythosApp {
         }
     }
 
-    /// Keys over the stage: navigation goes to the deck; with a selection they nudge, delete,
-    /// deselect or begin editing instead.
-    fn stage_keys(&mut self, ui: &egui::Ui, page: PageId, selected: bool, dims: crate::drag::Dims) {
+    fn stage_keys(&mut self, ui: &egui::Ui, page: PageId, selected: bool, dims: StageDimensions) {
         let keys: Vec<(egui::Key, bool)> = ui.input(|i| {
             i.events
                 .iter()
@@ -1875,17 +1736,15 @@ impl LythosApp {
         }
         for (key, pressed) in keys {
             let Some(k) = stage_key(key) else { continue };
-            // Selected mode: Enter or F2 edits the selected text block instead of advancing.
             if selected
                 && pressed
                 && matches!(k, StageKey::Enter)
-                && let Some(t) = crate::format::text_target(self)
+                && let Some(t) = self.selected_block()
             {
                 self.begin_edit(t.slide, t.block, None);
                 return;
             }
             if selected {
-                // Selected mode: Escape deselects; the arrows will nudge, so they do not navigate.
                 match k {
                     StageKey::Escape => {
                         if pressed {
@@ -1933,9 +1792,6 @@ impl LythosApp {
         count
     }
 
-    /// Input while a block is being edited: the browser owns the caret and the text, so pointer
-    /// presses, typed text and editing keys go to the page; Escape, or a press outside the block,
-    /// ends the edit.
     fn edit_input(&mut self, ui: &egui::Ui, rect: egui::Rect, size: StageSize) {
         let Some((uid, page)) = self.live else { return };
         let Some(ed) = self.editing.clone() else { return };
@@ -1945,7 +1801,6 @@ impl LythosApp {
         let to_stage =
             |p: egui::Pos2| -> (f32, f32) { ((p.x - rect.min.x) / rect.width() * size.w as f32, (p.y - rect.min.y) / rect.height() * size.h as f32) };
         let block_rect = self.session.document(uid).and_then(|d| d.live.rects.blocks.iter().find(|b| b.index == ed.block).map(|b| b.rect));
-        // Let the system's input methods compose into the stage, with their window by the block.
         if let Some(b) = block_rect {
             let sx = rect.width() / size.w as f32;
             let sy = rect.height() / size.h as f32;
@@ -1960,8 +1815,6 @@ impl LythosApp {
                 self.ime_rect = Some(r);
             }
         }
-        // The press that began this edit is given to the page once the edit is ready there, as the
-        // second click of a double click: the word under it is selected, and a drag extends that.
         if let Some(r) = self.press_replay {
             if r.since.elapsed() < std::time::Duration::from_millis(60) {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(20));
@@ -1984,8 +1837,6 @@ impl LythosApp {
                     let inside = block_rect.is_some_and(|r| r.contains(f64::from(x), f64::from(y)));
                     self.edit_press = pressed && inside;
                     if pressed && !inside {
-                        // A press elsewhere finishes the edit, and what it landed on is selected
-                        // once the edit is over, so the click is not lost.
                         let hit = self.session.document(uid).map(|d| bridge::hit_test(&d.live.rects, f64::from(x), f64::from(y)));
                         self.after_edit = match hit {
                             Some(Hit::Element(t)) => Some(t),
@@ -2078,7 +1929,6 @@ impl LythosApp {
                 _ => {}
             }
         }
-        // Keep the drag going when the pointer is held while it moves outside the block.
         let dragging = ui.input(|i| i.pointer.primary_down());
         if dragging && let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
             let (x, y) = to_stage(p);
@@ -2114,17 +1964,12 @@ pub(crate) fn height_over_width(d: Option<&lythos_engine::DocState>) -> f32 {
     s.h as f32 / s.w as f32
 }
 
-/// The stage size of a deck: `stage.json`'s `stage`, else 1600 × 900, at the default scale.
 pub fn stage_size(d: &lythos_engine::DocState) -> StageSize {
-    let base = StageSize::default();
-    match d.stage.as_ref().and_then(|s| s.stage.as_ref()) {
-        Some(s) if s.w >= 100.0 && s.h >= 100.0 => StageSize { w: s.w as u32, h: s.h as u32, ..base },
-        _ => base,
-    }
+    let size = d.stage_dimensions();
+    StageSize { w: size.w as u32, h: size.h as u32, ..StageSize::default() }
 }
 
 impl LythosApp {
-    /// Turn AutoRecover on, writing under the app's data folder, and offer what a previous run left.
     pub fn enable_recovery(&mut self) {
         self.session.recovery = lythos_engine::recovery::Recovery::with_default_dir();
         if let Some(dir) = self.session.recovery.dir.clone() {
@@ -2162,19 +2007,15 @@ impl LythosApp {
     }
 }
 
-/// Commands that only move around, so they work while the stage is fullscreen.
 fn allowed_while_locked(id: &str) -> bool {
     id.starts_with("nav.") || id.starts_with("time.") || id.starts_with("inspect.") || id == "select.clear" || id == "archive.list"
 }
 
 impl LythosApp {
-    /// Fullscreen is for presenting: nothing on the deck can be changed until it is left.
     pub fn edits_locked(&self) -> bool {
         self.present.show.as_ref().is_some_and(|s| s.fullscreen)
     }
 
-    /// Stage input while fullscreen: the deck as a browser plays it. Clicks and keys go to the
-    /// page; nothing is selected, dragged or typed into.
     fn play_input(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, size: StageSize, page: PageId) {
         let to_stage = |p: egui::Pos2| -> (i32, i32) {
             (((p.x - rect.min.x) / rect.width() * size.w as f32).round() as i32, ((p.y - rect.min.y) / rect.height() * size.h as f32).round() as i32)
@@ -2208,7 +2049,7 @@ impl LythosApp {
         if self.present.hold {
             return;
         }
-        let dims = crate::drag::Dims { w: f64::from(size.w), h: f64::from(size.h) };
+        let dims = size.dimensions();
         self.stage_keys(ui, page, false, dims);
     }
 }
@@ -2228,7 +2069,6 @@ impl LythosApp {
         }
     }
 
-    /// A file dropped on the window opens as if chosen in File > Open.
     fn open_dropped(&mut self, ctx: &egui::Context) {
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         // Files dropped on the chat panel go to the chat, whatever they are.

@@ -5,11 +5,9 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-const MAX_TEXT: usize = 24_000;
+use crate::colour::hex;
 
-fn hex(p: [u8; 3]) -> String {
-    format!("#{:02X}{:02X}{:02X}", p[0], p[1], p[2])
-}
+const MAX_TEXT: usize = 24_000;
 
 fn px(rgb: &[u8], w: usize, x: usize, y: usize) -> [u8; 3] {
     let i = (y * w + x) * 3;

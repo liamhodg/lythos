@@ -1,7 +1,3 @@
-//! The chat sidebar: a chat with the user's own coding agent ([`Agent`]; Gemini by default),
-//! run in a scratch folder holding the open deck's text files. When a reply is done, the files
-//! that changed are put back into the deck as ordinary edits, so each can be undone.
-
 use crate::agent::{Agent, Said, Turn, home};
 use crate::app::LythosApp;
 use crate::theme::{self, Tokens};
@@ -46,21 +42,18 @@ impl Drop for Process {
     }
 }
 
-/// A file the user attached: its name and the copy the agent is told to read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attachment {
     pub name: String,
     pub path: PathBuf,
 }
 
-/// A message waiting its turn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Queued {
     pub text: String,
     pub attachments: Vec<Attachment>,
 }
 
-/// The largest single attachment, and how many go with one message.
 pub(crate) const MAX_ATTACH: u64 = 32 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 10;
 
@@ -71,7 +64,6 @@ pub struct Chat {
     guard: Option<PathBuf>,
     pub log: Vec<Line>,
     pub input: String,
-    /// The deck the conversation belongs to.
     uid: Option<u64>,
     dir: Option<PathBuf>,
     baseline: HashMap<String, (u64, lythos_engine::archive::Entry)>,
@@ -82,32 +74,23 @@ pub struct Chat {
     deadline: Option<Instant>,
     /// Restored if model selection or the connection fails before sending.
     unsent: Option<Queued>,
-    /// Asked of the agent once, when it first says it has finished.
     pub(crate) audit: Option<String>,
     session_id: Option<String>,
     child: Option<Process>,
     rx: Option<Receiver<Ev>>,
     stderr: String,
-    /// How often this reply was sent back to redo something the rules do not allow.
     sent_back: u8,
-    /// File changes this reply has put into the deck so far.
     applied: usize,
-    /// Pages the agent wants to embed, each waiting for the user's yes or no.
     pub(crate) embeds: Vec<Embed>,
-    /// What the user answered, to be told to the agent with the next message.
     answers: Vec<String>,
     pub running: bool,
-    /// Files waiting to go with the next message.
     pub attachments: Vec<Attachment>,
-    /// Messages written while the agent was working, sent one at a time as it finishes.
     pub queue: Vec<Queued>,
-    /// Where the panel was drawn, so a file dropped on it is an attachment.
     pub(crate) panel_rect: Option<egui::Rect>,
     stick: bool,
     mcp: Option<crate::chat_mcp::Server>,
 }
 
-/// An embedded page the user has been asked about.
 pub(crate) struct Embed {
     slide: usize,
     name: String,
@@ -156,7 +139,6 @@ impl Chat {
         Ok(self.workspace.as_ref().ok_or(std::io::ErrorKind::NotFound)?.path())
     }
 
-    /// Copy one attached file into `dir` under a name no other attachment has.
     fn keep_attachment(&mut self, name: &str, from: &Path) -> std::io::Result<()> {
         let dir = self.root()?.join("files");
         std::fs::create_dir_all(&dir)?;
@@ -348,13 +330,11 @@ fn walk(root: &Path, at: &Path, out: &mut Vec<String>) -> std::io::Result<()> {
 }
 
 impl LythosApp {
-    /// Use the agent chosen last time.
     pub fn load_chat_agent(&mut self) {
         self.chat.agent = Agent::load();
         self.chat.picker.load(lythos_engine::recent::default_file().map(|p| p.with_file_name("gemini-model")));
     }
 
-    /// Change agent: its conversation is its own, so this starts a new one.
     fn set_chat_agent(&mut self, agent: Agent) {
         if self.chat.running || agent == self.chat.agent {
             return;
@@ -370,8 +350,6 @@ impl LythosApp {
         }
     }
 
-    /// Attach files to the next message: each is copied next to the chat's scratch folder (never
-    /// into it, so it cannot end up in the deck) and the agent is told where to read it.
     pub fn chat_attach(&mut self, paths: Vec<PathBuf>) {
         let Some(uid) = self.session.active().map(|d| d.uid) else { return };
         if self.chat.uid.get_or_insert(uid) != &uid {
@@ -397,7 +375,6 @@ impl LythosApp {
         self.chat.stick = true;
     }
 
-    /// A picture on the system clipboard becomes an attachment. True when there was one.
     pub fn chat_attach_clipboard(&mut self) -> bool {
         let Some(png) = self.services.clipboard_image.as_mut().and_then(|f| f()) else { return false };
         let Ok(tmp) = private_workspace() else { return false };
@@ -410,7 +387,6 @@ impl LythosApp {
         true
     }
 
-    /// Send what is in the input box; while the agent is working it waits in the queue instead.
     pub fn chat_send(&mut self) {
         let text = self.chat.input.trim().to_owned();
         if text.is_empty() {
@@ -442,7 +418,6 @@ impl LythosApp {
         }
     }
 
-    /// The reply is over: send the next queued message, if the deck it was meant for is in front.
     fn chat_next(&mut self, ok: bool) {
         if self.chat.queue.is_empty() {
             return;
@@ -458,9 +433,7 @@ impl LythosApp {
         }
     }
 
-    /// Start one reply. False when it could not start; the log says why.
-    /// `shown` is what the log says in place of `text`, for a message Lythos wrote itself: it
-    /// names its own files, so no list of them is added.
+    /// For app-generated prompts, log `shown` and omit the automatic file list.
     pub(crate) fn chat_start(&mut self, text: &str, attached: &[Attachment], shown: Option<&str>) -> bool {
         self.chat_run(text, attached, shown, false)
     }
@@ -633,7 +606,6 @@ impl LythosApp {
         true
     }
 
-    /// Read what the process has printed; when it ends, take its changes into the deck.
     pub(crate) fn chat_poll(&mut self, ctx: &egui::Context) {
         if !self.chat.running {
             return;
@@ -747,7 +719,6 @@ impl LythosApp {
         self.chat_proposal().map(|p| p.refused).unwrap_or_else(|e| vec![("deck".to_owned(), vec![e])])
     }
 
-    /// Audit imported pages once, then give any agent a chance to correct rejected changes.
     fn chat_check(&mut self) -> Option<String> {
         if let Some(audit) = self.chat.audit.take() {
             return Some(audit);
@@ -823,7 +794,6 @@ impl LythosApp {
         Ok(())
     }
 
-    /// After a tool has changed the deck, the files the agent has not touched follow it.
     pub(crate) fn chat_refresh(&mut self) {
         if let Err(e) = self.refresh_files() {
             self.chat.conflict = Some(e);
@@ -923,7 +893,6 @@ impl LythosApp {
         Ok("The user is now being asked in the chat whether to embed it. If they say Yes the editor adds it by itself: do not wait, and do not try another way.".into())
     }
 
-    /// The user's answer to the `i`th question about embedding.
     pub(crate) fn chat_answer_embed(&mut self, i: usize, yes: bool) {
         if i >= self.chat.embeds.len() || self.session.active().map(|d| d.uid) != self.chat.uid {
             return;
@@ -949,7 +918,6 @@ impl LythosApp {
         self.chat.stick = true;
     }
 
-    /// Put the changed files back into the deck, when the reply is over.
     fn chat_import(&mut self) {
         // The reply was about one deck; if another is in front now, its files must not go there.
         if self.session.active().map(|d| d.uid) != self.chat.uid {
@@ -975,10 +943,8 @@ impl LythosApp {
     }
 }
 
-/// The text size of the conversation; smaller things are set from it.
 const SIZE: f32 = 14.0;
 
-/// One run of inline text in a reply: plain, **bold** or `code`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Span {
     Plain,
@@ -986,7 +952,6 @@ enum Span {
     Code,
 }
 
-/// Split a line into runs, marking `**bold**` and `` `code` ``. An unclosed marker stays literal.
 fn spans(line: &str) -> Vec<(Span, String)> {
     let mut out: Vec<(Span, String)> = Vec::new();
     let mut plain = String::new();
@@ -1019,7 +984,6 @@ fn spans(line: &str) -> Vec<(Span, String)> {
     out
 }
 
-/// The strongest text colour of the theme, for headings and bold.
 fn ink_of(tk: &Tokens) -> egui::Color32 {
     if tk.text.r() > 127 { egui::Color32::WHITE } else { egui::Color32::BLACK }
 }
@@ -1051,12 +1015,10 @@ fn inline(ui: &mut egui::Ui, tk: &Tokens, text: &str, size: f32, colour: egui::C
     ui.add(egui::Label::new(job).wrap().selectable(true));
 }
 
-/// A bullet or number, on the same line height as the text beside it so the two sit level.
 fn marker(ui: &mut egui::Ui, tk: &Tokens, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).font(theme::font(SIZE)).color(tk.text_dim).line_height(Some(SIZE * 1.48))));
 }
 
-/// A reply drawn as light markdown: headings, bullets, numbered lists, quotes, fenced code.
 fn markdown(ui: &mut egui::Ui, tk: &Tokens, text: &str) {
     let ink = ink_of(tk);
     let mut fence: Option<Vec<&str>> = None;
@@ -1202,7 +1164,6 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     });
 }
 
-/// Attachments, queued messages and the input box.
 fn composer(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     use lythos_chrome::icons::Icon;
     use lythos_chrome::widgets::icon_toggle;
@@ -1269,7 +1230,6 @@ fn composer(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     if let Some(i) = unqueue {
         app.chat.queue.remove(i);
     }
-    // Attached files wait here as chips until the message goes.
     let mut drop_at: Option<usize> = None;
     if !app.chat.attachments.is_empty() {
         ui.horizontal_wrapped(|ui| {
@@ -1288,7 +1248,6 @@ fn composer(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
         app.chat.attachments.remove(i);
     }
     let id = egui::Id::unique("chat-input");
-    // Enter sends; Shift+Enter (and Alt+Enter) start a new line.
     let focused = ui.memory(|m| m.has_focus(id));
     let newline = ui.input(|i| {
         i.modifiers.shift
@@ -1325,7 +1284,6 @@ fn composer(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
                 })
                 .inner;
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "Message"));
-            // A picture on the clipboard pasted into the box is attached, not typed.
             if r.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V)) {
                 app.chat_attach_clipboard();
             }
@@ -1470,7 +1428,6 @@ mod tests {
         app.chat.unpack(d).unwrap();
         let title = |app: &LythosApp| app.session.active().unwrap().text.as_ref().unwrap().slides[0].blocks[0].title.clone().unwrap();
 
-        // Through the editor's commands: refused, and nothing changes.
         let styled = "<span style=\"color:#f00\">Red</span>";
         let call = json!({ "name": "run_command", "arguments": { "command": "block.text", "params": { "target": { "slide": 0, "block": 0 }, "html": styled } } });
         assert_eq!(app.mcp_call(&call)["isError"], true);
@@ -1478,7 +1435,6 @@ mod tests {
         let call = json!({ "name": "run_command", "arguments": { "command": "archive.apply", "params": { "files": [] } } });
         assert_eq!(app.mcp_call(&call)["isError"], true);
 
-        // Through its files: the final check sends it back, and what stays wrong is left out.
         let folder = app.chat.dir.clone().unwrap();
         let text = std::fs::read_to_string(folder.join("text.json")).unwrap().replace("Untitled", "<font color=red>Red</font>");
         std::fs::write(folder.join("text.json"), text).unwrap();
@@ -1497,7 +1453,6 @@ mod tests {
         let scene = app.session.active().unwrap().archive.get("scenes/example.js").unwrap().bytes.clone();
         assert!(String::from_utf8_lossy(&scene).contains("a new animation"), "the animation is taken");
 
-        // A file edit and a tool that both change the page keep both.
         let page = std::fs::read_to_string(folder.join("index.html"))
             .unwrap()
             .replace("<div>stray words</div>", "")
@@ -1515,7 +1470,6 @@ mod tests {
             assert!(page.contains("@keyframes rise") && page.contains(".h{color:#123456}"), "{}", &page[page.len().saturating_sub(300)..]);
         }
 
-        // A page is embedded only on the user's yes.
         let slide_html = |app: &LythosApp| {
             app.session.active().unwrap().text.as_ref().unwrap().slides[0]
                 .blocks
@@ -1538,7 +1492,6 @@ mod tests {
         app.session.execute("edit.undo", &json!({})).unwrap();
         assert!(slide_html(&app) == 0 && !app.session.active().unwrap().archive.contains("Route-map.html"), "one undo takes the page and its frame");
         app.chat_refresh();
-        // The question is on screen with its buttons, and Yes adds the page.
         app.mcp_call(&ask);
         let mut h =
             egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
@@ -1552,7 +1505,6 @@ mod tests {
         let web = json!({ "name": "embed_page", "arguments": { "slide": 0 } });
         assert_eq!(app.mcp_call(&web)["isError"], true);
 
-        // The editor's own colour reaches every word, inline colours included.
         app.run("block.text", json!({ "target": { "slide": 0, "block": 0 }, "html": styled })).unwrap();
         app.run("block.style", json!({ "target": { "slide": 0, "block": 0 }, "set": { "color": "#00f" } })).unwrap();
         assert_eq!(title(app), "<span>Red</span>");

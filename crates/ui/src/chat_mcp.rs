@@ -1,6 +1,4 @@
-//! A small MCP server for the chat sidebar. It listens on 127.0.0.1 only and wants a bearer
-//! token that is handed to the agent process it was started for. Requests are passed to the
-//! interface thread, which runs them on the open deck, so every change is an ordinary edit.
+//! Each chat turn gets a private loopback endpoint and a fresh bearer token.
 
 use crate::app::LythosApp;
 use lythos_engine::guard;
@@ -45,7 +43,6 @@ fn token() -> Option<String> {
     Some(out)
 }
 
-/// Start listening on a free port.
 pub fn start(files: HashSet<PathBuf>, web: PathBuf) -> Option<Server> {
     let listener = TcpListener::bind("127.0.0.1:0").ok()?;
     let port = listener.local_addr().ok()?.port();
@@ -128,7 +125,6 @@ fn handle(mut s: TcpStream, tx: &Sender<Job>, want: &str, files: &HashSet<PathBu
             }
             let wait =
                 |default: u64| std::thread::sleep(Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(default).min(8000)));
-            // A look at the deck shows the files as they are now.
             let refused = match name.as_str() {
                 "list_slides" | "goto_slide" | "screenshot" | "render_shot" | "frame_group" | "read_slide" => {
                     let synced = ask(tx, "_sync", Value::Null);
@@ -233,7 +229,6 @@ fn handle(mut s: TcpStream, tx: &Sender<Job>, want: &str, files: &HashSet<PathBu
     respond(&mut s, "200 OK", &json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string())
 }
 
-/// One call to the interface thread and its answer.
 fn ask(tx: &Sender<Job>, name: &str, args: Value) -> Value {
     let (rtx, rrx) = channel();
     if tx.send(Job { call: json!({ "name": name, "arguments": args }), reply: rtx }).is_err() {
@@ -328,7 +323,6 @@ fn png_of(f: &crate::stage::Frame<'_>) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The answer to a change that breaks the rules of [`guard`].
 fn refused(wrong: &[String]) -> Value {
     text(
         &format!(
@@ -340,7 +334,6 @@ fn refused(wrong: &[String]) -> Value {
 }
 
 impl LythosApp {
-    /// Answer one `tools/call` on the interface thread.
     pub(crate) fn mcp_call(&mut self, call: &Value) -> Value {
         if self.session.active().map(|d| d.uid) != self.chat.uid() {
             return text("The deck you were working on is no longer the open one. Ask the user to switch back.", true);
@@ -543,7 +536,6 @@ impl LythosApp {
         }
     }
 
-    /// One slide's blocks as the tools show them: formulas as `$tex$`, equation blocks as LaTeX.
     fn mcp_slide_blocks(&self, slide: usize) -> Option<Value> {
         use lythos_model::Kind;
         let sl = self.session.active()?.slide(slide)?;
@@ -567,7 +559,6 @@ impl LythosApp {
         Some(json!({ "slide": slide, "blocks": blocks }))
     }
 
-    /// The tools that change the deck.
     fn mcp_change(&mut self, name: &str, args: &Value) -> Value {
         match name {
             "add_picture" => {
@@ -655,8 +646,6 @@ impl LythosApp {
         }
     }
 
-    /// Run a command for `run_command`, and take it back if it put something on a slide that the
-    /// user could not edit or restyle.
     fn mcp_checked_run(&mut self, id: &str, params: Value) -> Value {
         if id.starts_with("label.") {
             let wrong = guard::markup_problems("", params.get("text").and_then(Value::as_str).unwrap_or(""));
@@ -757,7 +746,6 @@ mod tests {
         let h = std::thread::spawn(move || {
             post(port, &token, &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "list_slides" } }))
         });
-        // A look at the deck first brings in what was edited as files.
         let sync = srv.rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(sync.call["name"], "_sync");
         sync.reply.send(text(r#"{"applied":0,"refused":["text.json: it is not valid"]}"#, false)).unwrap();

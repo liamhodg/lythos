@@ -1,65 +1,46 @@
-//! Shot thumbnails. A second, small page of the same deck is sent to each shot's poster time in
-//! turn; once it reports the shot settled, the first fresh frame becomes the thumbnail.
-
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::bridge::StageCommand;
 use crate::stage::{PageId, StageHost};
 
-/// A shot that does not settle in this long is skipped.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 enum Pending {
-    /// `settle` sent; waiting for the page to answer `settled`.
     Settling { id: u64, shot: usize, since: Instant },
-    /// Settled; waiting for a frame painted at least two paints later.
     Capturing { shot: usize, min_generation: u64 },
 }
 
 #[derive(Default)]
 pub struct Thumbs {
     pub page: Option<PageId>,
-    /// The deck these pictures belong to.
     pub doc: Option<u64>,
     pub page_ready: bool,
     queue: VecDeque<usize>,
     pending: Option<Pending>,
     next_id: u64,
-    /// One slot per shot; filled as they finish.
     pub images: Vec<Option<egui::TextureHandle>>,
     pub started: Option<Instant>,
     pub finished_after: Option<Duration>,
-    /// Shots that did not settle.
     pub skipped: Vec<usize>,
-    /// Shots whose card changed, and when: they are redone 400 ms after the last edit.
     stale: std::collections::HashMap<usize, Instant>,
-    /// Rest between two shots (tests set it to nothing).
     pub gap: Option<Duration>,
-    /// The page is rendering (it sleeps between shots).
     awake: bool,
-    /// The next shot waits until then, so playback on the live page keeps its share.
     next_at: Option<Instant>,
     /// The raw pixels of thumbnails drawn this session, until a save encodes them.
     pub raw: std::collections::HashMap<usize, egui::ColorImage>,
-    /// The shot each slot's picture is of, once the page has listed them.
     keys: Vec<String>,
-    /// What each thumbnail was drawn under (see `lythos_engine::thumbs::fingerprint`).
     fps: Vec<Option<String>>,
     sent_fp: std::collections::HashMap<usize, String>,
     /// Encoded JPEGs: read from the deck, or made from `raw` at a save.
     jpg: std::collections::HashMap<usize, Vec<u8>>,
 }
 
-/// Rest between two shots.
 const GAP: Duration = Duration::from_millis(120);
 
-/// How long after the last edit that touched a shot its thumbnail is refreshed.
 pub const REFRESH_AFTER: Duration = Duration::from_millis(400);
 
 impl Thumbs {
-    /// Start a run over `count` shots, the shots around `first` before the rest so the section
-    /// being looked at fills first.
     pub fn start(&mut self, count: usize, first: usize) {
         let gap = self.gap;
         *self = Thumbs {
@@ -76,12 +57,10 @@ impl Thumbs {
         self.queue = order.into();
     }
 
-    /// Nothing waits to be drawn until the page has said which shots exist.
     pub fn hold(&mut self) {
         self.queue.clear();
     }
 
-    /// Room for `count` shots, keeping the pictures already here.
     pub fn resize(&mut self, count: usize) {
         self.images.resize_with(count, || None);
         self.fps.resize(count, None);
@@ -96,7 +75,6 @@ impl Thumbs {
         }
     }
 
-    /// A thumbnail stored in the deck, still valid: shown at once and not drawn again.
     pub fn seed(&mut self, ctx: &egui::Context, shot: usize, fp: String, jpg_bytes: Vec<u8>) -> bool {
         let Some(img) = decode_jpeg(&jpg_bytes) else { return false };
         let Some(slot) = self.images.get_mut(shot) else { return false };
@@ -112,7 +90,6 @@ impl Thumbs {
         true
     }
 
-    /// Whether the page is needed: something is waiting to be drawn.
     pub fn wants_page(&self) -> bool {
         !self.queue.is_empty() || !self.stale.is_empty() || self.pending.is_some()
     }
@@ -156,16 +133,12 @@ impl Thumbs {
         cache
     }
 
-    /// The fingerprint a shot's picture was drawn under, if it has one.
     pub fn fingerprint_of(&self, shot: usize) -> Option<String> {
         self.fps.get(shot).cloned().flatten()
     }
 
-    /// The shots are listed as `keys` now. If they were reordered, added or removed, each
-    /// picture goes to the slot its shot is in, whether or not it is still up to date.
     pub fn follow(&mut self, keys: &[String]) {
         let before = std::mem::replace(&mut self.keys, keys.to_vec());
-        // The first listing only says whose picture each slot holds.
         if before.is_empty() || before == keys {
             return;
         }
@@ -187,7 +160,6 @@ impl Thumbs {
         self.mark_stale(missing);
     }
 
-    /// These shots changed; refresh their thumbnails once edits pause.
     pub fn mark_stale(&mut self, shots: impl IntoIterator<Item = usize>) {
         let now = Instant::now();
         for s in shots {
@@ -224,8 +196,6 @@ impl Thumbs {
         self.pending = Some(Pending::Capturing { shot, min_generation: generation + 8 });
     }
 
-    /// Move the run on: ask for the next shot, or take a finished frame. `poster` gives a shot's
-    /// poster time. Returns true while the run still has work.
     pub fn advance(&mut self, ctx: &egui::Context, stage: &mut dyn StageHost, info: &dyn Fn(usize) -> (f64, String)) -> bool {
         let Some(page) = self.page else { return false };
         if !self.page_ready {
@@ -316,8 +286,6 @@ impl Thumbs {
     }
 }
 
-/// Thumbnails are stored as JPEG: a card preview does not need to be lossless, and a deck holds
-/// dozens of them.
 const JPEG_QUALITY: u8 = 80;
 
 fn decode_jpeg(bytes: &[u8]) -> Option<egui::ColorImage> {
@@ -365,7 +333,6 @@ mod tests {
         assert_eq!(t.images.len(), 29);
         assert!(t.pending.is_none());
         assert!(!t.queue.contains(&29) && !t.stale.contains_key(&29));
-        // Late answers for a slide that is gone must not panic.
         t.mark_stale([29, 40]);
         assert!(t.fingerprint_of(29).is_none());
     }
@@ -377,7 +344,6 @@ mod tests {
         let mut t = Thumbs::default();
         t.start(3, 0);
         t.follow(&["a".into(), "b".into(), "c".into()]);
-        // The second picture is out of date: it still travels with its shot, and is redrawn.
         t.fps = vec![Some("fa".into()), None, Some("fc".into())];
         for (i, v) in [1u8, 2, 3].into_iter().enumerate() {
             t.jpg.insert(i, vec![v]);

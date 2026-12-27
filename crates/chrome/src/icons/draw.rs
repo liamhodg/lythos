@@ -1,22 +1,9 @@
 use super::Icon;
 use super::geometry::{B, C, G, Glyph, K, N, O, P2, PU, Pen, R, W, Y, arc_pts, cubic_pts, rrect_pts, t, tf};
 
-// ---------------------------------------------------------------------------------------------
-// The icons
-// ---------------------------------------------------------------------------------------------
-
 pub(super) fn draw(p: &Pen<'_>, icon: Icon) {
-    let _ = draw_clipboard_to_drawing(p, icon)
-        || draw_insert_to_design(p, icon)
-        || draw_motion_to_view(p, icon)
-        || draw_arrange_to_media(p, icon)
-        || draw_chrome_and_status(p, icon);
-}
-
-fn draw_clipboard_to_drawing(p: &Pen<'_>, icon: Icon) -> bool {
     use Icon as I;
     match icon {
-        // ----- Clipboard & slides -----
         I::Paste => {
             p.rline(&[(10.5, 21.5), (3.5, 21.5), (3.5, 4.5), (17.0, 4.5), (17.0, 9.0)], 2.0, K);
             p.rect((7.0, 2.5, 13.5, 6.5), 1.2, Y, K);
@@ -77,7 +64,6 @@ fn draw_clipboard_to_drawing(p: &Pen<'_>, icon: Icon) -> bool {
             p.badge((18.0, 17.5), 5.0, R, Glyph::Cross);
         }
 
-        // ----- Font -----
         I::FontGrow => {
             p.letter_a(2.5, 4.0, 15.0, 20.5, K, 1.15);
             p.poly(&[(16.0, 10.5), (22.5, 10.5), (19.25, 5.0)], B, N);
@@ -124,7 +110,6 @@ fn draw_clipboard_to_drawing(p: &Pen<'_>, icon: Icon) -> bool {
             p.rect((2.5, 19.5, 21.5, 22.5), 0.8, R, N);
         }
 
-        // ----- Paragraph -----
         I::Bullets => {
             for y in [5.5, 12.0, 18.5] {
                 p.dot((4.5, y), 1.8, B);
@@ -164,7 +149,6 @@ fn draw_clipboard_to_drawing(p: &Pen<'_>, icon: Icon) -> bool {
             p.rect((16.5, 15.5, 21.5, 21.5), 1.0, G, N);
         }
 
-        // ----- Drawing -----
         I::Shapes => {
             p.rect((11.0, 2.5, 21.5, 13.0), 1.0, t(G), G);
             p.rshape(&[(15.25, 11.0), (21.5, 21.5), (9.0, 21.5)], 0.8, t(O), O);
@@ -180,15 +164,6 @@ fn draw_clipboard_to_drawing(p: &Pen<'_>, icon: Icon) -> bool {
             p.rect((2.5, 19.5, 21.5, 22.5), 0.8, O, N);
         }
 
-        _ => return false,
-    }
-    true
-}
-
-fn draw_insert_to_design(p: &Pen<'_>, icon: Icon) -> bool {
-    use Icon as I;
-    match icon {
-        // ----- Insert -----
         I::Picture => p.picture(2.0, 4.0, 22.0, 20.0),
         I::Zoom => {
             p.rline(&[(10.5, 15.0), (2.0, 15.0), (2.0, 3.0), (18.0, 3.0), (18.0, 9.5)], 1.5, K);
@@ -226,33 +201,21 @@ fn draw_insert_to_design(p: &Pen<'_>, icon: Icon) -> bool {
         }
         I::Symbol => p.text("Ω", (12.0, 12.0), 22.0, K),
 
-        // ----- Draw tab -----
         I::InkToMath => {
             p.scribble(1.5, 2.0, 12.5, 11.0, K);
             p.line_w(&[(21.0, 11.0), (12.5, 11.0), (17.0, 16.25), (12.5, 21.5), (21.0, 21.5)], B, 1.1);
         }
 
-        // ----- Design -----
         I::Fonts => {
             p.text("A", (8.0, 11.0), 20.0, K);
             p.text("g", (17.0, 10.0), 18.0, B);
         }
 
-        _ => return false,
-    }
-    true
-}
-
-fn draw_motion_to_view(p: &Pen<'_>, icon: Icon) -> bool {
-    use Icon as I;
-    match icon {
-        // ----- Transitions / animations -----
         I::AddAnimation => {
             p.star((10.5, 11.0), 9.0, Y, N);
             p.badge((18.5, 18.5), 4.8, G, Glyph::Plus);
         }
 
-        // ----- Slide show -----
         I::PlayFromStart => {
             p.frame(2.0, 4.0, 22.0, 20.0);
             p.rect((7.0, 8.0, 9.2, 16.0), 0.5, G, N);
@@ -270,9 +233,6 @@ fn draw_motion_to_view(p: &Pen<'_>, icon: Icon) -> bool {
             p.seg_w((15.0, 12.5), (18.0, 12.5), K, 0.8);
         }
 
-        // ----- Review -----
-
-        // ----- View -----
         I::ViewNormal => {
             p.rect((2.0, 3.5, 22.0, 20.5), 1.5, N, K);
             p.seg((8.0, 3.5), (8.0, 20.5), K);
@@ -321,15 +281,6 @@ fn draw_motion_to_view(p: &Pen<'_>, icon: Icon) -> bool {
             p.gear_badge((17.5, 17.5), 5.2, O);
         }
 
-        _ => return false,
-    }
-    true
-}
-
-fn draw_arrange_to_media(p: &Pen<'_>, icon: Icon) -> bool {
-    use Icon as I;
-    match icon {
-        // ----- Arrange -----
         I::SendBackward => {
             p.layer(10.0, 15.5, 8.0, 4.0, B, B);
             p.layer(10.0, 8.5, 8.0, 4.0, N, K);
@@ -353,7 +304,6 @@ fn draw_arrange_to_media(p: &Pen<'_>, icon: Icon) -> bool {
             p.arc_arrow((12.0, 12.0), 8.5, -70.0, 220.0, K);
         }
 
-        // ----- Picture -----
         I::ChangePicture => {
             p.picture(2.0, 3.0, 18.0, 15.5);
             let c = (17.5, 17.5);
@@ -367,11 +317,6 @@ fn draw_arrange_to_media(p: &Pen<'_>, icon: Icon) -> bool {
             p.arc_arrow(c, 2.8, 20.0, 150.0, wc);
         }
 
-        // ----- Table -----
-
-        // ----- Chart -----
-
-        // ----- Media -----
         I::Play => p.rshape(&[(6.5, 4.0), (19.5, 12.0), (6.5, 20.0)], 1.0, G, N),
         I::Pause => {
             p.rect((6.0, 4.5, 10.0, 19.5), 1.0, K, N);
@@ -381,15 +326,6 @@ fn draw_arrange_to_media(p: &Pen<'_>, icon: Icon) -> bool {
             p.rshape(&[(6.0, 2.5), (18.0, 2.5), (18.0, 21.5), (12.0, 16.5), (6.0, 21.5)], 0.8, R, N);
         }
 
-        _ => return false,
-    }
-    true
-}
-
-fn draw_chrome_and_status(p: &Pen<'_>, icon: Icon) -> bool {
-    use Icon as I;
-    match icon {
-        // ----- Window chrome -----
         I::Home => {
             p.rect((10.0, 14.5, 14.0, 21.0), 0.8, B, N);
             p.line(&[(2.5, 11.5), (12.0, 3.0), (21.5, 11.5)], K);
@@ -419,7 +355,6 @@ fn draw_chrome_and_status(p: &Pen<'_>, icon: Icon) -> bool {
             p.rshape(&[(2.5, 4.5), (9.0, 4.5), (11.0, 7.0), (21.5, 7.0), (21.5, 19.5), (2.5, 19.5)], 1.2, t(Y), K);
             p.rshape(&[(2.5, 10.0), (21.5, 10.0), (21.5, 19.5), (2.5, 19.5)], 1.2, Y.a(0.6), K);
         }
-        // Selection pane toggles: monochrome outlines in the ink colour.
         I::Lock => {
             let mut sh = vec![(7.5, 10.5), (7.5, 8.0)];
             sh.extend(arc_pts((12.0, 8.0), 4.5, 4.5, 180.0, 360.0));
@@ -463,9 +398,6 @@ fn draw_chrome_and_status(p: &Pen<'_>, icon: Icon) -> bool {
             p.rshape(&m(&[(-4.2, -10.0), (4.2, -10.0), (4.2, -7.0), (-4.2, -7.0)]), 0.6, R, N);
         }
 
-        // ----- File tab (Backstage) navigation: outlines in the ink colour -----
-
-        // ----- Status bar (monochrome) -----
         I::ZoomIn | I::ZoomOut => {
             p.magnifier((10.0, 10.0), 7.0, N, K);
             p.seg((7.0, 10.0), (13.0, 10.0), K);
@@ -473,7 +405,5 @@ fn draw_chrome_and_status(p: &Pen<'_>, icon: Icon) -> bool {
                 p.seg((10.0, 7.0), (10.0, 13.0), K);
             }
         }
-        _ => return false,
     }
-    true
 }

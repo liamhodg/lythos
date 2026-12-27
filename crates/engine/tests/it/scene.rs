@@ -1,5 +1,3 @@
-//! Scene editing in the engine: stage.json edits, hooks, camera keys, shots and labels.
-
 use lythos_engine::{Request, Session, ShotInfo};
 use serde_json::{Value, json};
 
@@ -44,11 +42,9 @@ fn the_first_scene_edit_patches_the_engine_and_installs_the_runtime() {
     assert!(s.doc().unwrap().archive.contains("lythos.js"));
     assert!(s.take_requests().iter().any(|r| matches!(r, Request::Reload)));
     assert_eq!(stage(&s).speed, Some(0.5));
-    // The next edit needs no reload: the page takes stage.set.
     s.execute("scene.speed", &json!({ "value": 2.0 })).unwrap();
     let r = s.take_requests();
     assert!(r.iter().any(|r| matches!(r, Request::Stage)) && !r.iter().any(|r| matches!(r, Request::Reload)));
-    // 1 is the default: nothing is written, and the file goes when it holds nothing else.
     s.execute("scene.speed", &json!({ "value": 1.0 })).unwrap();
     assert_eq!(stage(&s).speed, None);
     assert!(s.execute("scene.speed", &json!({ "value": 9.0 })).is_err());
@@ -66,6 +62,10 @@ fn shot_fields_are_validated_and_reset_by_unset() {
     let before = super::observe(&s);
     let e = s.execute("shot.set", &json!({"strict":true,"key":"k11","set":{"rate":1.25},"unset":["tMax",3]})).unwrap_err();
     assert!(e.to_string().contains("unset[1]"));
+    assert_eq!(super::observe(&s), before);
+    let before = super::observe(&s);
+    let patch = json!({"key":"k11", "set":{"rate":3.0}, "unset":["unknown"]});
+    assert!(s.execute("shot.set", &patch).is_err());
     assert_eq!(super::observe(&s), before);
     assert!(s.execute("shot.set", &json!({ "key": "k11", "set": { "rate": 50.0 } })).is_err());
     s.execute("shot.set", &json!({ "key": "k11", "set": { "tMax": null } })).unwrap();
@@ -97,16 +97,13 @@ fn the_first_camera_edit_converts_to_keys_in_one_undo_step_and_persists() {
     assert_ne!(keys[1].pos, [5.0, 10.0, 30.0], "the key at the playhead moved");
     assert_eq!(keys[0].pos, [0.0, 10.0, 40.0], "the others are as authored");
     assert_eq!(cam.drift, Some([0.1, 0.0, 0.0]));
-    // Saved, reopened: still there.
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("c.lys");
     s.execute("file.save_as", &json!({ "path": out })).unwrap();
     let mut s2 = Session::new();
     s2.execute("file.open", &json!({ "path": out })).unwrap();
     assert_eq!(s2.doc().unwrap().stage.as_ref().unwrap().shots.as_ref().unwrap()["k6"].cam.as_ref().unwrap().mode, "keys");
-    // A second edit needs no samples and edits the nearest key.
     s.execute("camera.edit", &json!({ "key": "k6", "op": "dolly", "delta": -200.0, "playhead": 7.0 })).unwrap();
-    // Reset to Authored removes the override; an empty stage.json is not written.
     s.execute("camera.reset", &json!({ "key": "k6" })).unwrap();
     assert!(stage(&s).shots.as_ref().is_none_or(|m| m.get("k6").is_none_or(|o| o.cam.is_none())));
 }
@@ -114,7 +111,6 @@ fn the_first_camera_edit_converts_to_keys_in_one_undo_step_and_persists() {
 #[test]
 fn a_drag_starts_from_what_the_stage_shows_and_leaves_the_camera_where_it_was_let_go() {
     let mut s = opened();
-    // Between two keys: a key is made at the playhead from the interpolated view, and moved.
     s.execute("camera.edit", &json!({ "key": "k6", "op": "orbit", "dx": 0.0, "dy": 0.0, "playhead": 4.0, "authored": authored() })).unwrap();
     let cam = stage(&s).shots.unwrap()["k6"].cam.clone().unwrap();
     let keys = cam.keys.unwrap();
@@ -127,7 +123,6 @@ fn a_drag_starts_from_what_the_stage_shows_and_leaves_the_camera_where_it_was_le
         assert!((keys[2].pos[i] - shown[i]).abs() < 0.01, "a zero drag leaves the camera as shown: {:?} vs {:?}", keys[2].pos, shown);
     }
     assert_eq!(cam.drift, Some([0.1, 0.0, 0.0]), "later keys remain, so the authored push-in is untouched");
-    // At the end of the shot the camera stays where it is let go, with no push-in.
     s.execute("camera.edit", &json!({ "key": "k6", "op": "orbit", "dx": 50.0, "dy": 0.0, "playhead": 9.0 })).unwrap();
     let cam = stage(&s).shots.unwrap()["k6"].cam.clone().unwrap();
     assert_eq!(cam.drift, None);
@@ -184,7 +179,6 @@ fn a_new_empty_shot_after_shot_3_gives_32_shots_and_31_slides() {
     assert_eq!(slides[3].layout, "ct");
     assert_eq!(slides[3].blocks[0].title.as_deref(), Some(""));
     assert!(s.take_requests().iter().any(|r| matches!(r, Request::Reload)));
-    // Undo takes the shot, the slide and the order away together.
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(s.doc().unwrap().stage.as_ref().is_none_or(|st| st.order.is_none()));
     assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides.len(), slides_before);
@@ -201,7 +195,6 @@ fn continue_duplicate_delete_and_move_keep_slides_and_shots_in_step() {
     assert_eq!(st.shots.as_ref().unwrap()[&c].same, Some(true));
     assert_eq!(st.shots.as_ref().unwrap()[&c].base.as_deref(), Some("k6"));
     assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides.len(), n0, "no new card");
-    // Duplicate the card of k6 (its group now has the continuation too only after a reload, so use k8).
     let d = s.execute("shot.duplicate", &json!({ "key": "k8" })).unwrap();
     assert_eq!(d["keys"].as_array().unwrap().len(), 1);
     assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides.len(), n0 + 1);
@@ -211,7 +204,6 @@ fn continue_duplicate_delete_and_move_keep_slides_and_shots_in_step() {
     uniq.sort();
     uniq.dedup();
     assert_eq!(ids.len(), uniq.len(), "the copy has fresh block ids");
-    // Move card 9 to the front, then delete a shot.
     s.execute("shot.move", &json!({ "key": "k9", "to": 0 })).unwrap();
     assert_eq!(stage(&s).order.unwrap()[0], "k9");
     let n1 = s.doc().unwrap().text.as_ref().unwrap().slides.len();
@@ -284,7 +276,6 @@ fn joining_a_slide_drops_its_card_text_and_undo_restores_it() {
 fn camera_path_replaces_the_whole_camera_without_sampling_and_is_one_undo_step() {
     let mut s = opened();
     let before = steps(&mut s);
-    // No `authored` samples, and the shot has no camera of its own yet.
     s.execute(
         "camera.path",
         &json!({ "key": "k6", "keys": [
@@ -299,10 +290,8 @@ fn camera_path_replaces_the_whole_camera_without_sampling_and_is_one_undo_step()
     assert_eq!(cam.drift, None, "no authored drift carries over");
     assert_eq!(cam.keys.unwrap().iter().map(|k| k.t).collect::<Vec<_>>(), [0.0, 10.0], "sorted by time");
     assert_eq!(o.shift, Some(0.2));
-    // Replacing it again keeps the field of view and shift unless asked.
     s.execute("camera.path", &json!({ "key": "k6", "keys": [{ "t": 0.0, "pos": [0.0, 0.0, 20.0], "target": [0.0, 0.0, 0.0] }] })).unwrap();
     assert_eq!(stage(&s).shots.unwrap()["k6"].shift, Some(0.2));
-    // Bad input changes nothing.
     assert!(s.execute("camera.path", &json!({ "key": "k6", "keys": [] })).is_err());
     assert!(s.execute("camera.path", &json!({ "key": "k6", "keys": [{ "t": 0.0, "pos": [0.0, 0.0], "target": [0.0, 0.0, 0.0] }] })).is_err());
     assert!(s.execute("camera.path", &json!({ "key": "k6", "keys": [{ "t": 1.0, "pos": [0.0, 0.0, 0.0], "target": [1.0, 1.0, 1.0] }, { "t": 1.01, "pos": [0.0, 0.0, 0.0], "target": [1.0, 1.0, 1.0] }] })).is_err());
@@ -327,7 +316,6 @@ fn delete_on_a_selected_label_hides_an_authored_one_and_removes_an_added_one() {
     s.execute("edit.delete", &json!({})).unwrap();
     assert!(stage(&s).add_labels.is_none_or(|l| l.is_empty()));
 
-    // A block and a label together go, and come back, as one step.
     let blocks = |s: &Session| s.doc().unwrap().text.as_ref().unwrap().slides[6].blocks.len();
     let n = blocks(&s);
     s.execute("select.set", &json!({ "targets": [{ "kind": "block", "slide": 6, "block": 0 }, { "kind": "label", "id": "0:support" }] })).unwrap();
@@ -338,7 +326,6 @@ fn delete_on_a_selected_label_hides_an_authored_one_and_removes_an_added_one() {
     assert_eq!(blocks(&s), n);
     assert!(stage(&s).labels.is_none());
 
-    // Nothing that Delete removes: no error.
     s.execute("select.set", &json!({ "targets": [{ "kind": "scene" }] })).unwrap();
     s.execute("edit.delete", &json!({})).unwrap();
 }
@@ -348,7 +335,6 @@ fn a_new_slide_from_a_layout_is_dressed_like_the_deck_and_becomes_current() {
     let mut s = opened();
     let uid = s.doc().unwrap().uid;
     s.stage_nav(uid, 2);
-    // Every paragraph in the deck is given one colour, and a single title another.
     let t = s.doc().unwrap().text.as_ref().unwrap();
     let texts: Vec<(usize, usize)> = t
         .slides
@@ -377,7 +363,6 @@ fn a_new_slide_from_a_layout_is_dressed_like_the_deck_and_becomes_current() {
     let heading = slide.blocks.iter().find(|b| b.title.is_some()).unwrap();
     assert!(heading.style.is_none(), "a look only one title has is not");
 
-    // A two-column card stays two columns when it is moved to another corner.
     let card = d.live.shots[3].card;
     s.execute("card.layout", &json!({ "slide": card, "anchor": "bottom-left" })).unwrap();
     assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides[card].layout, "lb cols");
@@ -396,7 +381,6 @@ fn slides_can_be_copied_cut_pasted_and_handled_several_at_once() {
         |sl: &lythos_model::Slide| serde_json::to_string(&sl.blocks.iter().map(|b| (&b.title, &b.text, &b.html)).collect::<Vec<_>>()).unwrap();
     let before = slides(&s);
     let n = before.len();
-    // Copy changes nothing; paste puts both after the card asked for, with their shots.
     let text = s.execute("shot.copy", &json!({ "keys": ["k8", "k9"] })).unwrap()["text"].as_str().unwrap().to_owned();
     assert_eq!(slides(&s), before);
     let made = s.execute("shot.paste", &json!({ "after": "k12" })).unwrap();
@@ -409,7 +393,6 @@ fn slides_can_be_copied_cut_pasted_and_handled_several_at_once() {
     assert_eq!(stage(&s).shots.unwrap()[made[0]].base.as_deref(), Some("k8"), "it shows the same scene");
     assert_eq!(title(&slides(&s)[12]), title(&before[7]));
 
-    // Cut takes them away and the clipboard brings them back, scene and all.
     s.execute("shot.cut", &json!({ "keys": made })).unwrap();
     assert_eq!(slides(&s).len(), n);
     let again = s.execute("shot.paste", &json!({})).unwrap();
@@ -418,7 +401,6 @@ fn slides_can_be_copied_cut_pasted_and_handled_several_at_once() {
     s.execute("shot.delete", &json!({ "keys": again["keys"] })).unwrap();
     assert_eq!(slides(&s).len(), n);
 
-    // Several move together, hide together and duplicate together.
     s.execute("shot.move", &json!({ "keys": ["k20", "k22"], "to": 0 })).unwrap();
     assert_eq!(stage(&s).order.unwrap()[..2], ["k20", "k22"]);
     assert_eq!((title(&slides(&s)[0]), title(&slides(&s)[1])), (title(&before[19]), title(&before[21])));
@@ -427,7 +409,6 @@ fn slides_can_be_copied_cut_pasted_and_handled_several_at_once() {
     s.execute("shot.duplicate", &json!({ "keys": ["k20", "k22"] })).unwrap();
     assert_eq!(slides(&s).len(), n + 2);
 
-    // Into another deck: the words arrive, over an empty scene.
     let mut other = Session::new();
     other.execute("file.new", &json!({})).unwrap();
     let uid = other.doc().unwrap().uid;
@@ -469,7 +450,7 @@ fn typed_camera_previews_and_json_commits_share_one_plan() {
     assert_eq!(typed.doc().unwrap().selection, legacy.doc().unwrap().selection);
     assert_eq!(typed.pending_requests(), legacy.pending_requests());
     let after = super::observe(&typed);
-    assert!(matches!(edit.execute(&mut typed, context), Err(EngineError::Stale)));
+    assert!(matches!(typed.execute_typed(context, Command::CameraEdit(edit)), Err(EngineError::Stale)));
     assert!(typed.execute("camera.edit", &json!({"op":"set","key":"k6","index":999,"pos":[1,2,3]})).is_err());
     assert_eq!(super::observe(&typed), after);
 }

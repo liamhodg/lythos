@@ -1,6 +1,3 @@
-//! The bottom strip when it is not showing notes: one play/pause button. The deck just goes or
-//! it does not; there is no track to seek on and no clock.
-
 use egui::{Rect, Sense, Stroke, Ui, pos2, vec2};
 use lythos_chrome::theme::{self, Tokens};
 

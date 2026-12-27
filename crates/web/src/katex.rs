@@ -1,13 +1,7 @@
-//! KaTeX as shipped with Lythos: the script the stage page loads on first use, and the stylesheet
-//! a deck carries once it holds an equation.
-
-/// The typesetter, loaded into the stage page as `/__lys/katex.min.js`.
 pub const KATEX_JS: &str = include_str!("../assets/katex.min.js");
 
-/// The name the stylesheet has inside a deck.
 pub const CSS_PATH: &str = "katex.css";
 
-/// One font face of the stylesheet.
 struct Face {
     /// Family without the `KaTeX_` prefix, as it appears in rendered class names and `font-family`.
     family: &'static str,
@@ -48,7 +42,6 @@ const FACES: &[Face] = &[
     face!("Typewriter", "normal", "normal", "KaTeX_Typewriter-Regular.woff2", Some("mathtt")),
 ];
 
-/// KaTeX's layout rules, without the `@font-face` blocks and without the fonts' files.
 const RULES: &str = include_str!("../assets/katex-rules.css");
 
 /// The stylesheet for a deck whose equations' rendered HTML is `rendered`: the always-present
@@ -78,8 +71,6 @@ pub fn stylesheet<'a>(rendered: impl IntoIterator<Item = &'a str>) -> String {
     out
 }
 
-/// The families a stylesheet already holds, by name, so a later render can tell whether it needs
-/// more: the optional ones whose class occurs in `rendered` but whose face is missing from `css`.
 pub fn missing_families(css: &str, rendered: &str) -> bool {
     FACES.iter().any(|f| f.optional.is_some_and(|c| rendered.contains(c)) && !css.contains(&format!("font-family:'KaTeX_{}'", f.family)))
 }

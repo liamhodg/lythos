@@ -6,12 +6,9 @@ use serde_json::{Map, Value};
 type Extra = Map<String, Value>;
 type Vec3 = [f64; 3];
 
-/// `stage.json`: everything Lythos adds about the 3D side.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StageData {
-    /// Schema version.
     pub lythos: u32,
-    /// Reference stage, default 1600 x 900.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<StageSize>,
     /// Multiplier on the authored speed, 0.25 to 3.
@@ -23,17 +20,14 @@ pub struct StageData {
     /// Shot keys in playback order; absent means the engine order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<Vec<String>>,
-    /// Scene objects taken out of the deck: no shot shows them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shots: Option<IndexMap<String, ShotOverride>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<IndexMap<String, LabelOverride>>,
-    /// LaTeX macros: name to expansion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macros: Option<IndexMap<String, String>>,
-    /// CSS variables set on `<html>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vars: Option<IndexMap<String, String>>,
     #[serde(rename = "addLabels", default, skip_serializing_if = "Option::is_none")]
@@ -101,7 +95,6 @@ impl StageData {
         }
     }
 
-    /// True when nothing but the schema version remains.
     pub fn is_empty(&self) -> bool {
         let mut c = self.clone();
         c.prune();
@@ -124,7 +117,6 @@ pub struct CamKey {
     pub t: f64,
     pub pos: Vec3,
     pub target: Vec3,
-    /// `smooth` or `linear`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ease: Option<String>,
 }
@@ -133,7 +125,6 @@ pub struct CamKey {
 pub struct CamOverride {
     #[serde(flatten)]
     pub extra: Extra,
-    /// `authored` or `keys`.
     pub mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys: Option<Vec<CamKey>>,
@@ -155,7 +146,6 @@ pub struct Travel {
     pub lift: Option<f64>,
 }
 
-/// Overrides for one shot; an absent field means "as the engine authored it".
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ShotOverride {
     /// For shots created in Lythos: the engine shot to copy, or `$empty`.
@@ -188,7 +178,6 @@ pub struct ShotOverride {
     pub travel: Option<Travel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poster: Option<f64>,
-    /// Skipped when stepping through the deck; the card stays in the file and in the panel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
     #[serde(flatten)]

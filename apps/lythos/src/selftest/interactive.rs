@@ -1,5 +1,3 @@
-//! Repeatable timings through the actual editor and stage. The host observes
-//! new frame generations and render replies, not physical display scan-out.
 use super::{Run, jank::distribution};
 use lythos_ui::{LythosApp, equation::Status};
 use serde_json::json;
@@ -132,7 +130,6 @@ pub(super) fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Conte
                     return finish(app, run, ctx, "final equation rejected");
                 }
                 app.close_latex();
-                // All repeated saves target a new file inside the scenario directory.
                 let destination = run.dir.join("measure.lys");
                 if destination.exists() || app.run("file.save_as", json!({"path":destination})).is_none() {
                     return finish(app, run, ctx, "could not create test copy");

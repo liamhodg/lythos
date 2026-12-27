@@ -1,6 +1,3 @@
-//! File > Import: an existing slide deck becomes a new deck, built by the agent. Lythos draws each
-//! page of the PDF as a picture, opens a new deck and gives the agent both with a fixed request.
-
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -12,28 +9,23 @@ use crate::toast::Toast;
 
 const PROMPT: &str = include_str!("import_prompt.md");
 
-/// Asked when the agent first says it has finished, so that no picture is left behind unnoticed.
 const AUDIT: &str = "Before you finish, check the pictures. Open every page picture of the source with view_image, those you have not opened and the first and last pages above all. List every picture on every page: photographs and portraits, logos, QR codes, screenshots, figures, plots and diagrams. For each, look at your slide and confirm it is there, or that an animation shows everything it showed. Put any that is missing on its slide now with add_picture and a box, then check the slide. Finish with that list, saying for each picture \"kept\" or what animation replaces it.";
 
-/// A deck whose pages are being drawn.
 pub(crate) struct Importing {
     name: String,
     source: PathBuf,
     workspace: tempfile::TempDir,
-    /// What `file.new` is given.
     template: Value,
     rx: Receiver<Result<Vec<PathBuf>, String>>,
 }
 
 impl LythosApp {
-    /// File > Import, once a template is chosen: choose a PDF of a slide deck.
     pub fn import_with_picker(&mut self, template: Value) {
         if let Some(path) = self.services.pick_import.as_mut().and_then(|pick| pick()) {
             self.import_deck(&path, template);
         }
     }
 
-    /// Start importing `path`; `import_pump` carries on when its pages are drawn.
     pub fn import_deck(&mut self, path: &Path, template: Value) {
         let name = path.file_name().map_or_else(|| "deck.pdf".to_owned(), |n| n.to_string_lossy().into_owned());
         let extension = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -79,7 +71,6 @@ impl LythosApp {
         self.importing = Some(Importing { name, source, workspace, template, rx });
     }
 
-    /// When the pages are drawn: a new deck, and the agent asked to fill it.
     pub(crate) fn import_pump(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.importing else { return };
         let outcome = match job.rx.try_recv() {
@@ -113,7 +104,6 @@ impl LythosApp {
     }
 }
 
-/// The fixed request, with this deck's particulars.
 fn request(name: &str, source: &Path, pages: &[PathBuf]) -> String {
     let folder = pages.first().and_then(|p| p.parent()).unwrap_or(source);
     let last = pages.last().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

@@ -1,6 +1,3 @@
-//! Editability levels: Lythos decides what it can edit from what the archive
-//! contains, and the status bar shows the level.
-
 use crate::DeckText;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,12 +23,9 @@ impl Level {
     }
 }
 
-/// Which of the two engine hook anchors were found.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Anchors {
-    /// `^\s*(var|const|let) NSH = shots\.length;`
     pub pre: bool,
-    /// `^\s*(var|const|let) m0 = /shot-`
     pub post: bool,
 }
 
@@ -65,14 +59,12 @@ pub(crate) fn ordered_anchors(js: &str) -> Option<(usize, usize)> {
     pre.zip(post).filter(|(pre, post)| pre < post)
 }
 
-/// Decide the level from the members that matter. `app_js` is the text of `app.js`.
 pub fn classify(has_index: bool, text_json: Option<&str>, app_js: Option<&str>, has_main_js: bool, has_package_json: bool) -> Level {
     let has_cards = has_index && text_json.is_some_and(|t| DeckText::parse(t).is_ok());
     Level::from_members(has_cards, app_js, has_main_js, has_package_json)
 }
 
 impl Level {
-    /// Classify an archive when the page and parsed text are already available.
     pub fn from_members(has_cards: bool, app_js: Option<&str>, has_main_js: bool, has_package_json: bool) -> Self {
         if !has_cards {
             return Level::PlayOnly;

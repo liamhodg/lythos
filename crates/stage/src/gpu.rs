@@ -1,8 +1,4 @@
-//! Frames that stay on the GPU. Chromium paints into an IOSurface and hands it over; it is
-//! copied, GPU to GPU, into a texture of ours that the interface draws directly. No pixel
-//! crosses to main memory unless something asks for the picture (a screenshot, the show's hold).
-//!
-//! macOS only. Elsewhere, and with `LYTHOS_CPU_FRAMES` set, pages paint into a CPU buffer.
+//! On macOS, copy the IOSurface before Chromium reclaims it. `LYTHOS_CPU_FRAMES` forces a CPU buffer.
 
 use std::sync::{Arc, Mutex};
 
@@ -10,7 +6,6 @@ use lythos_ui::wgpu;
 
 use crate::osr::FrameBuf;
 
-/// The device the interface draws with.
 #[derive(Clone)]
 pub struct Gpu {
     pub device: wgpu::Device,
@@ -18,7 +13,6 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    /// Whether shared frames can be received on this device.
     pub fn supported(&self) -> bool {
         imp::supported(&self.device)
     }
@@ -42,7 +36,6 @@ impl<T> Frames<T> {
 
     #[cfg(any(target_os = "macos", test))]
     fn target(&mut self, allocate: impl FnOnce() -> T) -> &T {
-        // Reuse a single texture until a paint would overwrite an unseen one.
         if self.received != self.displayed {
             std::mem::swap(&mut self.latest, &mut self.previous);
         }
@@ -87,7 +80,6 @@ impl GpuFrame {
     }
 
     #[cfg(target_os = "macos")]
-    /// Our texture for frames of this size, made again when the size changes.
     fn target(&mut self, w: u32, h: u32) -> wgpu::Texture {
         if self.frames.latest.as_ref().is_some_and(|t| t.width() != w || t.height() != h) {
             // A frame of the old size must never reappear after a resize.
@@ -127,7 +119,6 @@ impl GpuFrame {
         }
     }
 
-    /// Bring `buf` up to date with the texture, for the callers that need the pixels themselves.
     pub fn read_back(&self, buf: &mut FrameBuf) {
         let Some((generation, texture)) = self.current().filter(|(g, _)| *g != buf.generation) else { return };
         let (w, h) = (texture.width(), texture.height());
@@ -198,7 +189,6 @@ mod imp {
         frame.take(&source, w, h);
     }
 
-    /// The IOSurface as a wgpu texture, sharing its memory.
     #[allow(unsafe_code)]
     fn import(device: &wgpu::Device, surface: *mut c_void, (w, h): (u32, u32)) -> Option<wgpu::Texture> {
         let surface = NonNull::new(surface.cast::<IOSurfaceRef>())?;
@@ -255,8 +245,6 @@ mod tests {
     use super::Frames;
     use std::cell::Cell;
 
-    // Give each fake texture a pixel identifying the paint that last wrote it.
-    // A correct generation alone would not catch an overwritten texture.
     fn paint(frames: &mut Frames<Cell<u64>>, pixel: u64) {
         frames.target(Cell::default).set(pixel);
     }

@@ -1,19 +1,4 @@
-/**
- * @fileoverview Lythos editor-only stage bridge (`/__lys/shim.js`).
- *
- * Injected dynamically by `lythos-stage`'s `lys://` scheme handler into `index.html`; never saved
- * into user `.lys` archives.
- *
- * @namespace window.__lysShim
- *
- * Bidirectional Protocol:
- * - Rust -> JS: `window.__lysShim.recv(msg)` dispatched via CEF `execute_java_script` for ops such
- *   as `goto`, `time`, `play`, `block.set`, `card.set`, `stage.set`, `edit.*`, `exec`, `tex.render`,
- *   `cam.sample`, `cam.get`, `cam.preview`, `cam.frame`, `label.pick`, `label.offset`, and `settle`.
- * - JS -> Rust: `POST /__lys/msg` intercepted by the `lys://` scheme handler to report `ready`,
- *   `rects`, `time`, `nav`, `text.input`, `sel.state`, `edit.*`, `tex.result`, `cam.*`, `settled`,
- *   and runtime `error` events.
- */
+// Editor-only bridge. The host calls __lysShim.recv and receives events at /__lys/msg.
 (function () {
   if (window.__lysShim) return;
   var qs = new URLSearchParams(location.search);
@@ -22,8 +7,7 @@
   var last = { rects: '', time: '', nav: -1 };
   var ready = false;
 
-  // XMLHttpRequest, not fetch: Chromium hands a custom-scheme handler an XHR body as bytes, but a
-  // fetch body as a data pipe the handler cannot read.
+  // CEF exposes XHR bodies as bytes. A fetch body arrives as an unreadable data pipe.
   function post(m) {
     m.page = pageId;
     try {
@@ -40,8 +24,6 @@
     post({ op: 'error', message: String((e.reason && e.reason.message) || e.reason), source: '', line: 0 });
   });
 
-  /* Fullscreen belongs to the host: the deck's own button and F key ask for it, the host makes the
-     window fullscreen and says so with fs.state. */
   var fsOn = false;
   try {
     Element.prototype.requestFullscreen = function () { post({ op: 'fullscreen', on: true }); return Promise.resolve(); };
@@ -49,9 +31,7 @@
     Object.defineProperty(document, 'fullscreenElement', { get: function () { return fsOn ? document.documentElement : null; }, configurable: true });
   } catch (e) {}
 
-  /* Slide Show > Options: the deck's controls and progress bar, and whether a click advances.
-     A click on the stage or on the deck's own buttons advances only while a show is running
-     (`click: true`); editing never advances, whatever the pointer does. */
+  // Only presentations allow clicks to advance the deck.
   var clicksOn = false;
   ['click', 'dblclick', 'auxclick', 'mouseup', 'pointerup'].forEach(function (t) {
     window.addEventListener(t, function (e) {
@@ -69,11 +49,9 @@
     document.documentElement.classList.toggle('lys-show', m.show === true);
   }
 
-  /* Label ids before the deck carries lythos.js: the engine reports every string it looks up
-     (window.__SEEN), and a label's id is "<n>:<original text>". */
+  // Before lythos.js is installed, derive stable label IDs from the original text and lookup order.
   var seen = [], sealed = false, byShot = {}, drawnSent = '', drawnAt = 0;
-  // After the labels have their ids the list stops growing (plots look strings up every frame);
-  // `drawn` keeps what the current shot is showing, for the editor of plot and label text.
+  // Plots repeat lookups every frame. Track visible labels separately once IDs are assigned.
   function record(s) {
     var f = window.__film, k = f ? f.cur : -1;
     (byShot[k] = byShot[k] || {})[s] = 1;
@@ -163,7 +141,6 @@
     var out = { op: 'rects', shot: f ? f.cur : 0, card: null, blocks: [], labels: [], inset: null, ctl: [] };
     if (card) {
       out.card = { slide: +card.dataset.s, rect: box(card) };
-      // The card's flow blocks, then its freely placed ones, which sit in a second section on top.
       var secs = Array.prototype.slice.call(document.querySelectorAll('.card.on[data-s="' + card.dataset.s + '"]'));
       if (secs.indexOf(card) < 0) secs.unshift(card);
       secs.forEach(function (sec) {
@@ -205,15 +182,12 @@
     var f = film();
     hookSeen();
     if (holdT !== null && lys()) {
-      // Paused: the animation stays exactly where it is. Going to another shot starts it from
-      // that shot's beginning, still paused.
       if (f && f.cur !== holdShot) { holdShot = f.cur; holdT = lys().t; holdP = lys().phase; }
       lys().t = holdT; lys().phase = holdP;
     }
     if (f) {
       if (!ready && lys()) { ready = true; sendReady(); }
       var r = collectRects();
-      // Post only when something moved by a quarter pixel or more.
       var sig = JSON.stringify(r, function (k, v) { return typeof v === 'number' ? round(v) : v; });
       if (!same(sig, last.rects)) { last.rects = sig; post(r); }
       if (f.cur !== last.nav) {
@@ -271,10 +245,7 @@
     return runs;
   }
 
-  /* The page's clock, which can be stopped. Pictures of a moment must not depend on how long the
-     browser took to draw the frames that settle it, so a settle freezes `performance.now` (the
-     animation clock reads it) and jumps once more on the last frame, when no time can pass. Only
-     pages made for pictures settle; the next settle thaws the clock first. */
+  // Freeze the clock during capture so rendering latency cannot change the animation time.
   var realNow = performance.now.bind(performance), frozenNow = null;
   performance.now = function () { return frozenNow === null ? realNow() : frozenNow; };
 
@@ -285,8 +256,7 @@
     f.jump(m.shot, m.t);
     var frames = 0;
     var done = function () {
-      // A mark in the corner whose colour says which settle this is: the host takes a picture only
-      // once it shows the mark, so a frame the browser delivered late cannot pass for this one.
+      // Match the corner colour to the settle request to reject late frames.
       try {
         var old = document.getElementById('lys-settle-mark');
         if (old) old.remove();
@@ -297,8 +267,7 @@
       } catch (e) {}
       post({ op: 'settled', id: m.id, shot: m.shot, texts: textRuns() });
     };
-    // Cards and their text fade in over about a second (CSS transitions with delays); a capture
-    // taken four frames after the jump would show the empty shot. Run them to their end state.
+    // Finish delayed fades before capture or the shot can appear empty.
     var finish = function () {
       try { document.getAnimations().forEach(function (a) { try { a.finish(); } catch (e) {} }); } catch (e) {}
     };
@@ -313,8 +282,6 @@
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(go); else go();
   }
 
-  /* In the editor an empty box says what it is for, so there is something to click. A show, and
-     the saved deck in a browser, have none of this. */
   var emptyStyle = document.createElement('style');
   emptyStyle.textContent =
     'html.lys-edit:not(.lys-show) .card [data-lys-empty]:empty::before{content:attr(data-lys-empty);opacity:.35}' +
@@ -324,7 +291,6 @@
     // Hidden cards are only see-through; an iframe in one must not swallow the shown card's clicks.
     '.card:not(.on),.card:not(.on) *{pointer-events:none!important}';
   document.documentElement.appendChild(emptyStyle);
-  // Only the page being edited: exports and thumbnails photograph their own pages.
   document.documentElement.classList.toggle('lys-edit', role === 'live');
 
   function setRole(r) {
@@ -338,14 +304,11 @@
   }
 
 
-  // ---------------------------------------------------------------- in-place text editing
-
   var edit = null; // { el (the editable element), root (the block), slide, block, plain, html }
 
   function findBlock(slide, block) {
     var el = document.querySelector('[data-lys="' + slide + '.' + block + '"]');
     if (el) return el;
-    // A deck still on its own loader: the card's children are its blocks, in order.
     var card = document.querySelector('.card[data-s="' + slide + '"]:not(.free)');
     return card && card.children[block] ? card.children[block] : null;
   }
@@ -357,15 +320,12 @@
     return false;
   }
 
-  /* The elements of a box that carry text of their own, in document order. */
   function textChildren(root) {
     var all = [root].concat(Array.prototype.slice.call(root.querySelectorAll('*')));
     return all.filter(hasOwnText);
   }
 
-  /* An inline element (a span, b, em, a) is part of a line of text, not a place to edit on its
-     own: the editable element is the block the line sits in, so every word of the line can be
-     selected and a drag does not stop at the edge of a span. */
+  // Edit the whole line so selections can cross inline spans.
   function lineHost(el, root) {
     var n = el;
     while (n !== root && n.parentElement && getComputedStyle(n).display === 'inline') n = n.parentElement;
@@ -378,7 +338,6 @@
     return out;
   }
 
-  /* The block's markup as the deck stores it: nothing the runtime or the editor added. */
   function strip(n) {
     if (n.nodeType !== 1) return;
     ['data-lys', 'data-lys-empty', 'contenteditable', 'spellcheck'].forEach(function (a) { n.removeAttribute(a); });
@@ -415,7 +374,6 @@
     el.removeAttribute('spellcheck');
   }
 
-  /* Tab in a box moves to the next text-bearing element; past the last it hands over to the host. */
   function tabWithin(forward) {
     if (!edit) return;
     if (!edit.html) { post({ op: 'edit.neighbour', forward: forward }); return; }
@@ -434,14 +392,12 @@
     reportSel();
   }
 
-  /* The editable line (block-level element holding text) a node is in. */
   function lineOf(node) {
     var n = node && node.nodeType === 1 ? node : node && node.parentElement;
     return n && edit ? lineHost(n, edit.root) : null;
   }
 
-  /* In a box, typing and deleting stay inside one line: a deletion across lines, or one that
-     would join a line to its neighbour, is refused so the box's layout stays as authored. */
+  // Prevent deletions from merging separate parts of a box.
   function breaksStructure(e) {
     if (!edit || !edit.html) return false;
     var sel = getSelection();
@@ -460,8 +416,7 @@
     return r.toString() === '';
   }
 
-  // These run in the capture phase and were registered before the deck's own script, so they
-  // see events first: while a block is being edited the deck must not navigate or advance.
+  // Capture events before the deck can navigate during editing.
   ['keydown', 'keyup', 'keypress'].forEach(function (t) {
     window.addEventListener(t, function (e) {
       if (!edit) return;
@@ -472,8 +427,7 @@
         return;
       }
       if (e.key === 'Enter' && inEdit(e.target)) {
-        // The embedded browser delivers a key as a key-down and a separate character event, so
-        // the character's default action is stopped too, not just the key-down's.
+        // CEF sends a separate character event even after a cancelled keydown.
         e.preventDefault();
         if (t === 'keydown') {
           if (edit.plain) post({ op: 'edit.commit' });
@@ -482,7 +436,6 @@
       }
     }, true);
   });
-  /* A link in a deck goes nowhere: not to the browser, not to another app. */
   ['click', 'auxclick'].forEach(function (t) {
     document.addEventListener(t, function (e) {
       var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
@@ -496,7 +449,6 @@
     }, true);
   });
   document.addEventListener('beforeinput', function (e) {
-    // The editor owns undo: one step per edit session, not the page's own history.
     if (edit && (e.inputType === 'historyUndo' || e.inputType === 'historyRedo')) e.preventDefault();
     else if (breaksStructure(e)) e.preventDefault();
   }, true);
@@ -532,7 +484,6 @@
     out.sub = !!closestIn(node, ['sub']);
     out.sup = !!closestIn(node, ['sup']);
     out.maths = !!inMaths(node);
-    // At a bare caret the marks are what the next typed text will get.
     if (sel.isCollapsed && !edit.plain) Object.keys(TYPING).forEach(function (k) { out[k] = document.queryCommandState(TYPING[k]); });
     out.strike = out.strike || !!closestIn(node, ['strike']) && !sel.isCollapsed;
     out.bullets = !!closestIn(node, ['ul']);
@@ -548,8 +499,7 @@
     var el = edit.el;
     var html = edit.html ? cleanHtml(edit.root) : edit.plain ? el.textContent : cleanInner(el);
     edit.tooLarge = new TextEncoder().encode(html).length > 256 * 1024;
-    // Keep large drafts in the editable DOM. A notification must fit through the
-    // host's bounded message channel even when the pasted text itself cannot.
+    // Keep oversized drafts in the DOM and send only a notification to the host.
     var msg = { op: edit.tooLarge ? 'text.limit' : 'text.input',
       editId: edit.editId, slide: edit.slide, block: edit.block, sequence: ++edit.sequence };
     if (!edit.tooLarge) msg.html = html;
@@ -564,8 +514,6 @@
     return c.innerHTML;
   }
 
-  /* Typing $source$ makes inline maths: tell the host, which typesets it and answers with
-     edit.insertHtml. Not inside an equation, and only as the closing $ is typed. */
   function dollarCheck() {
     if (!edit || edit.plain) return;
     var sel = getSelection();
@@ -577,8 +525,7 @@
     if (m) post({ op: 'edit.dollar', tex: m[1], back: m[0].length });
   }
 
-  /* Insert typeset maths at the caret (or over the selection), first removing `back` characters
-     before the caret when the host is replacing typed $source$. */
+  // When replacing typed $source$, remove the preceding `back` characters first.
   function insertHtml(m) {
     if (!edit || edit.plain) return;
     var sel = getSelection();
@@ -616,8 +563,6 @@
     if (!root) { post({ op: 'edit.fail', editId: m.editId, slide: m.slide, block: m.block, reason: 'the block is not on the page' }); return; }
     var html = m.kind === 'html';
     var plain = m.kind === 'tag';
-    // The whole box is one editable element, so a selection can run across its lines, columns
-    // and spans; the guard on beforeinput keeps an edit from breaking its structure.
     var el = root;
     edit = { editId: m.editId, sequence: 0, el: el, root: root, slide: m.slide, block: m.block, plain: plain, html: html };
     makeEditable(el, plain);
@@ -639,7 +584,6 @@
     edit = null;
   }
 
-  /* Equations: KaTeX loads from the host the first time a render is asked for. */
   var texWaiting = null;
   function withKatex(cb) {
     if (window.katex) return cb(null);
@@ -673,8 +617,6 @@
   }
 
 
-  /* Camera editing. The host does the maths; the page reports what the
-     authored camera does and shows a camera the host is still dragging. */
   function vec(v) { return [v.x, v.y, v.z]; }
 
   function authoredCam(i) {
@@ -716,14 +658,12 @@
     });
   }
 
-  /* What the camera shows now. */
   function camGet(m) {
     var L = lys();
     if (!L) return;
     post({ op: 'cam.state', id: m.id, pos: vec(L.camera.position), target: vec(L.camTarget), fov: L.camera.fov });
   }
 
-  /* Show a camera while the host drags: playback holds and the page camera follows. */
   var preview = null;
   function camPreview(m) {
     var L = lys();
@@ -739,7 +679,6 @@
     L.phase = 2;
   }
 
-  /* The bounding spheres of the visible groups, for Frame Subject. */
   function camFrame(m) {
     var L = lys();
     if (!L) return;
@@ -778,7 +717,6 @@
     post({ op: 'label.picked', id: m.id, ok: true, local: [(w.x - g.position.x) / (sc.x || 1), 0, (w.z - g.position.z) / (sc.z || 1)] });
   }
 
-  /* Show a label at an offset while the host drags it. */
   function labelOffset(m) {
     var L = lys();
     if (!L) return;
@@ -789,8 +727,6 @@
   var LISTS = { bullets: 'insertUnorderedList', numbering: 'insertOrderedList' };
   var LIST_LOOK = { UL: 'margin: 0; padding-left: 1.3em; list-style: disc outside', OL: 'margin: 0; padding-left: 1.3em; list-style: decimal outside' };
 
-  /* Make the caret's line (or the selected lines) list items, or lines again. The list carries
-     its own look, the same one the deck stores. */
   function toggleList(command) {
     // The browser loses the caret's place when it rebuilds the line, so a mark travels with it.
     var sel = getSelection();
@@ -840,14 +776,12 @@
     }
   }
 
-  /* Enter in a list starts the next item; on an empty item it leaves the list. */
   function enterInList() {
     var sel = getSelection();
     var li = sel.rangeCount ? closestIn(sel.anchorNode, ['li']) : null;
     if (!li) return false;
     var list = li.parentNode;
     if (li.textContent === '' && li === list.lastElementChild) {
-      // Out of the list, onto a fresh line below it.
       var line = document.createElement('br');
       list.parentNode.insertBefore(line, list.nextSibling);
       li.remove();
@@ -870,14 +804,12 @@
     p.removeChild(node);
   }
 
-  /* Apply inline formatting or list commands to the active selection. */
   function exec(m) {
     if (!edit || edit.plain) return;
     var sel = getSelection();
     if (!sel.rangeCount) return;
     var r = sel.getRangeAt(0);
     if (LISTS[m.cmd]) { toggleList(LISTS[m.cmd]); return; }
-    // At a bare caret a mark applies to what is typed next, on the same line.
     if (r.collapsed && TYPING[m.cmd]) {
       document.execCommand('styleWithCSS', false, false);
       document.execCommand(TYPING[m.cmd]);
@@ -886,7 +818,6 @@
     }
     var kind = WRAP[m.cmd];
     if (!kind) return;
-    // With nothing selected a colour applies to what is typed next.
     if (r.collapsed && m.cmd === 'colour') {
       document.execCommand('styleWithCSS', false, true);
       document.execCommand('foreColor', false, m.value || getComputedStyle(edit.el).color);
@@ -903,7 +834,6 @@
       else if (kind === 'span.c') { w = document.createElement('span'); w.style.color = m.value || ''; }
       else w = document.createElement(kind);
       var picked = r.extractContents();
-      // The new colour replaces any the selected words already had.
       if (kind === 'span.c') Array.prototype.forEach.call(picked.querySelectorAll('[style], font[color]'), function (e) { e.style.color = ''; e.removeAttribute('color'); if (!e.getAttribute('style')) e.removeAttribute('style'); });
       w.appendChild(picked);
       r.insertNode(w);
@@ -958,7 +888,6 @@
       switch (m.op) {
         case 'goto': { var f = film(); if (!f) break; if (m.travel === false) f.jump(m.shot, m.t || 0); else f.go(m.shot); break; }
         case 'play': {
-          // Play or pause; resuming does not seek.
           var pl = lys(), fl = film();
           if (m.on === false && pl) { holdT = pl.t; holdP = pl.phase; holdShot = fl ? fl.cur : -1; } else holdT = null;
           break;
@@ -991,7 +920,6 @@
         case 'label.offset': labelOffset(m); break;
         case 'edit.insertHtml': insertHtml(m); break;
         default:
-          // Everything else is the deck runtime's: block.set, card.set, labels.set.
           if (window.LYS && typeof window.LYS.apply === 'function') window.LYS.apply(m);
           break;
       }

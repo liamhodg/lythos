@@ -1,7 +1,3 @@
-//! The command registry. Every action has a stable id and JSON parameters; the ribbon, shortcuts,
-//! the command search, the CLI, the control channel and MCP all run them through
-//! [`Session::execute`].
-
 pub mod block;
 pub mod edit;
 pub mod equation;
@@ -28,10 +24,9 @@ pub type Enabled = fn(&Session) -> std::result::Result<(), String>;
 pub struct CommandSpec {
     pub id: &'static str,
     pub label: &'static str,
-    /// Where it lives: `["Home", "Font"]` (ribbon tab and group) or `["Arrange"]` (menu).
     pub menu: &'static [&'static str],
     pub shortcut: Option<&'static str>,
-    /// The parameters as `describe` and `commands` show them, read by [`parse_params`]: `?` marks
+    /// Parameter help shown by the CLI and automation tools. `?` marks
     /// an optional key, a spaced ` | ` separates alternative sets of keys (so alternative values
     /// are written unspaced, `ms|null`), `(…)` is a remark and `→` starts the answer.
     pub params: &'static str,
@@ -78,7 +73,6 @@ pub fn always(_: &Session) -> std::result::Result<(), String> {
 pub fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no deck open".into())
 }
-/// A deck whose page has reported its shots.
 pub fn has_shots(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     if s.active().is_some_and(|d| !d.live.shots.is_empty()) {
@@ -98,11 +92,11 @@ macro_rules! cmd {
     ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
         $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: true }
     };
-    (query $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: false, undoable: false }
+    (query $($spec:tt)*) => {
+        $crate::cmd::CommandSpec { journal: false, undoable: false, ..$crate::cmd::cmd!($($spec)*) }
     };
-    (noundo $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: false }
+    (noundo $($spec:tt)*) => {
+        $crate::cmd::CommandSpec { undoable: false, ..$crate::cmd::cmd!($($spec)*) }
     };
 }
 pub(crate) use cmd;
@@ -130,102 +124,6 @@ pub fn find_command(id: &str) -> Option<&'static CommandSpec> {
     command_specs().iter().find(|c| c.id == id)
 }
 
-pub fn param_keys(doc: &str) -> std::result::Result<Vec<&str>, String> {
-    let mut keys = vec![];
-    for p in parse_params(doc)? {
-        if !keys.contains(&p.name) {
-            keys.push(p.name);
-        }
-    }
-    Ok(keys)
-}
-
-#[derive(Debug, PartialEq)]
-pub struct Param<'a> {
-    pub name: &'a str,
-    pub optional: bool,
-    /// What the doc says of it: its values, unit or remark (`rect|roundRect|…`, `[x,y,w,h] pt`).
-    pub about: &'a str,
-    /// An alternative to the parameter before it in the same object (`color? | none?`).
-    pub or: bool,
-    /// Which of the doc's alternative objects it belongs to: `{index} | {id}` puts id in object 1.
-    pub object: usize,
-}
-
-/// The top-level parameters of a params doc: `{preset, rect?: [x,y,w,h] pt} | {id}` gives preset,
-/// rect (optional, `[x,y,w,h] pt`) and id (in the second object). Text after `→` is the result
-/// and is skipped. Errs where the doc strays from that grammar.
-pub fn parse_params(doc: &str) -> std::result::Result<Vec<Param<'_>>, String> {
-    let doc = doc.split('→').next().unwrap_or_default();
-    let mut params: Vec<Param> = vec![];
-    let mut open: Vec<char> = vec![];
-    let mut expect_key = false;
-    let mut or = false;
-    let mut objects: usize = 0;
-    let mut about_from: Option<usize> = None;
-    let mut chars = doc.char_indices().peekable();
-    let mut prev = ' ';
-    fn end_about<'a>(doc: &'a str, params: &mut [Param<'a>], from: &mut Option<usize>, to: usize) {
-        if let (Some(f), Some(p)) = (from.take(), params.last_mut()) {
-            p.about = doc.get(f..to).unwrap_or_default().trim();
-        }
-    }
-    while let Some((i, c)) = chars.next() {
-        let in_object = open == ['{'];
-        match c {
-            '{' | '[' | '(' => {
-                open.push(c);
-                if open == ['{'] {
-                    expect_key = true;
-                    objects += 1;
-                    or = false;
-                }
-            }
-            '}' | ']' | ')' => {
-                if in_object {
-                    end_about(doc, &mut params, &mut about_from, i);
-                }
-                open.pop();
-            }
-            ',' if in_object => {
-                end_about(doc, &mut params, &mut about_from, i);
-                expect_key = true;
-            }
-            '|' if in_object && prev == ' ' && chars.peek().is_some_and(|(_, n)| *n == ' ') => {
-                end_about(doc, &mut params, &mut about_from, i);
-                expect_key = true;
-                or = true;
-            }
-            c if in_object && expect_key && (c.is_ascii_alphabetic() || c == '_') => {
-                let mut end = i + c.len_utf8();
-                while let Some((j, n)) = chars.peek().copied().filter(|(_, n)| n.is_ascii_alphanumeric() || *n == '_') {
-                    end = j + n.len_utf8();
-                    chars.next();
-                }
-                let after = doc.get(end..).unwrap_or_default();
-                let rest = after.trim_start_matches('?').trim_start();
-                let at = doc.len() - rest.len();
-                about_from = match rest.chars().next() {
-                    Some(':') => Some(at + 1),
-                    Some('(') => Some(at),
-                    Some(',' | '}' | '|') => None,
-                    _ => return Err(format!("`{}` is followed by `{}`", &doc[i..end], rest.chars().take(12).collect::<String>())),
-                };
-                params.push(Param { name: &doc[i..end], optional: after.starts_with('?'), about: "", or, object: objects.saturating_sub(1) });
-                or = false;
-                expect_key = false;
-            }
-            c if in_object && expect_key && !c.is_whitespace() => return Err(format!("expected a key at `{}`", &doc[i..])),
-            _ => {}
-        }
-        prev = c;
-    }
-    Ok(params)
-}
-
-// ---------- param helpers ----------
-
-/// Parameter error for command `cmd`.
 pub fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.to_owned(), msg: msg.into() }
 }
@@ -233,7 +131,6 @@ fn str_of<'a>(p: &'a Value, key: &str, cmd: &str) -> Result<&'a str> {
     str_param(p, key).ok_or_else(|| bad(cmd, format!("`{key}` is required")))
 }
 
-/// Generate a six-character suffix and try again if the deck already uses the ID.
 fn unique_id(prefix: &str, seed: u64, taken: impl Fn(&str) -> bool) -> String {
     const ALPHA: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut x = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) | 1;
@@ -253,9 +150,6 @@ fn unique_id(prefix: &str, seed: u64, taken: impl Fn(&str) -> bool) -> String {
 
 pub fn f64_param(p: &Value, key: &str) -> Option<f64> {
     p.get(key).and_then(Value::as_f64).filter(|v| v.is_finite())
-}
-pub fn f64_or(p: &Value, key: &str, default: f64) -> f64 {
-    f64_param(p, key).unwrap_or(default)
 }
 pub fn bool_param(p: &Value, key: &str) -> Option<bool> {
     p.get(key).and_then(Value::as_bool)
@@ -277,19 +171,9 @@ pub fn opt_usize_param(p: &Value, key: &str, cmd: &str) -> Result<Option<usize>>
         Some(v) => v.as_u64().and_then(|v| usize::try_from(v).ok()).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` is not a valid index: {v}"))),
     }
 }
-pub fn with_param(p: &Value, key: &str, v: Value) -> Value {
-    let mut m = p.as_object().cloned().unwrap_or_default();
-    m.insert(key.to_string(), v);
-    Value::Object(m)
-}
-
-/// Typed representation of the `{ set, unset }` property patch shared by block, style, shot, and
-/// 3D label mutation commands.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct SetUnset {
-    /// Key-value pairs to assign or overwrite.
     pub set: serde_json::Map<String, Value>,
-    /// Property keys to remove.
     pub unset: Vec<String>,
 }
 
@@ -310,7 +194,6 @@ impl SetUnset {
         Ok(Self::from_params(p))
     }
 
-    /// Extract `set` (JSON object) and `unset` (JSON array of strings) from command parameters.
     pub fn from_params(p: &Value) -> Self {
         let set = p.get("set").and_then(Value::as_object).cloned().unwrap_or_default();
         let unset =
@@ -318,7 +201,6 @@ impl SetUnset {
         Self { set, unset }
     }
 
-    /// True when neither `set` nor `unset` specifies any changes.
     pub fn is_empty(&self) -> bool {
         self.set.is_empty() && self.unset.is_empty()
     }
@@ -346,7 +228,6 @@ pub fn needs_arguments(params: &str) -> bool {
     fields.split(separator).any(|field| field.split(" | ").any(|alt| param_optional(alt) == Some(false)))
 }
 
-/// `Some(true)` when `alt` starts with an optional parameter name, `Some(false)` when required.
 fn param_optional(alt: &str) -> Option<bool> {
     let alt = alt.trim();
     if !alt.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
@@ -362,7 +243,6 @@ fn param_optional(alt: &str) -> Option<bool> {
     }
 }
 
-/// Base64 (standard alphabet) for binary payloads in JSON params and results.
 pub fn base64_encode(data: &[u8]) -> String {
     general_purpose::STANDARD.encode(data)
 }
@@ -411,7 +291,6 @@ mod tests {
         {
             assert_eq!(base64_encode(input.as_bytes()), expected);
         }
-        // The decoder accepts both alphabets, so pin the standard one explicitly.
         assert_eq!(base64_encode(&[0xfb, 0xff]), "+/8=");
         let all: Vec<u8> = (0..=255).cycle().take(513).collect();
         for len in 0..=all.len() {
@@ -467,8 +346,8 @@ mod tests {
         assert!(!needs_arguments("{} → [{id, label}]"));
         assert!(!needs_arguments("{title?, notes?} → properties"));
         assert!(!needs_arguments("{shots?: [index] | \"1-3,5\", includeHidden?}"));
-        let open = command_specs().iter().find(|c| c.id == "file.open").expect("open");
-        let save = command_specs().iter().find(|c| c.id == "file.save").expect("save");
+        let open = find_command("file.open").expect("open");
+        let save = find_command("file.save").expect("save");
         assert!(needs_arguments(open.params));
         assert!(!needs_arguments(save.params));
     }

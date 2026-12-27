@@ -1,5 +1,4 @@
-//! Words drawn as SVG `<text>` cannot be typed into. This turns each into an ordinary element in
-//! the same place (a `foreignObject` holding a `div`), which the editor can type into and style.
+//! Use HTML inside SVG `foreignObject` so labels support inline editing.
 
 use serde_json::{Value, json};
 
@@ -13,7 +12,6 @@ pub fn specs() -> Vec<CommandSpec> {
 
 type Attrs = Vec<(String, String)>;
 
-/// A tag at `html[at..]`: its name, attributes, whether it closes or closes itself, and its length.
 struct Tag {
     name: String,
     attrs: Attrs,
@@ -77,7 +75,6 @@ fn get(attrs: &Attrs, name: &str) -> Option<String> {
     declared.or_else(|| attrs.iter().find(|a| a.0 == name).map(|a| a.1.clone()))
 }
 
-/// The properties of an SVG text element that the words themselves carry, as CSS.
 fn text_css(attrs: &Attrs) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(fill) = get(attrs, "fill").filter(|f| f != "none" && !f.starts_with("url(")) {
@@ -99,7 +96,6 @@ fn quoted(v: &str) -> String {
     v.replace("&quot;", "'").replace('"', "'")
 }
 
-/// The words of a `<text>`: its `<tspan>`s become spans.
 fn inline(content: &str) -> String {
     let mut out = String::new();
     let mut rest = content;
@@ -137,7 +133,6 @@ fn inline(content: &str) -> String {
     out
 }
 
-/// The element that stands where one `<text>` did. `above` holds what its ancestors set.
 fn label(text: &Attrs, above: &[(String, Attrs)], content: &str) -> String {
     let inherited = |name: &str| get(text, name).or_else(|| above.iter().rev().find_map(|(_, attrs)| get(attrs, name)));
     let mut css = text_css(text);
@@ -179,7 +174,6 @@ fn label(text: &Attrs, above: &[(String, Attrs)], content: &str) -> String {
     )
 }
 
-/// `html` with its SVG labels turned into editable elements, or `None` if it has none that can be.
 pub fn convert(html: &str) -> Option<String> {
     let mut out = String::with_capacity(html.len());
     let mut open: Vec<(String, Attrs)> = Vec::new();

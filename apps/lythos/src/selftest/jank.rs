@@ -1,6 +1,3 @@
-//! The `jank` scenario: everyday edits on a real deck, each timed for how long the interface
-//! stalled (the longest gap between two frames) and how long the stage took to be ready again.
-
 use lythos_ui::LythosApp;
 use serde_json::{Value, json};
 
@@ -135,7 +132,6 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             run.step = 2;
         }
         2 => {
-            // The longest stall while the command ran and the page answered.
             run.worst_gap = run.worst_gap.max(gap);
             run.timings.frames_ms.push(gap * 1000.);
             if let (Some(before), Some((after, _, _))) = (run.timings.generation, app.stage_generation())

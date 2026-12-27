@@ -2,9 +2,6 @@ use super::{Run, save};
 use lythos_ui::{LythosApp, StageKey};
 use serde_json::json;
 
-// The `scene` scenario: orbit a shot's camera, move a label, measure the effect of deck speed, and
-// add an empty shot after shot 3.
-
 const SLOW: usize = 11;
 
 fn cur_t(app: &LythosApp) -> (usize, f64) {
@@ -64,7 +61,6 @@ pub(super) fn scene(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
             run.mark = t;
             run.step = 4;
         }
-        // Deck speed: the time shot 12 takes to reach 6 s of its own time, at 100% and at 50%.
         4 if t > run.mark + 6.0 => {
             app.run("nav.goto", json!({ "shot": SLOW - 1, "travel": false }));
             run.mark = t;
@@ -132,8 +128,6 @@ pub(super) fn scene(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
     }
 }
 
-// The `hide` scenario: a hidden shot is stepped over by Next, and a removed 3D object leaves the stage.
-
 fn cur(app: &LythosApp) -> usize {
     app.session.active().map_or(usize::MAX, |d| d.live.cur)
 }
@@ -200,9 +194,6 @@ pub(super) fn hide(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Conte
     }
 }
 
-// The `present` scenario: F fills the display and nothing can be edited there; Escape returns and
-// editing is back.
-
 fn sizes(app: &LythosApp) -> String {
     let d = app.session.active();
     format!(
@@ -241,7 +232,6 @@ pub(super) fn present(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Co
                 app.editing.is_some(),
                 title(app) == before
             );
-            // Navigation still works.
             app.run("nav.goto", json!({ "shot": 7, "travel": false }));
             app.end_show();
             run.mark = t;
@@ -258,9 +248,6 @@ pub(super) fn present(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Co
         _ => {}
     }
 }
-
-// The `same` scenario: shot 27 in edit mode and in a show, captured at the same time into the
-// shot, so the two can be compared.
 
 pub(super) fn same(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     match run.step {

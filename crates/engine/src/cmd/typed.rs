@@ -1,12 +1,8 @@
-//! Typed Rust entry points. Legacy decoders call the same implementations.
-//! Encoding for diagnostics or replay never supplies inputs to an edit.
 use super::{block, export::Export, nav, scene};
 use crate::{EditContext, Result, Session, ShotIndex, Target, save::SaveRequest};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-// One mapping serves typed dispatch and registry schema generation. The
-// parameterless handlers still use the registry for policy and behavior.
 macro_rules! actions {
     ($($name:ident => $id:literal),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +30,6 @@ actions! {
     InstallRuntime => "deck.runtime", ContinueCard => "shot.continue",
 }
 
-/// A command for the active document at a specific revision.
 pub enum Command {
     Action(Action),
     GoTo(nav::GoTo),
@@ -53,8 +48,8 @@ pub enum Command {
 }
 
 #[derive(Serialize)]
-struct Selection<'a> {
-    targets: &'a [Target],
+struct Select {
+    targets: Vec<Target>,
 }
 #[derive(Serialize)]
 struct InspectShot {
@@ -67,19 +62,19 @@ impl Session {
         self.require_context(context)?;
         match command {
             Command::Action(action) => self.execute(action.id(), &json!({})),
-            Command::GoTo(op) => self.dispatch("nav.goto", &op, |s, _| nav::go_to(s, &op)),
-            Command::SetTime(time) => self.dispatch("time.set", &time, |s, _| nav::set_time(s, time)),
-            Command::Select(targets) => self.dispatch("select.set", &Selection { targets: &targets }, |s, _| nav::select(s, &targets)),
-            Command::InspectShot(shot) => self.dispatch("inspect.shot", &InspectShot { shot }, |s, _| nav::inspect(s, shot)),
-            Command::SetBlockText(edit) => edit.execute(self, context),
-            Command::SetBlockHtml(edit) => self.dispatch("block.html", &edit, |s, _| block::apply_html(s, &edit.target, &edit.html)),
-            Command::ChangeBlock(edit) => self.dispatch(edit.id(), &edit, |s, _| edit.apply(s)),
-            Command::Format(edit) => self.dispatch(edit.id(), &edit, |s, _| edit.apply(s)),
-            Command::CameraEdit(edit) => edit.execute(self, context),
-            Command::Save(request) => self.dispatch(request.id(), &request, |s, _| s.save_now(&request)),
-            Command::Equation(op) => self.dispatch_owned(op.id(), op, |s, _, op| op.run(s)),
-            Command::Archive(op) => self.dispatch_owned(op.id(), op, |s, _, op| op.run(s)),
-            Command::Export(op) => self.dispatch(op.id(), &op, |s, _| op.write(s)),
+            Command::GoTo(op) => self.dispatch("nav.goto", op, |s, _, op| nav::go_to(s, &op)),
+            Command::SetTime(time) => self.dispatch("time.set", time, |s, _, time| nav::set_time(s, time)),
+            Command::Select(targets) => self.dispatch("select.set", Select { targets }, |s, _, op| nav::select(s, op.targets)),
+            Command::InspectShot(shot) => self.dispatch("inspect.shot", InspectShot { shot }, |s, _, op| nav::inspect(s, op.shot)),
+            Command::SetBlockText(edit) => self.dispatch("block.text", edit, |s, _, e| block::apply_text(s, &e.target, &e.html)),
+            Command::SetBlockHtml(edit) => self.dispatch("block.html", edit, |s, _, e| block::apply_html(s, &e.target, &e.html)),
+            Command::ChangeBlock(edit) => self.dispatch(edit.id(), edit, |s, _, e| e.apply(s)),
+            Command::Format(edit) => self.dispatch(edit.id(), edit, |s, _, e| e.apply(s)),
+            Command::CameraEdit(edit) => self.dispatch("camera.edit", edit, |s, _, e| e.apply(s)),
+            Command::Save(request) => self.dispatch(request.id(), request, |s, _, request| s.save_now(&request)),
+            Command::Equation(op) => self.dispatch(op.id(), op, |s, _, op| op.run(s)),
+            Command::Archive(op) => self.dispatch(op.id(), op, |s, _, op| op.run(s)),
+            Command::Export(op) => self.dispatch(op.id(), op, |s, _, op| op.write(s)),
         }
     }
 }

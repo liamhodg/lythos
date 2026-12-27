@@ -1,31 +1,22 @@
-//! The looks a new deck can start from. They share one page and one set of files; each swaps the
-//! colours and typefaces written into them and adds its own rules. Colours stay written out, so the
-//! runtime's palette can find them.
-
-/// One look on offer under File > New.
 pub struct Theme {
-    /// The `template` of `file.new`.
     pub id: &'static str,
     pub name: &'static str,
-    /// Page, heading colour and accent, for the picture of it in the New page.
     pub colours: [u32; 3],
     /// `--bg --ink --soft --dim --red --red2 --teal --gold`.
     palette: [u32; 8],
     /// Card panels and soft shadows, as `r,g,b`.
     panel: &'static str,
     shade: &'static str,
-    /// The small tag above a heading, and the text on it.
     chip: &'static str,
     chip_ink: &'static str,
-    /// The text face, and the sheets it needs besides the maths faces.
     body: &'static str,
     fonts: &'static str,
     rules: &'static str,
-    /// The 3D studio: background and floor.
     studio: [u32; 2],
 }
 
 const SCHOLA: &str = "Schola,'Century Schoolbook','TeX Gyre Schola',Georgia,serif";
+const SCHOLA_FONTS: &str = include_str!("../template/fonts/schola.css");
 
 pub const THEMES: [Theme; 5] = [
     Theme {
@@ -38,7 +29,7 @@ pub const THEMES: [Theme; 5] = [
         chip: "linear-gradient(90deg,#8E1F0E 0%,#4a0f06 70%,#1d0703 100%)",
         chip_ink: "#FBF3E2",
         body: SCHOLA,
-        fonts: include_str!("../template/fonts/schola.css"),
+        fonts: SCHOLA_FONTS,
         rules: "",
         studio: [0xF1EADB, 0xEBE1CD],
     },
@@ -80,7 +71,7 @@ pub const THEMES: [Theme; 5] = [
         chip: "#05053A",
         chip_ink: "#FFFFFF",
         body: SCHOLA,
-        fonts: include_str!("../template/fonts/schola.css"),
+        fonts: SCHOLA_FONTS,
         rules: include_str!("../template/themes/marigold.css"),
         studio: [0xFFFFFF, 0xF3F3F6],
     },

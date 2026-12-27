@@ -1,22 +1,16 @@
-//! Thumbnails kept inside the deck (`.lythos/thumbs.json` and `.lythos/thumb-N.jpg`), so a deck
-//! opens with its card previews already there and only shots that changed are drawn again. A
-//! thumbnail is used only while its fingerprint still matches: the deck's page code, `stage.json`
-//! and the shot's own card text.
+//! Cached shot thumbnails depend on page code, stage overrides and the shot’s card text.
 
 use serde::{Deserialize, Serialize};
 
 use crate::DocState;
 
 pub const MANIFEST: &str = ".lythos/thumbs.json";
-/// Thumbnails are drawn at this fraction of the stage (400 × 225 for a 1600 × 900 stage).
 pub const SCALE: f32 = 0.25;
 /// The page draws them at twice that and each 2 × 2 block is averaged into one pixel: a fine
 /// grid drawn straight at a quarter size turns to moiré.
 pub const RENDER_SCALE: f32 = 0.5;
 pub const PREFIX: &str = ".lythos/";
 
-/// What the interface hands over for a save: per shot, the fingerprint it was drawn under and the
-/// PNG, or nothing while the shot is out of date.
 #[derive(Clone, Debug, Default)]
 pub struct ThumbCache {
     pub fingerprints: Vec<Option<String>>,
@@ -45,8 +39,6 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
     *h = h.wrapping_mul(0x0100_0000_01b3);
 }
 
-/// What every shot shares: the page's code and the deck-wide parts of `stage.json`. Worked out
-/// once per pass, since it covers every script in the file.
 pub fn base_hash(d: &DocState) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     fnv(&mut h, SCALE.to_string().as_bytes());
@@ -76,7 +68,6 @@ pub fn base_hash(d: &DocState) -> u64 {
     h
 }
 
-/// Everything that decides how `shot` looks, as a short hex string.
 pub fn fingerprint_with(base: u64, d: &DocState, shot: usize) -> String {
     let mut h = base;
     if let Some(s) = d.live.shots.get(shot) {
@@ -111,7 +102,6 @@ impl crate::Session {
     }
 }
 
-/// The thumbnails a deck carries: `(shot, fingerprint, jpeg)` for each readable slot.
 pub fn stored(d: &DocState) -> Vec<(usize, String, Vec<u8>)> {
     let Some(m) = d.archive.get(MANIFEST).and_then(|e| serde_json::from_slice::<Manifest>(&e.bytes).ok()) else { return Vec::new() };
     let mut out = Vec::new();

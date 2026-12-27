@@ -1,5 +1,3 @@
-//! Every button that opens something, and the ribbon controls that act on the selection.
-
 use egui_kittest::kittest::Queryable;
 use lythos_engine::{BlockRect, CardRect, Rect};
 use serde_json::json;
@@ -52,7 +50,6 @@ fn every_ribbon_arrow_opens_something() {
         click_at(&mut h, at);
         h.state_mut().run("select.set", json!({ "targets": [{ "kind": "block", "slide": 6, "block": 1 }] })).unwrap();
         h.run();
-        // With no name to look for, any new button counts.
         let count =
             |h: &H| if inside.is_empty() { h.query_all_by_role(egui::Role::Button).count() } else { h.query_all_by_label_contains(inside).count() };
         let before = count(&h);

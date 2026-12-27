@@ -1,4 +1,3 @@
-//! Run each typed operation beside a legacy client on the same starting deck.
 use super::observe;
 use lythos_engine::{
     Action, Command, Session, ShotIndex, ShotInfo, SlideIndex, Target,

@@ -16,4 +16,5 @@ web-time = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
-egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
+egui_kittest.workspace = true
+image.workspace = true

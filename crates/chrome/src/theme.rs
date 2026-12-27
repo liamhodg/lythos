@@ -1,5 +1,3 @@
-//! Design tokens (light and dark) and fonts for the UI.
-
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
 use serde::{Deserialize, Serialize};
 
@@ -11,18 +9,14 @@ pub enum Brightness {
     Dark,
 }
 
-/// Every colour the chrome uses.
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens {
     pub dark: bool,
-    /// Window background (title bar, tab row, side panes).
     pub chrome: Color32,
-    /// The ribbon card and popovers.
     pub card: Color32,
     pub card_border: Color32,
     /// Text fields. They have no outline, so the fill alone must set them apart from the card.
     pub text_field: Color32,
-    /// Background around the stage.
     pub canvas: Color32,
     pub text: Color32,
     pub text_dim: Color32,
@@ -32,7 +26,6 @@ pub struct Tokens {
     pub hover: Color32,
     pub pressed: Color32,
     pub selected: Color32,
-    /// Accent colour (tabs underline, selected thumbnail, primary buttons).
     pub accent: Color32,
     pub accent_text: Color32,
     pub contextual: Color32,
@@ -46,7 +39,6 @@ pub struct Tokens {
     /// Unchecked checkbox and radio boxes and slider rails, drawn without an outline, so they
     /// must stand apart from the card and the chrome.
     pub control: Color32,
-    /// [`Tokens::control`] under the pointer and pressed: a step darker each in light mode.
     pub control_hover: Color32,
     pub control_pressed: Color32,
     pub shadow: Color32,
@@ -128,7 +120,6 @@ impl Tokens {
     }
 }
 
-/// Apply tokens to egui's style.
 pub fn apply(ctx: &egui::Context, t: &Tokens) {
     let mut v = if t.dark { Visuals::dark() } else { Visuals::light() };
     v.panel_fill = t.chrome;
@@ -170,7 +161,6 @@ pub fn apply(ctx: &egui::Context, t: &Tokens) {
     });
 }
 
-/// A face embedded for the interface.
 pub struct UiFace {
     pub family: &'static str,
     pub style: &'static str,
@@ -184,7 +174,6 @@ pub static UI_FACES: &[UiFace] = &[
     UiFace { family: "Inter", style: "SemiBold", bytes: include_bytes!("../fonts/Inter-SemiBold.ttf") },
 ];
 
-/// The interface font definitions.
 pub fn font_definitions() -> FontDefinitions {
     let mut defs = FontDefinitions::default();
     let mut names = vec![];
@@ -202,10 +191,8 @@ pub fn font_definitions() -> FontDefinitions {
             list.insert(k, n.clone());
         }
     }
-    // A bold family for headings and selected tabs.
     let mut bold: Vec<String> = names.iter().filter(|(_, st, _)| *st == "SemiBold").map(|(_, _, n)| n.clone()).collect();
     bold.extend(defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
-    // The framework's dialogs draw their titles in the semibold family.
     defs.families.insert(FontFamily::Name(craft_ui::fonts::SEMIBOLD.into()), bold.clone());
     defs.families.insert(craft_ui::fonts::FontRef::signature().family(), defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     defs.families.insert(FontFamily::Name("bold".into()), bold);

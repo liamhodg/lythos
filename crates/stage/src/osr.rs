@@ -1,6 +1,3 @@
-//! Off-screen rendering: Chromium paints into a CPU buffer; this keeps the newest frame and the
-//! rectangle that changed, for the interface to copy into its texture.
-
 use std::sync::{Arc, Mutex};
 
 use cef::*;
@@ -17,7 +14,6 @@ pub struct FrameBuf {
     pub generation: u64,
 }
 
-/// Stage size in CSS pixels and the device scale factor.
 pub type View = Arc<Mutex<(i32, i32, f32)>>;
 
 #[derive(Clone)]
@@ -141,7 +137,6 @@ wrap_render_handler! {
     }
 }
 
-/// View the `w` × `h` BGRA buffer CEF passes to `on_paint` for the duration of `f`.
 #[allow(unsafe_code)]
 fn with_buffer(buffer: *const u8, w: u32, h: u32, f: impl FnOnce(&[u8])) {
     if buffer.is_null() {
@@ -158,7 +153,6 @@ wrap_life_span_handler! {
     pub struct NoPopups;
 
     impl LifeSpanHandler {
-        // A deck's link with a target, window.open: never a second window of the engine.
         fn on_before_popup(
             &self,
             _browser: Option<&mut Browser>,
@@ -184,7 +178,6 @@ wrap_download_handler! {
     pub struct NoDownloads;
 
     impl DownloadHandler {
-        // A deck never saves a file to the computer.
         fn can_download(&self, _browser: Option<&mut Browser>, _url: Option<&CefString>, _request_method: Option<&CefString>) -> ::std::os::raw::c_int {
             0
         }
@@ -195,7 +188,6 @@ wrap_dialog_handler! {
     pub struct NoFileChoosers;
 
     impl DialogHandler {
-        // Nor does it ask the user for a file.
         fn on_file_dialog(
             &self,
             _browser: Option<&mut Browser>,
@@ -219,7 +211,6 @@ wrap_permission_handler! {
     pub struct NoPermissions;
 
     impl PermissionHandler {
-        // Camera, microphone, location, notifications: always refused, never asked.
         fn on_request_media_access_permission(
             &self,
             _browser: Option<&mut Browser>,
@@ -250,13 +241,11 @@ wrap_permission_handler! {
     }
 }
 
-/// When Chromium's renderer or GPU process for a page ended abnormally (newest last).
 fn crash_log() -> &'static Mutex<Vec<std::time::Instant>> {
     static LOG: std::sync::OnceLock<Mutex<Vec<std::time::Instant>>> = std::sync::OnceLock::new();
     LOG.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-/// The crashes since the last call.
 pub fn take_crashes() -> Vec<std::time::Instant> {
     std::mem::take(&mut *lock(crash_log()))
 }

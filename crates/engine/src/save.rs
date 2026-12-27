@@ -209,8 +209,6 @@ impl Session {
         self.start_save_with_notify(request, || {})
     }
 
-    /// Wake the host once the result is available to [Self::poll_saves].
-    /// The callback runs on the writer thread, after publishing the receipt.
     pub fn start_save_with_notify(&mut self, request: SaveRequest, notify: impl FnOnce() + Send + 'static) -> Result<SaveId> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let command = request.id();

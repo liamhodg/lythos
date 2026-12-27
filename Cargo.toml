@@ -17,7 +17,9 @@ craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64
 craft-window = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "=0.1.0" }
 egui = { version = "0.37", default-features = false }
 eframe = { version = "0.37", default-features = false }
-egui_kittest = "0.37"
+egui_kittest = { version = "0.37", features = ["wgpu"] }
+# The two headless rendering examples save PNGs.
+image = { version = "0.25", default-features = false, features = ["png"] }
 web-time = "1.1"
 rfd = "0.17"
 
@@ -29,6 +31,7 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 todo = "deny"
+unimplemented = "deny"
 unreachable = "deny"
 cognitive_complexity = "deny"
 too_many_arguments = "deny"

@@ -1,8 +1,4 @@
-//! Presenting. On one display the stage goes fullscreen and plays the deck as a
-//! browser would; nothing can be edited while presenting, and
-//! Esc leaves. With two displays the presenter view opens an audience window that shows the Live
-//! page's frame and nothing the editor draws over it, while the editor window stays complete; a
-//! hold freezes the audience while something is being changed.
+//! The audience window shares the live frame without editor overlays. Hold freezes only the audience view.
 
 use std::process::Child;
 #[cfg(target_os = "macos")]
@@ -17,7 +13,6 @@ use crate::stage::StageSize;
 use crate::texture::StageTexture;
 use crate::theme::{self, Tokens};
 
-/// Slide Show > Options and Displays.
 #[derive(Clone, Debug)]
 pub struct Options {
     pub deck_controls: bool,
@@ -35,17 +30,14 @@ impl Default for Options {
     }
 }
 
-/// A show under way in this window.
 #[derive(Debug)]
 pub struct Show {
     pub started: Instant,
     pub last_move: Instant,
-    /// The window went fullscreen (one display), as against presenting through an audience window.
     pub fullscreen: bool,
     pub top_until: Option<Instant>,
 }
 
-/// Everything presenting keeps between frames.
 #[derive(Default)]
 pub struct PresentUi {
     pub opts: Options,
@@ -64,7 +56,6 @@ pub struct PresentUi {
     applied_opts: Option<(bool, bool, bool, bool)>,
 }
 
-/// Where a show starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum From {
     Beginning,
@@ -72,12 +63,10 @@ pub enum From {
 }
 
 impl LythosApp {
-    /// The stage's current frame as a texture, with nothing drawn over it.
     pub fn tex_ref(&self) -> Option<egui::TextureId> {
         self.tex.as_ref().map(|t| t.id)
     }
 
-    /// The stage has painted at least once.
     pub fn has_stage_frame(&self) -> bool {
         self.tex.is_some()
     }
@@ -89,7 +78,6 @@ impl LythosApp {
         Some(if self.stage.gpu_frame(page).is_some() { "gpu" } else { "cpu" })
     }
 
-    /// Self-measurement: the live page's paint counter and its size in pixels.
     pub fn stage_generation(&self) -> Option<(u64, u32, u32)> {
         let (_, page) = self.live?;
         self.stage.frame_info(page)
@@ -99,12 +87,10 @@ impl LythosApp {
         self.present.show.is_some()
     }
 
-    /// The size the page is laid out at now.
     pub fn live_size_now(&self, d: &lythos_engine::DocState) -> StageSize {
         crate::app::stage_size(d)
     }
 
-    /// F5 and Shift+F5, Slide Show > Start, the title bar's Present pill.
     pub fn start_show(&mut self, from: From) {
         if self.live.is_none() || self.session.active().is_none() {
             return;
@@ -114,7 +100,6 @@ impl LythosApp {
         if let Some(shot) = start.filter(|s| from == From::Beginning || self.session.active().is_some_and(|d| *s != d.live.cur)) {
             self.run("nav.goto", json!({ "shot": shot, "travel": false }));
         }
-        // A show plays: lift a pause left on the timeline.
         if !self.ui.playing {
             self.ui.playing = true;
             self.set_playing(true);
@@ -141,7 +126,6 @@ impl LythosApp {
         self.set_hold(false);
     }
 
-    /// Per-frame presenting work, called from `logic`.
     pub fn present_pump(&mut self, ctx: &egui::Context) {
         if let Some(on) = self.present.want_fullscreen.take() {
             self.apply_fullscreen(ctx, on);
@@ -176,7 +160,6 @@ impl LythosApp {
         }
     }
 
-    /// Display sleep is inhibited while the stage is fullscreen.
     fn keep_awake(&mut self, on: bool) {
         if let Some(mut c) = self.present.sleep_guard.take() {
             let _ = c.kill();
@@ -190,7 +173,6 @@ impl LythosApp {
         let _ = on;
     }
 
-    /// Show or hide the deck's own controls and progress bar, and whether a click advances.
     fn sync_deck_ui(&mut self) {
         let o = &self.present.opts;
         let show = self.present.show.is_some();
@@ -242,9 +224,6 @@ impl LythosApp {
         }
     }
 
-    // ------------------------------------------------------------ hold
-
-    /// Freeze the audience window on its last frame, or let it rejoin the live one.
     pub fn set_hold(&mut self, on: bool) {
         if on == self.present.hold {
             return;
@@ -258,7 +237,6 @@ impl LythosApp {
         }
     }
 
-    /// A hold the app puts on by itself (Text edit, shots changing) and takes off again.
     pub fn auto_hold(&mut self) {
         if self.present.audience_open && !self.present.hold {
             self.set_hold(true);
@@ -287,9 +265,6 @@ impl LythosApp {
         });
     }
 
-    // ------------------------------------------------------------ the audience window
-
-    /// The audience window: the Live page's frame, fitted, and nothing else.
     pub fn audience_window(&mut self, ctx: &egui::Context) {
         if !self.present.audience_open {
             return;
@@ -346,9 +321,6 @@ impl LythosApp {
     }
 }
 
-// ---------------------------------------------------------------- drawing
-
-/// The editor window while presenting on one display: the stage and what floats over it.
 pub fn draw(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
     crate::chrome::stage_area_in(app, ui, t, 0.0);
     let ctx = ui.ctx().clone();
@@ -369,7 +341,6 @@ fn chip(ctx: &egui::Context, text: &str, t: &Tokens) {
     );
 }
 
-/// Moving the pointer to the top edge shows a slim bar; it hides 800 ms after the pointer leaves.
 fn top_bar(app: &mut LythosApp, ctx: &egui::Context, t: &Tokens) {
     let y = ctx.input(|i| i.pointer.hover_pos().map(|p| p.y));
     let Some(show) = app.present.show.as_mut() else { return };
@@ -412,8 +383,6 @@ fn top_bar(app: &mut LythosApp, ctx: &egui::Context, t: &Tokens) {
         app.end_show();
     }
 }
-
-// ---------------------------------------------------------------- Slide Show tab
 
 pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
     use lythos_chrome::icons::Icon;
@@ -485,7 +454,6 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
     });
 }
 
-/// The bottom strip's Notes view: the notes of the card on show, committed when the field loses focus.
 pub fn notes(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     let Some(card) = app.session.active().and_then(|d| d.live.shots.get(d.live.cur).map(|s| s.card)) else {
         ui.label(RichText::new("Notes appear once the stage has started.").font(theme::font(12.0)).color(tk.text_dim));

@@ -4,7 +4,6 @@
 //! roots ([`crate::file_access`]) are checked in one place. A command module that called
 //! `std::fs` itself would bypass them; a test in `file_access` keeps that from happening.
 
-/// The bytes of the file at `path`, inside the automation read root when there is one.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
     crate::file_access::check_read(path)?;
@@ -24,11 +23,7 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
     Err(format!("{path}: files are opened through the browser on the web"))
 }
 
-/// Write `bytes` to the file at `path`, inside the automation write root when there is one.
-///
-/// The bytes go to a temporary sibling first and are renamed over `path`, so a failed save never
-/// truncates the old file. The sibling is in the same folder, so it is inside the root whenever
-/// `path` is.
+/// Check write access, then replace the destination via a temporary sibling.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
@@ -74,7 +69,6 @@ pub fn write_file(path: &str, _bytes: &[u8]) -> Result<(), String> {
     Err(format!("{path}: saving to a path is not available in the browser"))
 }
 
-/// Make the folder at `path` (and its parents) if it is not there, inside the automation write root.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn create_dir_all(path: &str) -> Result<(), String> {
     crate::file_access::check_write(path)?;
@@ -86,7 +80,6 @@ pub fn create_dir_all(path: &str) -> Result<(), String> {
     Err(format!("{path}: folders are not available in the browser"))
 }
 
-/// Size and modified time of the file at `path`, to tell whether another program changed it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn file_stamp(path: &str) -> Option<(u64, std::time::SystemTime)> {
     crate::file_access::check_read(path).ok()?;
@@ -123,7 +116,6 @@ pub fn file_len(_path: &str) -> Option<u64> {
     None
 }
 
-/// The absolute form of `path`, or `path` itself when it cannot be resolved.
 pub fn canonical(path: &str) -> String {
     std::fs::canonicalize(path).map_or_else(|_| path.to_owned(), |c| c.to_string_lossy().into_owned())
 }

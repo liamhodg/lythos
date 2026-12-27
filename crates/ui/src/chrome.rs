@@ -1,6 +1,3 @@
-//! The window's regions: title bar, tab row, ribbon, card panel, stage area,
-//! bottom strip and status bar, plus the File page.
-
 use egui::{Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::json;
 
@@ -37,10 +34,8 @@ pub fn draw(app: &mut LythosApp, ui: &mut egui::Ui) {
         popups(app, ui.ctx(), &t);
         return;
     }
-    // The Format pane opens and closes only from its button: selecting or deselecting never
-    // moves it. It shows the selected block, else the scene.
     if !app.ui.pane_hidden && app.session.active().is_some() {
-        let on_block = crate::pane::target(app).is_some();
+        let on_block = app.selected_block().is_some();
         egui::Panel::right(if on_block { "lythos-format" } else { "lythos-scene" })
             .exact_size(332.0)
             .frame(egui::Frame::new().fill(t.chrome).inner_margin(egui::Margin::same(12)))
@@ -95,16 +90,14 @@ pub fn draw(app: &mut LythosApp, ui: &mut egui::Ui) {
     crate::equation::inline_popover(app, ui.ctx(), &t);
 }
 
-/// The box gallery and the link field, drawn over the stage.
 fn popups(app: &mut LythosApp, ctx: &egui::Context, t: &Tokens) {
     if app.ui.gallery_open {
         let mut pick: Option<&'static str> = None;
         let mut close = false;
-        let current = crate::pane::target(app).and_then(|p| p.box_kind);
-        let area = egui::Area::new(egui::Id::unique("lythos-gallery"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::LEFT_TOP, vec2(300.0, 140.0))
-            .show(ctx, |ui| {
+        let current = app.selected_block().and_then(|p| p.box_kind(app));
+        egui::Area::new(egui::Id::unique("lythos-gallery")).order(egui::Order::Foreground).anchor(egui::Align2::LEFT_TOP, vec2(300.0, 140.0)).show(
+            ctx,
+            |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                     ui.label(RichText::new("Boxes from this deck").font(theme::bold(12.0)).color(t.text));
                     ui.add_space(4.0);
@@ -131,8 +124,8 @@ fn popups(app: &mut LythosApp, ctx: &egui::Context, t: &Tokens) {
                         }
                     });
                 });
-            });
-        let _ = area;
+            },
+        );
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
         }
@@ -190,12 +183,10 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
     let mut go: Option<(usize, bool, egui::Modifiers)> = None;
     let mut menu: Option<&'static str> = None;
     let mut rename: Option<(String, String, Vec<usize>)> = None;
-    // Dragging a slide: the places it can be dropped, as (height, cards before it).
     let drag_id = egui::Id::unique("slide-drag");
     let dragging: Option<usize> = ui.data(|d| d.get_temp(drag_id));
     let mut drops: Vec<(f32, usize)> = Vec::new();
     let mut moved: Option<usize> = None;
-    // The number of cards before shot `i`.
     let card_at = |i: usize| shots[..=i].iter().skip(1).filter(|s| !s.same).count();
     let hidden: Vec<bool> = match app.session.active() {
         Some(d) => shots
@@ -214,7 +205,6 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
                 text_rows(ui, t, &sections);
                 return;
             }
-            // Sections follow the cards' tags; a section holds consecutive shots.
             let name_of = |card: usize| {
                 sections.iter().find(|s| s.rows.iter().any(|r| r.index == card)).map(|s| s.name.clone()).unwrap_or_else(|| "Untitled".into())
             };
@@ -232,7 +222,6 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
             let row_w = (ui.available_width() - 34.0).clamp(120.0, 190.0);
             let row_h = row_w * crate::app::height_over_width(app.session.active());
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                // Near the top or bottom edge a drag scrolls the list.
                 if dragging.is_some()
                     && let Some(p) = ui.input(|i| i.pointer.interact_pos())
                 {
@@ -363,14 +352,12 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
                     }
                     ui.add_space(6.0);
                 }
-                // Where the dragged slide would land, and a small copy of it under the pointer.
                 let Some(from) = dragging.filter(|&f| f < shots.len()) else { return };
                 let Some(p) = ui.input(|i| i.pointer.interact_pos()) else { return };
                 let view = ui.clip_rect();
                 let target =
                     drops.iter().filter(|_| view.x_range().contains(p.x)).min_by(|a, b| (a.0 - p.y).abs().total_cmp(&(b.0 - p.y).abs())).copied();
                 let here = card_at(from);
-                // Several slides can be gathered up anywhere; one alone is already where it is.
                 let several = picked.len() > 1 && picked.contains(&here);
                 if let Some((y, before)) = target
                     && (several || (before != here && before != here + 1))
@@ -406,7 +393,6 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
     if dragging.is_some() && !ui.input(|i| i.pointer.any_down()) {
         ui.data_mut(|d| d.remove_temp::<usize>(drag_id));
     }
-    // Pressing in the pane gives it the keys; pressing anywhere else takes them back.
     if ui.input(|i| i.pointer.any_pressed()) && !egui::Popup::is_any_open(ui.ctx()) {
         app.ui.pane_focus = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| panel.response.rect.contains(p));
     }
@@ -447,7 +433,6 @@ fn stage_area(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
     stage_area_in(app, ui, t, size::STAGE_MARGIN);
 }
 
-/// The stage with `margin` around it: the editor's, or none when it fills the display.
 pub(crate) fn stage_area_in(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens, margin: f32) {
     egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas)).show(ui, |ui| {
         let Some(d) = app.session.active() else {
@@ -470,9 +455,7 @@ pub(crate) fn stage_area_in(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens, 
             h = size_px.h as f32 * z;
         }
         let rect = egui::Rect::from_center_size(avail.center(), vec2(w, h));
-        // A fixed id: an automatic one counts the widgets laid out before the stage, and when that
-        // count changes mid-gesture (a pane opens as the press selects a block) egui no longer
-        // knows the widget being dragged and never reports its release.
+        // Keep the ID stable so egui reports drag release even if the press opens a pane.
         ui.advance_cursor_after_rect(rect);
         let response = ui.interact(rect, ui.scope_id().with("lythos-stage-input"), Sense::click_and_drag());
         crate::framework::host_canvas(ui.ctx(), false);
@@ -497,8 +480,6 @@ pub(crate) fn stage_area_in(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens, 
     });
 }
 
-/// Outlines over the frame: the element under the pointer, and the selection. They are drawn by
-/// egui, so they are never part of the page's frame.
 fn overlays(app: &LythosApp, ui: &egui::Ui, rect: egui::Rect, size: crate::stage::StageSize, t: &Tokens) {
     let Some(d) = app.session.active() else { return };
     let map = |r: lythos_engine::Rect| {
@@ -522,7 +503,6 @@ fn overlays(app: &LythosApp, ui: &egui::Ui, rect: egui::Rect, size: crate::stage
         painter.rect_filled(chip, 4.0, t.accent);
         painter.text(chip.center(), egui::Align2::CENTER_CENTER, "Text edit · Esc to finish", theme::font(11.0), t.accent_text);
     }
-    // Handles on a selected block, and the card's dashed outline when the card is selected.
     if app.editing.is_none()
         && app.drag.is_none()
         && let Some((r, handles)) = app.selection_handles()
@@ -552,68 +532,65 @@ fn overlays(app: &LythosApp, ui: &egui::Ui, rect: egui::Rect, size: crate::stage
         }
     }
     crate::scene::overlays(app, &painter, rect, size, t);
-    // A gesture in progress: guides, the drop line, a ghost of what is moving and its numbers.
-    match &app.drag {
-        Some(crate::drag::Drag::Move(m)) if m.moved => {
-            if let Some(x) = m.guides.0 {
-                let p = map(lythos_engine::Rect { x, y: 0.0, w: 0.0, h: 0.0 }).min.x;
-                painter.line_segment([pos2(p, rect.min.y), pos2(p, rect.max.y)], Stroke::new(1.0, t.guide));
-            }
-            if let Some(y) = m.guides.1 {
-                let p = map(lythos_engine::Rect { x: 0.0, y, w: 0.0, h: 0.0 }).min.y;
-                painter.line_segment([pos2(rect.min.x, p), pos2(rect.max.x, p)], Stroke::new(1.0, t.guide));
-            }
-            if !m.free
-                && !m.detach
-                && let Some(drop) = m.drop
-                && let Some(y) = crate::gesture::insertion_line_y(&m.blocks, m.block, drop)
-            {
-                let ly = map(lythos_engine::Rect { x: 0.0, y, w: 0.0, h: 0.0 }).min.y;
-                let (a, b) = (map(m.card.unwrap_or(m.orig)).min.x, map(m.card.unwrap_or(m.orig)).max.x);
-                painter.line_segment([pos2(a, ly), pos2(b, ly)], Stroke::new(2.5, t.accent));
-            }
-            let ghost = map(m.preview);
-            painter.rect_stroke(ghost, 0.0, Stroke::new(1.5, t.accent), StrokeKind::Outside);
-            let (dx, dy) = (m.preview.x - m.orig.x, m.preview.y - m.orig.y);
-            for (_, r) in &m.others {
-                painter.rect_stroke(
-                    map(lythos_engine::Rect { x: r.x + dx, y: r.y + dy, ..*r }),
-                    0.0,
-                    Stroke::new(1.5, t.accent),
-                    StrokeKind::Outside,
-                );
-            }
-            if m.detach {
-                chip_at(&painter, ghost, "Release to place freely", t);
-            } else if m.free {
-                chip_at(&painter, ghost, &format!("x {:.0}  y {:.0}", m.preview.x, m.preview.y), t);
-            }
-        }
-        Some(crate::drag::Drag::Resize(r)) if r.moved => {
-            let ghost = map(r.preview);
-            painter.rect_stroke(ghost, 0.0, Stroke::new(1.5, t.accent), StrokeKind::Outside);
-            let label = match (r.handle.is_corner(), r.orig_font) {
-                (true, Some(f)) if matches!(r.kind, lythos_model::Kind::Title | lythos_model::Kind::Text | lythos_model::Kind::Tag) => {
-                    format!("{:.0} px", f * r.preview.w / r.orig.w)
+    if let Some(drag) = &app.drag
+        && drag.moved
+    {
+        use crate::drag::DragAction;
+        let ghost = map(drag.preview);
+        match &drag.action {
+            DragAction::Move(m) => {
+                if let Some(x) = m.guides.0 {
+                    let p = map(lythos_engine::Rect { x, y: 0.0, w: 0.0, h: 0.0 }).min.x;
+                    painter.line_segment([pos2(p, rect.min.y), pos2(p, rect.max.y)], Stroke::new(1.0, t.guide));
                 }
-                _ => format!("w {:.0}", r.preview.w),
-            };
-            chip_at(&painter, ghost, &label, t);
-        }
-        Some(crate::drag::Drag::Marquee(m)) if m.moved => {
-            let area = map(m.rect);
-            painter.rect_filled(area, 0.0, t.selection.gamma_multiply(0.12));
-            painter.rect_stroke(area, 0.0, Stroke::new(1.0, t.selection), StrokeKind::Inside);
-            for target in crate::drag::touched(&d.live.rects, m.rect) {
-                if let Some(r) = crate::bridge::rect_of(&d.live.rects, &target) {
-                    painter.rect_stroke(map(r), 0.0, Stroke::new(1.5, t.selection), StrokeKind::Outside);
+                if let Some(y) = m.guides.1 {
+                    let p = map(lythos_engine::Rect { x: 0.0, y, w: 0.0, h: 0.0 }).min.y;
+                    painter.line_segment([pos2(rect.min.x, p), pos2(rect.max.x, p)], Stroke::new(1.0, t.guide));
+                }
+                if !m.free
+                    && !m.detach
+                    && let Some(drop) = m.drop
+                    && let Some(y) = crate::gesture::insertion_line_y(&m.blocks, m.block, drop)
+                {
+                    let ly = map(lythos_engine::Rect { x: 0.0, y, w: 0.0, h: 0.0 }).min.y;
+                    let (a, b) = (map(m.card.unwrap_or(drag.orig)).min.x, map(m.card.unwrap_or(drag.orig)).max.x);
+                    painter.line_segment([pos2(a, ly), pos2(b, ly)], Stroke::new(2.5, t.accent));
+                }
+                painter.rect_stroke(ghost, 0.0, Stroke::new(1.5, t.accent), StrokeKind::Outside);
+                let (dx, dy) = (drag.preview.x - drag.orig.x, drag.preview.y - drag.orig.y);
+                for (_, r) in &m.others {
+                    painter.rect_stroke(
+                        map(lythos_engine::Rect { x: r.x + dx, y: r.y + dy, ..*r }),
+                        0.0,
+                        Stroke::new(1.5, t.accent),
+                        StrokeKind::Outside,
+                    );
+                }
+                if m.detach {
+                    chip_at(&painter, ghost, "Release to place freely", t);
+                } else if m.free {
+                    chip_at(&painter, ghost, &format!("x {:.0}  y {:.0}", drag.preview.x, drag.preview.y), t);
                 }
             }
+            DragAction::Resize { .. } => {
+                painter.rect_stroke(ghost, 0.0, Stroke::new(1.5, t.accent), StrokeKind::Outside);
+                let label = match drag.resize_style() {
+                    Some(("fontSize", px)) => format!("{px:.0} px"),
+                    _ => format!("w {:.0}", drag.preview.w),
+                };
+                chip_at(&painter, ghost, &label, t);
+            }
+            DragAction::Marquee { .. } => {
+                painter.rect_filled(ghost, 0.0, t.selection.gamma_multiply(0.12));
+                painter.rect_stroke(ghost, 0.0, Stroke::new(1.0, t.selection), StrokeKind::Inside);
+                for target in crate::drag::touched(&d.live.rects, drag.preview) {
+                    if let Some(r) = crate::bridge::rect_of(&d.live.rects, &target) {
+                        painter.rect_stroke(map(r), 0.0, Stroke::new(1.5, t.selection), StrokeKind::Outside);
+                    }
+                }
+            }
+            DragAction::Card { .. } => dashed_rect(&painter, ghost, Stroke::new(1.5, t.accent)),
         }
-        Some(crate::drag::Drag::Card(c)) if c.moved => {
-            dashed_rect(&painter, map(c.preview), Stroke::new(1.5, t.accent));
-        }
-        _ => {}
     }
     for target in &d.selection.targets {
         if app.editing.is_some() || matches!(target, lythos_engine::Target::Card { .. }) {
@@ -638,7 +615,6 @@ fn chip_at(painter: &egui::Painter, near: egui::Rect, text: &str, t: &Tokens) {
     painter.text(chip.center(), egui::Align2::CENTER_CENTER, text, theme::font(10.5), t.accent_text);
 }
 
-/// A small picture of what a box looks like, for the gallery.
 fn paint_box_art(p: &egui::Painter, r: Rect, id: &str) {
     let red = Color32::from_rgb(0x8E, 0x1F, 0x0E);
     let ink = Color32::from_rgb(0x4D, 0x47, 0x40);
@@ -708,7 +684,6 @@ fn paint_box_art(p: &egui::Painter, r: Rect, id: &str) {
     }
 }
 
-/// Extract one archive member to a place the user picks.
 pub(crate) fn extract_member(app: &mut LythosApp, member: &str) {
     let name = member.rsplit('/').next().unwrap_or(member).to_owned();
     let Some(pick) = app.services.pick_save.as_mut() else { return };

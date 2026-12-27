@@ -1,12 +1,9 @@
-//! Equations in the engine.
-
 use lythos_engine::{Request, Session, TexError, TexRenderer};
 use lythos_model::{Kind, is_legacy_equation, legacy_inlines, legacy_to_tex};
 use serde_json::json;
 
 use super::opened;
 
-/// A typesetter that wraps the source and refuses `\fra`.
 struct Stub;
 impl TexRenderer for Stub {
     fn render(&self, tex: &str, display: bool) -> Result<String, TexError> {
@@ -40,10 +37,20 @@ fn the_first_equation_adds_the_stylesheet_and_its_link() {
     assert!(css.contains("KaTeX_Main") && css.contains(".lys-tex .katex{font-size:1em}"));
     assert!(member_text(&s, "index.html").unwrap().contains("<link rel=\"stylesheet\" href=\"katex.css\">"));
     assert!(s.take_requests().iter().any(|r| matches!(r, Request::Reload)));
-    // One undo step takes the block, the stylesheet and the link away together.
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(member_text(&s, "katex.css").is_none());
     assert!(!member_text(&s, "index.html").unwrap().contains("katex.css"));
+}
+
+#[test]
+fn installing_the_equation_stylesheet_needs_only_one_reload() {
+    let mut s = opened();
+    s.execute("deck.runtime", &json!({})).unwrap();
+    s.take_requests();
+    s.execute("insert.equation", &json!({"slide":2})).unwrap();
+    assert_eq!(s.take_requests(), [Request::Reload]);
+    s.execute("insert.equation", &json!({"slide":2})).unwrap();
+    assert_eq!(s.take_requests(), [Request::Card { slide: 2 }]);
 }
 
 #[test]
@@ -102,7 +109,6 @@ fn convert_translates_slide_7_without_changing_the_block() {
     assert!(b["tex"].as_str().unwrap().contains("\\lim_{\\varepsilon\\to0^{+}}"), "{b}");
     assert!(block(&s, 6, 2).html.unwrap().starts_with("<div class=\"eq\">"));
     assert!(s.execute("equation.convert", &json!({ "target": { "slide": 6, "block": 0 } })).is_err());
-    // Accepting is block.tex on the same block; it becomes an equation block.
     s.renderer = Some(Box::new(Stub));
     s.execute("block.tex", &json!({ "target": { "slide": 6, "block": 2 }, "tex": a["tex"] })).unwrap();
     let blk = block(&s, 6, 2);
@@ -171,7 +177,6 @@ fn a_burst_of_keystrokes_is_one_undo_step_and_a_bad_source_keeps_the_last_render
     assert_eq!(b.tex.as_deref(), Some("a=b+\\fra"));
     assert!(b.html.as_deref().unwrap().contains("data-tex=\"a=b+c\""), "the last good render stays");
     s.execute("edit.undo", &json!({})).unwrap();
-    // The whole burst, "a" included, was one step.
     assert_eq!(block(&s, 2, i).tex.as_deref(), Some(""));
 }
 

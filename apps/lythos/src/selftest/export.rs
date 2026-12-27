@@ -2,9 +2,6 @@ use super::{Run, save};
 use lythos_ui::LythosApp;
 use serde_json::json;
 
-// The `export` scenario: export a 31-page PDF and a standalone HTML file from the reference deck, then
-// play the standalone file on its own.
-
 fn count(hay: &[u8], needle: &[u8]) -> usize {
     hay.windows(needle.len()).filter(|w| *w == needle).count()
 }
@@ -34,7 +31,6 @@ pub(super) fn export_all(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui:
             let html = run.dir.join("export.html");
             let r = app.run("export.html", json!({ "to": html }));
             eprintln!("[export] html: {r:?}");
-            // Play the standalone file by itself: a deck holding nothing but that page.
             let bytes = std::fs::read(&html).unwrap_or_default();
             let mut a = lythos_engine::archive::Archive::default();
             let _ = a.set("index.html", bytes, 0);
@@ -59,9 +55,6 @@ pub(super) fn export_all(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui:
         _ => {}
     }
 }
-
-// The `blank` scenario: export one slide again and again, some times straight after an edit while
-// thumbnails are redrawing, and keep every picture so blank ones can be found.
 
 const N: usize = 12;
 
@@ -95,10 +88,6 @@ pub(super) fn blank(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
         _ => {}
     }
 }
-
-// The `freezex` scenario: export one slide several ways to see what a frozen picture depends on.
-// Pictures: unfrozen twice at the poster time, frozen twice at the poster time, frozen at the
-// end time.
 
 pub(super) fn freezex(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     let ready = app.session.active().is_some_and(|d| d.live.ready);
@@ -134,7 +123,6 @@ pub(super) fn freezex(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Co
             }
             start(app, run, name, moment, t);
         }
-        // Wait for the reload after the freeze, then export.
         3 if t > run.mark + 5.0 => {
             let (name, _, moment) = PLAN[run.sub];
             start(app, run, name, moment, t);

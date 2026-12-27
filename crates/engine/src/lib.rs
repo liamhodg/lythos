@@ -1,33 +1,8 @@
-//! Headless document engine: session state, 200-step undo history, and the unified command bus.
+//! Document editing and undo history for the desktop app, CLI and MCP servers.
 //!
-//! # Architecture
-//!
-//! `lythos-engine` owns all presentation state and editing semantics with **zero browser or GUI
-//! dependencies** (`lythos-archive`, `lythos-model`, `lythos-web`, `lythos-export`, and this crate
-//! build and run their full test suites headlessly).
-//!
-//! Every user-visible mutation — whether triggered by the egui ribbon, keyboard shortcuts, macOS
-//! native menus, CLI subcommands, or either MCP server — uses the same registry through [`Session::execute`] or [`Session::execute_typed`].
-//!
-//! ```text
-//! Caller (UI / CLI / MCP)
-//!   └─▶ Session::dispatch (JSON or typed input)
-//!         ├─ Validate CommandSpec::enabled
-//!         ├─ Snapshot the archive map and paths, sharing member payloads via Bytes
-//!         ├─ Mutate Archive / DeckText / StageData via cmd::*
-//!         ├─ Synchronize dirty models and publish history for accepted edits
-//!         └─ Queue Vec<Request> for stage synchronization
-//! ```
-//!
-//! # Key Modules
-//!
-//! - [`cmd`]: stable command registry (115 commands), parameter DSL parser, and [`cmd::SetUnset`].
-//! - [`camera`]: pure 3D camera geometry (orbit, pan, dolly, keyframe evaluation, [`camera::fit_camera`]).
-//! - [`guard`]: editability invariant checker rejecting uneditable JS/CSS/SVG text from AI edits.
-//! - [`io`] & [`file_access`]: checked filesystem gateway enforcing path-root confinement.
-//! - [`recovery`], [`recent`], [`thumbs`]: AutoRecover snapshots, recent-deck list, and thumbnail fingerprints.
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-#![forbid(unsafe_code)]
+//! Use [`Session::execute`] for JSON or [`Session::execute_typed`] for Rust [`Command`]s.
+//! Both check the same [registry](command_specs). The session owns the documents and
+//! queues [`Request`]s for the host, so edits can run without a browser.
 
 pub mod camera;
 mod identity;
@@ -103,7 +78,6 @@ impl EngineError {
 
 pub type Result<T> = std::result::Result<T, EngineError>;
 
-/// One shot of the running deck as the page reported it (`ready.shots`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ShotInfo {
     pub key: String,
@@ -142,7 +116,6 @@ impl Rect {
     }
 }
 
-/// The rectangles the page tracks for the shot on show (`rects`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Rects {
@@ -152,6 +125,14 @@ pub struct Rects {
     pub labels: Vec<LabelRect>,
     pub inset: Option<Rect>,
     pub ctl: Vec<CtlRect>,
+}
+
+impl Rects {
+    /// Block indices are local to the card the page measured.
+    pub fn block(&self, slide: usize, block: usize) -> Option<&BlockRect> {
+        self.card.filter(|c| c.slide == slide)?;
+        self.blocks.iter().find(|r| r.index == block)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -167,7 +148,6 @@ pub struct BlockRect {
     /// The block's computed font size in stage pixels, as the page draws it.
     #[serde(default, rename = "fontPx")]
     pub font_px: Option<f64>,
-    /// The block's computed text appearance (`color`, `fontFamily`, `fontWeight`, `fontStyle`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub look: std::collections::BTreeMap<String, String>,
 }
@@ -186,7 +166,6 @@ pub struct LabelRect {
     pub ay: Option<f64>,
 }
 
-/// A 3D label as the page listed it (`ready.labels`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LabelInfo {
     pub id: String,
@@ -194,12 +173,10 @@ pub struct LabelInfo {
     pub text: String,
     #[serde(default)]
     pub cls: String,
-    /// Shot keys the label shows in.
     #[serde(default)]
     pub on: Vec<String>,
     #[serde(default)]
     pub delay: f64,
-    /// Created in Lythos (`addLabels`).
     #[serde(default)]
     pub added: bool,
 }
@@ -210,50 +187,35 @@ pub struct CtlRect {
     pub rect: Rect,
 }
 
-/// What the running page has told the engine about the deck.
 #[derive(Clone, Debug, Default)]
 pub struct Live {
     pub ready: bool,
     /// How many times the page has listed the shots: it grows with every reload.
     pub listed: u64,
     pub shots: Vec<ShotInfo>,
-    /// The editability level the page reports (1 when the engine does not expose its shots).
     pub level: u8,
     pub groups: Vec<String>,
     pub labels: Vec<LabelInfo>,
-    /// The strings the page is drawing in the current shot (plot titles, legends, tick labels).
     pub strings: Vec<String>,
     pub cur: usize,
     pub t: f64,
     pub phase: u8,
     pub travelling: bool,
     pub rects: Rects,
-    /// Script errors the page raised, newest last (the last 50 are kept).
     pub errors: Vec<String>,
 }
 
-/// Something the stage must do, asked for by a command. The interface forwards these as bridge
-/// messages or key events; the engine has no browser in it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
-    /// Go to a shot: with camera travel, or settled at once.
     Goto { shot: usize, travel: bool },
-    /// Press a deck key (`Right`, `Left`, `Home`, `End`, `Space`, `Enter`, `PageDown`, `PageUp`).
     Key(&'static str),
-    /// Scrub the shot time.
     Time { t: f64 },
-    /// One block changed: show it again. A deck without the runtime reloads instead.
     Block { slide: usize, block: usize },
-    /// A whole card changed.
     Card { slide: usize },
-    /// The archive changed in a way the running page cannot absorb (the runtime was installed,
-    /// the cards were reordered): publish it again and reload every page, keeping the shot.
     Reload,
-    /// `stage.json` changed in a way the page can absorb: send it the new data.
     Stage,
 }
 
-/// What can be selected on the stage (spec command `select.set`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum Target {
@@ -262,7 +224,7 @@ pub enum Target {
         slide: usize,
         block: usize,
     },
-    /// A 3D label by id (`<n>:<original text>`).
+    /// 3D label ID in the form `<n>:<original text>`.
     Label {
         id: String,
     },
@@ -275,14 +237,21 @@ pub enum Target {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Selection {
-    /// The current shot, 0-based.
     pub shot: usize,
     pub targets: Vec<Target>,
 }
 
-/// Everything an undo step restores: the archive, whose members are shared `Bytes`, so holding a
-/// snapshot costs only the members that differ from a neighbouring state. The parsed models are
-/// derived from it again on restore.
+impl Selection {
+    /// Block positions in selection order, ignoring other kinds of targets.
+    pub fn blocks(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.targets.iter().filter_map(|t| match t {
+            Target::Block { slide, block } => Some((*slide, *block)),
+            _ => None,
+        })
+    }
+}
+
+/// Snapshots share member bytes. Restore reparses the models from the archive.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub archive: Archive,
@@ -306,7 +275,6 @@ pub struct HistoryEntry {
     pub cost: u64,
 }
 
-/// Undo limits: 200 steps or 256 MB, oldest dropped first.
 pub const UNDO_LIMIT: usize = 200;
 pub const UNDO_BYTE_BUDGET: u64 = 256 << 20;
 
@@ -360,8 +328,6 @@ impl History {
         }
     }
 
-    /// Drop the oldest steps until the step count and the estimated memory are within limits.
-    /// A step is costed by the archive bytes it holds that no newer state shares.
     fn trim(&mut self) {
         let mut bytes = 0;
         let mut keep = 0;
@@ -377,24 +343,18 @@ impl History {
     }
 }
 
-/// One open deck.
 #[derive(Clone, Debug)]
 pub struct DocState {
     pub archive: Archive,
-    /// The parsed `text.json`; the source of truth while the deck is open.
     pub text: Option<DeckText>,
-    /// The parsed `stage.json`, if the deck has overrides.
     pub stage: Option<StageData>,
     /// A missing stage has neither data nor a diagnostic. Invalid bytes stay in the archive.
     pub stage_error: Option<String>,
-    /// Why `text.json` could not be used, with line and column.
     pub text_error: Option<String>,
     pub level: Level,
     /// Why the level is lower than the archive allows: the page and `text.json` disagree on the
     /// number of cards.
     pub level_note: Option<String>,
-    /// Whether a page that shows a different number of cards than `text.json` has slides drops the
-    /// deck to play-only. A deck made by "New from a deck" has one slide over many scenes on purpose.
     pub card_check: bool,
     pub report: OpenReport,
     pub selection: Selection,
@@ -407,7 +367,6 @@ pub struct DocState {
     /// Size and modified time of the file as this deck last read or wrote it, to notice another
     /// program changing it underneath.
     pub disk_stamp: Option<(u64, std::time::SystemTime)>,
-    /// What the running page reported; empty until it says `ready`.
     pub live: Live,
     pub uid: u64,
     pub title: String,
@@ -415,7 +374,6 @@ pub struct DocState {
     stage_dirty: bool,
 }
 
-/// Where the text of the first `<title>` element starts and ends.
 fn title_span(html: &str) -> Option<(usize, usize)> {
     let lower = html.to_ascii_lowercase();
     let open = lower.find("<title")?;
@@ -428,8 +386,6 @@ fn title_span(html: &str) -> Option<(usize, usize)> {
 /// stage beside its 900 px height.
 pub const PAGE_SIZES: [(&str, u32, u32, f64); 3] = [("16:9", 1920, 1080, 1600.0), ("16:10", 1728, 1080, 1440.0), ("4:3", 1440, 1080, 1200.0)];
 
-/// Where the value of `data-size` on a page's `#stage` sits: only a page that carries it can
-/// change its size.
 fn size_span(html: &str) -> Option<(usize, usize)> {
     let open = html.find("<div id=\"stage\"")?;
     let tag = &html[open..open + html[open..].find('>')?];
@@ -439,12 +395,30 @@ fn size_span(html: &str) -> Option<(usize, usize)> {
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Seconds since the Unix epoch.
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct StageDimensions {
+    pub w: f64,
+    pub h: f64,
+}
+
 impl DocState {
+    pub fn stage_dimensions(&self) -> StageDimensions {
+        match self.stage.as_ref().and_then(|s| s.stage.as_ref()) {
+            Some(s) if s.w >= 100.0 && s.h >= 100.0 => StageDimensions { w: s.w, h: s.h },
+            _ => StageDimensions { w: 1600.0, h: 900.0 },
+        }
+    }
+
+    /// Prefer the stored size, as the renderer may still be showing the previous edit.
+    pub fn font_px(&self, slide: usize, block: usize) -> Option<f64> {
+        let vw = self.block(slide, block)?.style_value("fontSize").and_then(|v| v.strip_suffix("vw")?.parse::<f64>().ok());
+        vw.map(|v| v / 100.0 * self.stage_dimensions().w).or_else(|| self.live.rects.blocks.iter().find(|r| r.index == block)?.font_px)
+    }
+
     pub fn slide(&self, index: usize) -> Option<&model::Slide> {
         self.text.as_ref()?.slides.get(index)
     }
@@ -494,7 +468,6 @@ impl DocState {
         )
     }
 
-    /// Parse the editable members and decide the level.
     pub fn reparse(&mut self) {
         (self.text, self.text_error) = match self.member_str("text.json").map(DeckText::parse) {
             Some(Ok(text)) => (Some(text), None),
@@ -518,7 +491,6 @@ impl DocState {
         self.prune_selection();
     }
 
-    /// Drop selected cards and blocks that the text no longer has.
     fn prune_selection(&mut self) {
         let slides = self.text.as_ref().map(|t| &t.slides);
         self.selection.targets.retain(|t| match t {
@@ -563,16 +535,13 @@ impl DocState {
         if self.imported { format!("{base} (imported)") } else { base }
     }
 
-    /// The parsed card text, for editing.
     pub fn text_mut(&mut self) -> Result<&mut DeckText> {
         self.text
             .as_mut()
             .ok_or_else(|| EngineError::Other(self.text_error.clone().unwrap_or_else(|| "this deck has no card text (text.json)".into())))
     }
 
-    /// Make sure the deck carries the runtime: `lythos.js` added and the
-    /// page's own loader replaced by it. Applied the first time an edit needs a feature the
-    /// original loader lacks; a no-op after that. Returns true when it changed the archive.
+    /// Install the runtime and patch the loader on the first edit that needs them.
     pub fn ensure_runtime(&mut self) -> Result<bool> {
         let now = now_secs();
         let html = self.member_str("index.html").ok_or_else(|| EngineError::Other("the deck has no index.html".into()))?;
@@ -596,7 +565,6 @@ impl DocState {
         }
     }
 
-    /// The text of the page's `<title>`.
     pub fn page_title(&self) -> Option<String> {
         let html = self.member_str("index.html")?;
         let (from, to) = title_span(html)?;
@@ -609,7 +577,6 @@ impl DocState {
         match title_span(&html) {
             Some((from, to)) => html.replace_range(from..to, &text),
             None => {
-                // After `<head>`, or at the top of a page that has none.
                 let lower = html.to_ascii_lowercase();
                 let at = lower.find("<head>").map(|i| i + 6).or_else(|| lower.find("<body")).unwrap_or(0);
                 html.insert_str(at, &format!("<title>{text}</title>"));
@@ -619,7 +586,6 @@ impl DocState {
         Ok(())
     }
 
-    /// Which of [`PAGE_SIZES`] the deck's page is, when the deck lets it be chosen.
     pub fn page_size(&self) -> Option<usize> {
         let html = self.member_str("index.html")?;
         let (from, to) = size_span(html)?;
@@ -628,7 +594,6 @@ impl DocState {
         PAGE_SIZES.iter().position(|p| p.1 == w && p.2 == h)
     }
 
-    /// Give the page and the editor's stage one of [`PAGE_SIZES`].
     pub(crate) fn set_page_size(&mut self, i: usize) -> Result<()> {
         self.check_stage()?;
         let mut html = self.member_str("index.html").ok_or_else(|| EngineError::Other("the deck has no index.html".into()))?.to_owned();
@@ -636,11 +601,10 @@ impl DocState {
         let (_, w, h, stage_w) = PAGE_SIZES[i];
         html.replace_range(from..to, &format!("{w}x{h}"));
         self.archive.set("index.html", html.into_bytes(), now_secs())?;
-        self.edit_stage_data(|_, st| {
-            let extra = st.stage.take().map(|size| size.extra).unwrap_or_default();
-            st.stage = (i != 0 || !extra.is_empty()).then_some(lythos_model::StageSize { w: stage_w, h: 900.0, extra });
-            Ok(())
-        })
+        let st = self.stage_mut()?;
+        let extra = st.stage.take().map(|size| size.extra).unwrap_or_default();
+        st.stage = (i != 0 || !extra.is_empty()).then_some(lythos_model::StageSize { w: stage_w, h: 900.0, extra });
+        Ok(())
     }
 
     fn check_stage(&self) -> Result<()> {
@@ -650,16 +614,13 @@ impl DocState {
         Ok(())
     }
 
-    fn edit_stage_data(&mut self, edit: impl FnOnce(&Self, &mut StageData) -> Result<()>) -> Result<()> {
+    /// Only called inside a session edit, which restores both models on failure.
+    fn stage_mut(&mut self) -> Result<&mut StageData> {
         self.check_stage()?;
-        let mut stage = self.stage.clone().unwrap_or_default();
-        edit(self, &mut stage)?;
-        self.stage = Some(stage);
         self.stage_dirty = true;
-        Ok(())
+        Ok(self.stage.get_or_insert_default())
     }
 
-    /// Bring a runtime the deck already carries up to date.
     pub fn refresh_runtime(&mut self) -> Result<()> {
         if self.archive.get("lythos.js").is_some_and(|e| e.bytes[..] != *lythos_web::RUNTIME_JS.as_bytes()) {
             self.archive.set("lythos.js", lythos_web::RUNTIME_JS.as_bytes().to_vec(), now_secs())?;
@@ -713,7 +674,6 @@ impl DocState {
         Snapshot { archive: self.archive.clone() }
     }
 
-    /// Swap the current state with an undo or redo entry. The file path belongs to the tab.
     fn swap_history(&mut self, step: &mut HistoryEntry) -> Vec<Request> {
         let before_text = self.text.take();
         let before = &mut step.snapshot;
@@ -727,9 +687,6 @@ impl DocState {
     }
 }
 
-/// What the stage must redraw after the deck went from `before` to the document's current state:
-/// a reload when anything but card text changed (the runtime came or went, members changed, the
-/// slide count changed), otherwise just the cards that differ.
 fn requests_after(before_archive: &Archive, before_text: Option<&DeckText>, now: &DocState) -> Vec<Request> {
     let others_differ = before_archive.iter().filter(|(p, _)| *p != "text.json").any(|(p, e)| now.archive.get(p).is_none_or(|n| n.bytes != e.bytes))
         || now.archive.iter().filter(|(p, _)| *p != "text.json").any(|(p, _)| !before_archive.contains(p));
@@ -741,9 +698,6 @@ fn requests_after(before_archive: &Archive, before_text: Option<&DeckText>, now:
     a.slides.iter().zip(&b.slides).enumerate().filter(|(_, (x, y))| x != y).map(|(i, _)| Request::Card { slide: i }).collect()
 }
 
-/// Blocks on the app's clipboard, with the bytes of the pictures they refer to. This is the
-/// `application/x-lythos-blocks` format: a JSON array of blocks, with media for
-/// pictures.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct BlockClip {
     pub blocks: Vec<lythos_model::Block>,
@@ -752,11 +706,9 @@ pub struct BlockClip {
     pub media: Vec<(String, Vec<u8>)>,
 }
 
-/// The text the system clipboard carries for blocks, so they can be pasted into another window.
 pub const CLIP_MARKER: &str = "application/x-lythos-blocks:";
 
 impl BlockClip {
-    /// Encode for the system clipboard as marker-prefixed JSON.
     pub fn to_text(&self) -> String {
         format!("{CLIP_MARKER}{}", serde_json::to_string(self).unwrap_or_default())
     }
@@ -766,13 +718,11 @@ impl BlockClip {
     }
 }
 
-/// Whole slides on the app's clipboard: each card with its shots, and the pictures on it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SlideClip {
     /// The deck they were taken from, which still has their scenes.
     pub deck: u64,
     pub cards: Vec<ClippedCard>,
-    /// `(media path, bytes)` for every picture on them.
     #[serde(default)]
     pub media: Vec<(String, Vec<u8>)>,
 }
@@ -784,7 +734,6 @@ pub struct ClippedCard {
     pub shots: Vec<lythos_model::ShotOverride>,
 }
 
-/// As [`CLIP_MARKER`], for whole slides.
 pub const SLIDE_CLIP_MARKER: &str = "application/x-lythos-slides:";
 
 impl SlideClip {
@@ -816,8 +765,6 @@ pub use cmd::typed::{Action, Command};
 /// a sink with [Session::set_replay_sink] before recording.
 pub const JOURNAL_LIMIT: usize = 512;
 
-/// Fidelity of the opt-in command stream since its sink was installed. The
-/// diagnostic ring never counts as a replay source, even before its first eviction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplayStatus {
     Off,
@@ -837,8 +784,6 @@ pub struct JournalEntry {
     pub outcome: &'static str,
 }
 
-// Entries contain only scalars and static registry strings. Keep the retained
-// record payload within 64 KiB even if a future field increases its size.
 const _: () = assert!(std::mem::size_of::<JournalEntry>() * (JOURNAL_LIMIT + 1) <= 64 * 1024);
 
 #[derive(Default)]
@@ -853,7 +798,6 @@ impl std::io::Write for Size {
     }
 }
 
-/// Why KaTeX refused a formula.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TexError {
     pub message: String,
@@ -862,23 +806,16 @@ pub struct TexError {
     pub length: usize,
 }
 
-/// Typesets LaTeX. The engine never calls KaTeX itself: the app implements this
-/// over the stage page, tests use a stub. The return value is KaTeX's HTML, without the wrapper.
 pub trait TexRenderer {
     fn render(&self, tex: &str, display: bool) -> std::result::Result<String, TexError>;
 }
 
 #[derive(Default)]
 pub struct Session {
-    /// AutoRecover's bookkeeping; the interface calls `recovery_tick` while it runs.
     pub recovery: recovery::Recovery,
-    /// The decks opened or saved lately (File > Recent).
     pub recent: recent::Recent,
-    /// Typesets equations when a command gets source without its HTML.
     pub renderer: Option<Box<dyn TexRenderer>>,
-    /// Blocks cut or copied inside the app, with the pictures they use.
     pub clipboard: Option<BlockClip>,
-    /// Slides cut or copied, apart from the blocks so that neither loses the other.
     pub slide_clipboard: Option<SlideClip>,
     /// Shot thumbnails the interface has rendered, per document; a save stores them in the deck
     /// (`.lythos/`) so the next open shows them at once.
@@ -887,7 +824,6 @@ pub struct Session {
     docs: Vec<DocState>,
     active: Option<usize>,
     pub journal: std::collections::VecDeque<JournalEntry>,
-    /// Number of successful diagnostic records evicted from the beginning.
     pub journal_dropped: u64,
     pub last_rejection: Option<JournalEntry>,
     replay: Option<Box<dyn FnMut(&str, &Value)>>,
@@ -895,7 +831,6 @@ pub struct Session {
     replay_delivered: u64,
     replay_gap: bool,
     check_text: bool,
-    /// Stage requests commands made; the interface takes them with [`Session::take_requests`].
     requests: Vec<Request>,
     untitled: usize,
 }
@@ -905,7 +840,6 @@ impl Session {
         Self::default()
     }
 
-    /// Write AutoRecover copies that are due.
     pub fn recovery_tick(&mut self, now: std::time::Instant) -> usize {
         self.recovery.tick(&mut self.docs, now)
     }
@@ -943,7 +877,6 @@ impl Session {
     pub fn active(&self) -> Option<&DocState> {
         self.active.and_then(|i| self.docs.get(i))
     }
-    /// Look up a block on the active deck, including during a page reload.
     pub fn block(&self, slide: usize, block: usize) -> Option<&model::Block> {
         self.active()?.block(slide, block)
     }
@@ -1009,7 +942,6 @@ impl Session {
         std::mem::take(&mut self.requests)
     }
 
-    /// The page of document `uid` said it is ready: it lists the deck's shots.
     pub fn stage_ready(&mut self, uid: u64, shots: Vec<ShotInfo>, level: u8, groups: Vec<String>) {
         if let Some(d) = self.document_mut(uid) {
             d.live.ready = true;
@@ -1023,7 +955,6 @@ impl Session {
         }
     }
 
-    /// The labels the page listed.
     pub fn stage_labels(&mut self, uid: u64, labels: Vec<LabelInfo>) {
         if let Some(d) = self.document_mut(uid) {
             d.live.labels = labels;
@@ -1036,7 +967,6 @@ impl Session {
         }
     }
 
-    /// The page moved to another shot by itself (a key, a click on its own arrows).
     pub fn stage_nav(&mut self, uid: u64, shot: usize) {
         if let Some(d) = self.document_mut(uid) {
             d.live.cur = shot;
@@ -1078,18 +1008,10 @@ impl Session {
     /// mutating command restores what it started from.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
         let params = if params.is_null() { &Value::Object(Default::default()) } else { params };
-        self.dispatch(id, params, |s, spec| (spec.run)(s, params))
+        self.dispatch(id, params, |s, spec, p| (spec.run)(s, p))
     }
 
-    // Both the compatibility adapter and typed operations enter here. Typed
-    // payloads need a JSON tree only when a replay consumer explicitly asks.
-    fn dispatch(&mut self, id: &str, params: &impl Serialize, run: impl FnOnce(&mut Self, &CommandSpec) -> Result<Value>) -> Result<Value> {
-        self.dispatch_owned(id, params, |s, spec, _| run(s, spec))
-    }
-
-    // Take the payload by value so a pre-validated file batch can transfer
-    // ownership of its bytes directly into the archive after recording.
-    fn dispatch_owned<P: Serialize>(&mut self, id: &str, params: P, run: impl FnOnce(&mut Self, &CommandSpec, P) -> Result<Value>) -> Result<Value> {
+    fn dispatch<P: Serialize>(&mut self, id: &str, params: P, run: impl FnOnce(&mut Self, &CommandSpec, P) -> Result<Value>) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_owned()))?;
         if let Err(why) = (spec.enabled)(self) {
             return Err(EngineError::Disabled(id.to_owned(), why));
@@ -1125,9 +1047,7 @@ impl Session {
         }
     }
 
-    /// The sidebar restricts which commands are allowed before dispatch.
-    /// Validate text changes inside the transaction so refusal cannot create
-    /// a redo step, evict an existing step, or send a renderer update.
+    /// Check the sidebar’s text restrictions inside the transaction so rejection preserves undo and redo.
     pub fn execute_checked_text(&mut self, id: &str, params: &Value) -> Result<Value> {
         let previous = std::mem::replace(&mut self.check_text, true);
         let result = self.execute(id, params);
@@ -1173,10 +1093,29 @@ impl Session {
         command_specs().iter().map(|c| c.info(self)).collect()
     }
 
-    /// One undoable change to the active deck. `f` mutates the deck; on error everything it did
-    /// is rolled back, on success the previous state becomes one undo step and redo is cleared.
     fn edit<T>(&mut self, label: &str, f: impl FnOnce(&mut DocState) -> Result<T>) -> Result<T> {
         self.edit_step(label, None, false, f)
+    }
+
+    fn edit_cards<R: IntoIterator<Item = Request>>(
+        &mut self,
+        label: &str,
+        runtime: bool,
+        change: impl FnOnce(&mut DocState) -> Result<R>,
+    ) -> Result<()> {
+        let (requests, reload) = self.edit(label, |d| {
+            let installed = runtime && d.ensure_runtime()?;
+            let requests = change(d)?;
+            d.touch_text();
+            let stylesheet_changed = cmd::equation::sync_katex(d)?;
+            Ok((requests, installed || stylesheet_changed))
+        })?;
+        if reload {
+            self.push_request(Request::Reload);
+        } else {
+            self.requests.extend(requests);
+        }
+        Ok(())
     }
 
     fn edit_step<T>(&mut self, label: &str, equation: Option<(usize, usize)>, merge: bool, f: impl FnOnce(&mut DocState) -> Result<T>) -> Result<T> {

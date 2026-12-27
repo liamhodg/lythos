@@ -1,30 +1,22 @@
-//! Equations as the deck stores them: the markup around KaTeX's output, finding
-//! inline equations in a block's HTML, and the translator that turns the reference deck's
-//! hand-written equations into LaTeX.
-
 use crate::html::{esc_attr, read_tag};
 
 fn unesc(v: &str) -> String {
     v.replace("&nbsp;", "\u{a0}").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
 }
 
-/// The stored HTML of a display equation: `rendered` is KaTeX's output for `tex`.
 pub fn display_html(tex: &str, rendered: &str) -> String {
     format!("<div class=\"lys-tex\" data-tex=\"{0}\" aria-label=\"{0}\">{1}</div>", esc_attr(tex), rendered)
 }
 
-/// The markup of an inline equation inside a title or text.
 pub fn inline_html(tex: &str, rendered: &str) -> String {
     format!("<span class=\"m lys-tex inline\" data-tex=\"{}\">{}</span>", esc_attr(tex), rendered)
 }
 
-/// The `data-tex` of the first element of `html`, if it has one.
 pub fn data_tex(html: &str) -> Option<String> {
     let t = read_tag(html.trim_start())?;
     t.attrs.iter().find(|(k, _)| k == "data-tex").map(|(_, v)| unesc(v))
 }
 
-/// One inline equation found in a piece of HTML.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inline {
     /// Byte range of the whole `<span>…</span>`.
@@ -63,13 +55,10 @@ pub fn inline_equations(html: &str) -> Vec<Inline> {
     out
 }
 
-/// The byte just after the `</span>` closing the span whose content starts at `from`.
 pub(crate) fn matching_close(html: &str, from: usize) -> usize {
     close_of(html, from, "span").1
 }
 
-/// Replace the inline equations of `html` with the strings `f` returns for their source, keeping
-/// everything else byte for byte.
 pub fn replace_inline(html: &str, mut f: impl FnMut(&str) -> Option<String>) -> String {
     replace_ranges(html, inline_equations(html).into_iter().filter_map(|eq| Some((eq.range, f(&eq.tex)?))))
 }
@@ -122,7 +111,6 @@ fn close_of(html: &str, from: usize, name: &str) -> (usize, usize) {
     (html.len(), html.len())
 }
 
-/// The hand-written formulas of `html` that are not equations yet, in order.
 pub fn legacy_inlines(html: &str) -> Vec<LegacyInline> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -156,7 +144,6 @@ pub fn legacy_inlines(html: &str) -> Vec<LegacyInline> {
     out
 }
 
-/// Replace the hand-written formulas of `html` with `f(inline)`'s markup, byte for byte elsewhere.
 pub fn replace_legacy(html: &str, mut f: impl FnMut(&LegacyInline) -> Option<String>) -> String {
     replace_ranges(
         html,
@@ -166,8 +153,6 @@ pub fn replace_legacy(html: &str, mut f: impl FnMut(&LegacyInline) -> Option<Str
         }),
     )
 }
-
-// ---------------------------------------------------------------- legacy translator
 
 enum Node {
     Text(String),
@@ -191,7 +176,6 @@ fn parse_nodes(html: &str) -> Vec<Node> {
                     top.2.push(Node::El { tag, class, kids });
                 }
             } else if matches!(t.name.as_str(), "br" | "img" | "hr") {
-                // Void elements carry nothing a formula needs.
             } else {
                 let class = t.attrs.iter().find(|(k, _)| k == "class").map(|(_, v)| v.clone()).unwrap_or_default();
                 stack.push((t.name, class, Vec::new()));
@@ -215,7 +199,6 @@ fn parse_nodes(html: &str) -> Vec<Node> {
     stack.pop().map(|f| f.2).unwrap_or_default()
 }
 
-/// Operators KaTeX has a command for; other upright runs become `\operatorname`.
 const KNOWN_OPS: &[&str] = &["lim", "det", "log", "arg", "max", "min", "sup", "inf", "exp", "sin", "cos", "tan", "ln", "deg", "dim", "ker", "gcd"];
 
 fn symbol(c: char) -> Option<&'static str> {
@@ -332,7 +315,6 @@ impl Tr {
         while i < chars.len() {
             let c = chars[i];
             if c == '\u{221a}' {
-                // Square root of the next letter or digit run.
                 let mut j = i + 1;
                 while j < chars.len() && chars[j].is_alphanumeric() {
                     j += 1;
@@ -471,7 +453,6 @@ pub fn legacy_to_tex(html: &str) -> String {
     let nodes = parse_nodes(html);
     let mut t = Tr { out: String::new(), sqrt: false, brackets: 0 };
     t.nodes(&nodes, false);
-    // Spaces next to brackets and braces carry no meaning in a formula.
     let mut s = t.out.trim().to_string();
     while s.contains("  ") {
         s = s.replace("  ", " ");
@@ -479,7 +460,6 @@ pub fn legacy_to_tex(html: &str) -> String {
     s
 }
 
-/// True if `html` is the reference deck's hand-written display equation (a `div.eq`).
 pub fn is_legacy_equation(html: &str) -> bool {
     read_tag(html.trim_start()).is_some_and(|t| !t.closing && t.attrs.iter().any(|(k, v)| k == "class" && v.split_whitespace().any(|c| c == "eq")))
 }
@@ -515,14 +495,10 @@ mod tests {
 
     #[test]
     fn relations_thousands_and_spacing_translate() {
-        // A bare tilde is the relation, not TeX's non-breaking space.
         assert_eq!(legacy_to_tex("<i>x</i> ~ N(0, <i>I</i><sub>100</sub>)"), "x \\sim N(0, I_{100})");
-        // A transposed matrix is X^{\top}, not a superscript inside a superscript.
         assert_eq!(legacy_to_tex("<i>XX</i><sup>\u{22a4}</sup>"), "XX^{\\top}");
-        // 4,000 is one number; a comma between words keeps its space.
         assert_eq!(legacy_to_tex("<i>n</i> = 32,000"), "n = 32{,}000");
         assert_eq!(legacy_to_tex("(0, 1)"), "(0, 1)");
-        // The thin spaces between factors survive.
         assert_eq!(legacy_to_tex("<i>c</i>\u{2009}<i>z</i>"), "c\\,z");
     }
 

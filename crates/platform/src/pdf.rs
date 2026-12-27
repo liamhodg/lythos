@@ -1,9 +1,5 @@
-//! A PDF's pages as PNG pictures, for File > Import. macOS draws them itself; elsewhere
-//! `pdftoppm` (poppler) does.
-
 use std::path::{Path, PathBuf};
 
-/// The longer side of a page's picture, in pixels.
 const LONG_EDGE: f64 = 1600.0;
 /// A longer document is refused: each page is a slide for the agent to build.
 const MAX_PAGES: usize = 150;
@@ -45,7 +41,6 @@ pub fn render_pages(pdf: &Path, dir: &Path) -> Result<Vec<PathBuf>, String> {
         .collect()
 }
 
-/// One page on white, as RGBA.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 fn draw(page: &objc2_core_graphics::CGPDFPage) -> Option<(u32, u32, Vec<u8>)> {

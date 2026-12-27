@@ -1,17 +1,4 @@
-//! Lythos desktop application entry point: CLI dispatch, CEF bootstrap, and `eframe` window shell.
-//!
-//! # Modes of Operation
-//!
-//! - `lythos [deck.lys]`: boots Chromium via `lythos_stage::boot`, opens the `eframe`/`wgpu`
-//!   window, connects OS [`Services`], and runs [`Shell`] (`impl eframe::App`).
-//! - `lythos export|import|mcp ...`: handled headlessly by [`cli`] before CEF initializes.
-//! - `--features selftest` (`LYTHOS_SELFTEST=<dir>`): compiles in the live-CEF end-to-end test
-//!   harness (excluded from default release binaries).
-//!
-//! # Safety Boundary
-//!
-//! Inherits workspace `unsafe_code = "forbid"`; all `unsafe` FFI lives in `lythos-platform` and
-//! `lythos-stage`.
+//! Headless CLI commands run before Chromium starts. Build with `selftest` to enable `LYTHOS_SELFTEST`.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -68,7 +55,6 @@ fn main() -> std::process::ExitCode {
             if let Err(e) = lythos_ui::framework::install(&cc.egui_ctx, false) {
                 eprintln!("{e}");
             }
-            // Finder's "open this deck" arrives as a message to the application delegate.
             lythos_platform::finder::install();
             let ctx = cc.egui_ctx.clone();
             lythos_stage::set_wake(move |after| match after {
@@ -124,8 +110,6 @@ fn main() -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
-/// The app's icon for the Dock and window. eframe puts its own default icon over the bundle's
-/// unless the app passes one.
 fn app_icon() -> egui::IconData {
     let decoder = png::Decoder::new(std::io::Cursor::new(&include_bytes!("../../../assets/icon/lythos-512.png")[..]));
     let Ok(mut reader) = decoder.read_info() else { return egui::IconData::default() };
@@ -139,7 +123,6 @@ fn app_icon() -> egui::IconData {
     }
 }
 
-/// The picture on the system clipboard, encoded as PNG.
 #[cfg(target_os = "macos")]
 fn cursor_position() -> Option<(f32, f32)> {
     use core_graphics::event::CGEvent;
@@ -166,15 +149,12 @@ fn clipboard_png() -> Option<Vec<u8>> {
 
 struct Shell {
     perf: [bool; 2],
-    /// `LYTHOS_PERF`: window frames and stage paints counted over the last second.
     rate: (Instant, u32, u64, f64),
     logic_ms: f64,
     title: String,
     app: LythosApp,
-    /// Chromium, shut down when the window closes.
     runtime: Option<lythos_stage::Runtime>,
     started: Instant,
-    /// Frames since the window's colour space was last set (it is set again now and then).
     tagged: Option<u32>,
     #[cfg(feature = "selftest")]
     selftest: Option<selftest::Run>,
@@ -192,7 +172,6 @@ impl eframe::App for Shell {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Decks Finder asked for (double-click, Open With, dropped on the Dock icon).
         for path in lythos_platform::finder::take() {
             self.app.open_path(&path);
         }
@@ -222,7 +201,6 @@ impl eframe::App for Shell {
 
     fn on_exit(&mut self) {
         self.app.shutdown_stage();
-        // Shut Chromium down now, while the window still exists.
         drop(self.runtime.take());
         // macOS: end the process here. Letting eframe tear the window down sends
         // `applicationWillTerminate` while winit is still inside an event, which it treats as a

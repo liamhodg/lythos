@@ -10,7 +10,6 @@ use std::sync::Mutex;
 
 static WAITING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// The decks Finder asked to open since the last call.
 pub fn take() -> Vec<PathBuf> {
     WAITING.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default()
 }
@@ -31,7 +30,6 @@ mod mac {
     use objc2::{msg_send, sel};
     use std::path::PathBuf;
 
-    /// What AppKit calls with the documents to open.
     #[allow(unsafe_code)]
     unsafe extern "C-unwind" fn open_urls(_this: *mut AnyObject, _cmd: Sel, _app: *mut AnyObject, urls: *mut AnyObject) {
         if urls.is_null() {
@@ -62,7 +60,6 @@ mod mac {
         }
     }
 
-    /// Add (or replace) `application:openURLs:` on `class`.
     #[allow(unsafe_code)]
     fn add_to_class(class: *const AnyClass) {
         // SAFETY: `class` is a registered class; the method added has the signature the type

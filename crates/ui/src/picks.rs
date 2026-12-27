@@ -1,8 +1,4 @@
-//! The slide list's selection and keys (the thumbnail pane and the sorter): several slides picked
-//! with Shift or Cmd/Ctrl, then cut, copied, pasted, duplicated, hidden, moved or deleted together.
-//!
-//! A card is picked, not a shot. The picks count only while the current slide is among them, so
-//! going elsewhere (the timeline, the menu) leaves just the slide showing selected.
+//! Selection groups shots by card and collapses when navigation leaves the selected cards.
 
 use egui::{Event, Key, Modifiers};
 use lythos_engine::{ShotInfo, SlideClip};
@@ -11,25 +7,20 @@ use serde_json::{Value, json};
 use crate::app::LythosApp;
 use crate::state::ViewMode;
 
-/// The first shot of every card.
 fn heads(shots: &[ShotInfo]) -> Vec<usize> {
     (0..shots.len()).filter(|&i| i == 0 || !shots[i].same).collect()
 }
 
-/// Which card, counting from 0, shot `i` belongs to.
 fn card_at(heads: &[usize], i: usize) -> usize {
     heads.iter().rposition(|&h| h <= i).unwrap_or(0)
 }
 
 impl LythosApp {
-    /// The shots, and the one last gone to: what was clicked counts at once, before the page has
-    /// reported that it is there.
     fn listed(&self) -> (Vec<ShotInfo>, usize) {
         let Some(d) = self.session.active() else { return Default::default() };
         (d.live.shots.clone(), d.selection.shot.min(d.live.shots.len().saturating_sub(1)))
     }
 
-    /// The picked cards, as positions among the cards, in order.
     pub(crate) fn picked_cards(&self) -> Vec<usize> {
         let (shots, cur) = self.listed();
         if shots.is_empty() {
@@ -43,7 +34,6 @@ impl LythosApp {
         if out.contains(&here) { out } else { vec![here] }
     }
 
-    /// The first shot's key of every picked card.
     pub fn picked_slide_keys(&self) -> Vec<String> {
         let (shots, _) = self.listed();
         let heads = heads(&shots);
@@ -60,7 +50,6 @@ impl LythosApp {
         self.run("nav.goto", json!({ "shot": shot, "travel": false }));
     }
 
-    /// Something chosen from a slide's right-click menu.
     pub(crate) fn slide_menu_action(&mut self, ctx: &egui::Context, id: &str) {
         match id {
             "cut" => self.copy_slides(ctx, true),
@@ -70,7 +59,6 @@ impl LythosApp {
         }
     }
 
-    /// Pick from the card the range started at through shot `shot`, and show it.
     fn pick_through(&mut self, shot: usize) {
         let (shots, cur) = self.listed();
         let heads = heads(&shots);
@@ -89,8 +77,6 @@ impl LythosApp {
         self.set_picks(&range);
     }
 
-    /// A click on shot `i` in a list: alone, with Shift for a range, with Cmd or Ctrl to add or
-    /// take away one.
     pub(crate) fn pick_click(&mut self, i: usize, m: Modifiers, travel: bool) {
         if !self.commit_drafts() {
             return;
@@ -125,7 +111,6 @@ impl LythosApp {
         }
     }
 
-    /// Move the slide showing by the arrow keys; `extend` takes whole cards into the selection.
     fn pick_step(&mut self, delta: isize, extend: bool) {
         let (shots, cur) = self.listed();
         if shots.is_empty() {
@@ -142,7 +127,6 @@ impl LythosApp {
         }
     }
 
-    /// Run `shot.delete`, `shot.hide`, `shot.duplicate` or `shot.join` on the picked slides.
     pub(crate) fn slide_command(&mut self, id: &str) {
         let keys = self.picked_slide_keys();
         if keys.is_empty() {
@@ -159,7 +143,6 @@ impl LythosApp {
 
     fn after_slides(&mut self, id: &str, out: Option<Value>) {
         let Some(out) = out else { return };
-        // What was just made is what is selected.
         if matches!(id, "shot.duplicate" | "shot.paste") {
             self.ui.picks = out["keys"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect();
         } else if matches!(id, "shot.delete" | "shot.cut") {
@@ -168,7 +151,6 @@ impl LythosApp {
         self.thumbs_follow();
     }
 
-    /// Copy or cut the picked slides, onto the app's clipboard and as text onto the system's.
     pub(crate) fn copy_slides(&mut self, ctx: &egui::Context, cut: bool) {
         let keys = self.picked_slide_keys();
         if keys.is_empty() {
@@ -186,7 +168,6 @@ impl LythosApp {
         self.after_slides(id, out);
     }
 
-    /// Paste slides after the picked ones. Copied blocks go onto the slide showing instead.
     pub(crate) fn paste_slides(&mut self, text: Option<&str>) {
         let ours = text.is_some_and(|t| SlideClip::from_text(t).is_some());
         if let Some(t) = text.filter(|t| !ours && lythos_engine::BlockClip::from_text(t).is_some()) {
@@ -209,7 +190,6 @@ impl LythosApp {
         self.after_slides("shot.paste", out);
     }
 
-    /// Move the picked cards so that they land before the card now at `before`.
     pub(crate) fn move_picked(&mut self, before: usize) {
         let cards = self.picked_cards();
         let to = before - cards.iter().filter(|&&c| c < before).count();
@@ -223,7 +203,6 @@ impl LythosApp {
         self.thumbs_follow();
     }
 
-    /// Whether the keyboard belongs to a list of slides.
     pub(crate) fn list_has_keys(&self, ctx: &egui::Context) -> bool {
         (self.ui.view == ViewMode::Sorter || (self.ui.view == ViewMode::Normal && self.ui.show_thumbs && self.ui.pane_focus))
             && self.editing.is_none()
@@ -266,7 +245,6 @@ impl LythosApp {
                     if let Some(step) = step {
                         if !*pressed {
                         } else if cmd {
-                            // Cmd or Ctrl with an arrow carries the picked slides; with Shift, to the end.
                             let cards = self.picked_cards();
                             let (Some(&first), Some(&last)) = (cards.first(), cards.last()) else { continue };
                             let before = match (step < 0, m.shift) {
@@ -336,8 +314,6 @@ impl LythosApp {
     }
 }
 
-/// A slide's right-click menu. `many`: several slides are picked. Returns what was chosen, for
-/// [`LythosApp::slide_menu_action`].
 pub(crate) fn slide_menu(response: &egui::Response, many: bool, first: bool, hidden: bool) -> Option<&'static str> {
     let mut chosen = None;
     let s = if many { "s" } else { "" };

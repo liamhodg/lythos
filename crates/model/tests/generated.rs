@@ -38,7 +38,6 @@ fn generated_models_preserve_unknown_fields_and_accepted_mutations_are_stable() 
         for source in [card.to_string(), stage.to_string(), text.into()] {
             let bytes = mutate(source.into_bytes(), seed);
             let input = String::from_utf8_lossy(&bytes);
-            // Exercise both the Unicode text routines and the JSON readers.
             let _ = normalise_inline(&input);
             let _ = strip_active(&input);
             if let Ok(text) = DeckText::parse(&input) {

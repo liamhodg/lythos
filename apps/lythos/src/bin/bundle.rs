@@ -46,7 +46,6 @@ fn mac_bundle(out: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Linux and Windows need the Chromium libraries beside the executable in the unpacked archive.
 #[cfg(not(target_os = "macos"))]
 fn folder(out: &Path) {
     use std::fs;
@@ -59,7 +58,6 @@ fn folder(out: &Path) {
             fail(format!("cannot copy {}: {e}", from.display()));
         }
     }
-    /// Chromium's libraries and data, not the other things cargo leaves in the folder.
     fn chromium(name: &str) -> bool {
         let ends = [".so", ".dll", ".pak", ".dat", ".bin", ".json"];
         ends.iter().any(|e| name.ends_with(e)) || name.contains(".so.") || matches!(name, "chrome-sandbox" | "CREDITS.html")
@@ -94,13 +92,11 @@ fn folder(out: &Path) {
     }
     #[cfg(target_os = "linux")]
     linux_extras(&dir);
-    // Windows' own tar writes zip files.
     let (packed, flags) = if cfg!(windows) { (out.join(format!("{name}.zip")), "-acf") } else { (out.join(format!("{name}.tar.gz")), "-czf") };
     let ok = std::process::Command::new("tar").arg(flags).arg(&packed).arg("-C").arg(out).arg(&name).status().is_ok_and(|s| s.success());
     println!("{}", if ok { packed.display().to_string() } else { format!("{} (not packed: tar failed)", dir.display()) });
 }
 
-/// A launcher, a desktop entry that claims `.lys`, and the icon.
 #[cfg(target_os = "linux")]
 fn linux_extras(dir: &Path) {
     use std::fs;
@@ -129,14 +125,12 @@ Terminal=false
     }
 }
 
-/// Declare `.lys` as the app's document type, so Finder offers Lythos for it.
 #[cfg(target_os = "macos")]
 fn associate_lys(app: &Path) {
     let plist = app.join("Contents/Info.plist");
     let edit = |cmd: &str| {
         let _ = std::process::Command::new("/usr/libexec/PlistBuddy").arg("-c").arg(cmd).arg(&plist).status();
     };
-    // The name at the top of the screen.
     edit("Set :CFBundleName Lythos");
     edit("Delete :CFBundleDocumentTypes");
     edit("Add :CFBundleDocumentTypes array");
@@ -162,8 +156,6 @@ fn associate_lys(app: &Path) {
     edit("Add :UTExportedTypeDeclarations:0:UTTypeTagSpecification:public.filename-extension:0 string lys");
 }
 
-/// The app's icon and the one `.lys` files show, from `assets/icon/` (made by
-/// `tools/make_icon.py`).
 #[cfg(target_os = "macos")]
 fn add_icon(app: &Path) {
     let icns = std::path::Path::new("assets/icon/lythos.icns");
@@ -182,7 +174,6 @@ fn add_icon(app: &Path) {
     }
 }
 
-/// The disk image, laid out by `tools/make_dmg.py`; a plain one if that cannot run.
 #[cfg(target_os = "macos")]
 fn dmg(out: &Path, app: &Path) {
     let target = out.join("Lythos.dmg");

@@ -57,7 +57,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     rich_cases(&dir)
 }
 
-/// Exercise the same KaTeX build as the app, with no provider, network or browser process.
 fn rich_cases(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let katex = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../web/assets/katex.min.js");
     let tex = "x^2+1";

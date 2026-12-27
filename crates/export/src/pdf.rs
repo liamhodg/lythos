@@ -1,6 +1,3 @@
-//! The PDF: one page per shot holding a still of the stage, with an invisible text layer so the
-//! document can be searched and copied from, and bookmarks from the card titles.
-
 use std::io::Write;
 
 use pdf_writer::types::{SystemInfo, TextRenderingMode, UnicodeCmap};
@@ -24,7 +21,6 @@ pub struct Page {
     pub height: u32,
     pub rgb: Vec<u8>,
     pub runs: Vec<Run>,
-    /// The card's title, for the bookmarks.
     pub title: Option<String>,
 }
 
@@ -36,7 +32,6 @@ pub enum Quality {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageSize {
-    /// The stage's own shape, 13.33 in wide.
     Stage,
     A4,
     Letter,
@@ -111,7 +106,6 @@ impl Codes {
             .collect()
     }
 
-    /// The `/ToUnicode` stream: every code a page may use, with the extras as declared.
     fn cmap(&self) -> Vec<u8> {
         let mut m: UnicodeCmap<u8> = UnicodeCmap::new(Name(b"Lythos"), SystemInfo { registry: Str(b"Adobe"), ordering: Str(b"UCS"), supplement: 0 });
         for c in 0x20u8..=0x7e {
@@ -127,7 +121,6 @@ impl Codes {
     }
 }
 
-/// A page's size in points and where the picture goes on it.
 fn layout(p: &Page, size: PageSize) -> (f32, f32, f32, f32, f32, f32) {
     let (pw, ph) = match size {
         PageSize::Stage => (960.0_f32, 960.0 * p.height as f32 / p.width.max(1) as f32),
@@ -139,7 +132,6 @@ fn layout(p: &Page, size: PageSize) -> (f32, f32, f32, f32, f32, f32) {
     (pw, ph, (pw - iw) / 2.0, (ph - ih) / 2.0, iw, ih)
 }
 
-/// The encoded image and page metadata. No raw pixels survive encoding.
 pub struct EncodedPage {
     page: Page,
     filter: Filter,
@@ -152,7 +144,6 @@ impl EncodedPage {
     }
 }
 
-/// Encode one image, reporting malformed frame sizes and codec failures.
 pub fn encode(p: &Page, quality: Quality) -> Result<EncodedPage, String> {
     let pixels = u64::from(p.width) * u64::from(p.height);
     if p.width > i32::MAX as u32 || p.height > i32::MAX as u32 || pixels == 0 || pixels.checked_mul(3) != Some(p.rgb.len() as u64) {

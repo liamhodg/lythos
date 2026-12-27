@@ -13,7 +13,6 @@ use serde_json::json;
 
 const USAGE: &str = "usage:\n  lythos export <deck> --html|--zip|--folder <out>\n  lythos import <zip|folder|html> --out <deck.lys>\n  lythos mcp                   the commands as MCP tools over stdio\n  lythos <deck.lys>            open a deck\n(PDF export is File > Export in the app: it needs the stage to draw each shot.)";
 
-/// Run a conversion if the command line asks for one. `None` means open the app as usual.
 pub fn run(args: &[String]) -> Option<i32> {
     let cmd = args.first()?.as_str();
     if cmd == "mcp" {

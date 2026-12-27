@@ -41,8 +41,6 @@ fn open(bytes: &[u8]) -> Result<(Archive, lythos_archive::OpenReport), ArchiveEr
     Archive::from_bytes(bytes)
 }
 
-// ---------------------------------------------------------------- round trip
-
 #[test]
 fn fixture_members_survive_read_then_write() {
     let (a, report) = open(&fixture()).unwrap();
@@ -55,7 +53,6 @@ fn fixture_members_survive_read_then_write() {
         assert_eq!(e.bytes, b.get(path).unwrap().bytes, "{path}");
         assert_eq!(e.mtime, b.get(path).unwrap().mtime, "{path} mtime");
     }
-    // Member order: priority files first, then read order.
     let names: Vec<_> = b.iter().map(|(k, _)| k.to_owned()).collect();
     assert_eq!(&names[..2], ["index.html", "text.json"]);
 }
@@ -138,11 +135,8 @@ fn gnu_long_names_are_read() {
     let t2 = raw_tar(&[(b"././@LongLink", b'L', &data), (b"truncated", b'0', b"hi"), (b"other/x", b'0', b"o")]);
     let (a, _) = open(&t2).unwrap();
     assert!(a.contains(&long), "{:?}", a.iter().map(|(k, _)| k).collect::<Vec<_>>());
-    // Alone, the single top-level folder is a wrapper and is stripped.
     assert!(open(&t).unwrap().0.contains("index.html"));
 }
-
-// ---------------------------------------------------------------- read rules
 
 #[test]
 fn directories_are_ignored_and_unsafe_types_skipped_with_warning() {
@@ -269,8 +263,6 @@ fn set_rejects_bad_paths() {
     }
 }
 
-// ---------------------------------------------------------------- detection and wrappers
-
 #[test]
 fn detection_needs_ustar_and_index_html() {
     assert!(lythos_archive::looks_like_deck(&fixture()));
@@ -293,8 +285,6 @@ fn wrapper_not_stripped_when_index_is_not_inside_or_roots_differ() {
     let t = raw_tar(&[(b"a/index.html", b'0', b"h"), (b"b/x", b'0', b"j")]);
     assert!(open(&t).unwrap().1.stripped_wrapper.is_none());
 }
-
-// ---------------------------------------------------------------- other containers
 
 fn deck_dir() -> tempfile::TempDir {
     let (a, _) = open(&fixture()).unwrap();
@@ -359,8 +349,6 @@ fn garbage_zip_is_an_error() {
     assert!(matches!(convert::import_zip(b"nope"), Err(ArchiveError::Zip(_))));
 }
 
-// ---------------------------------------------------------------- atomic save
-
 #[test]
 fn save_is_atomic_and_leaves_no_temp_file() {
     let d = tempfile::tempdir().unwrap();
@@ -379,7 +367,6 @@ fn failed_save_keeps_the_original_and_removes_the_temp() {
     let d = tempfile::tempdir().unwrap();
     let target = d.path().join("talk.lys");
     std::fs::write(&target, b"original").unwrap();
-    // Make the rename fail: the target is a non-empty directory.
     std::fs::remove_file(&target).unwrap();
     std::fs::create_dir(&target).unwrap();
     std::fs::write(target.join("inside"), b"x").unwrap();
@@ -487,7 +474,6 @@ fn export_folder_does_not_write_through_links_in_the_folder() {
         assert!(convert::export_folder(&a, dest.path(), true).is_err(), "{name}");
         assert_eq!(std::fs::read_to_string(outside.path().join("a.txt")).unwrap(), "keep");
     }
-    // A hard link is replaced, not written into.
     let dest = tempfile::tempdir().unwrap();
     std::fs::hard_link(outside.path().join("a.txt"), dest.path().join("index.html")).unwrap();
     convert::export_folder(&a, dest.path(), true).unwrap();

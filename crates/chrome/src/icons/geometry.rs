@@ -3,11 +3,6 @@ use super::{
     pos2, vec2,
 };
 
-// ---------------------------------------------------------------------------------------------
-// Drawing toolkit
-// ---------------------------------------------------------------------------------------------
-
-/// A logical colour, resolved against the theme ink and the disabled flag.
 #[derive(Clone, Copy)]
 pub(super) enum C {
     Ink(f32),
@@ -44,7 +39,6 @@ pub(super) const W: C = C::White;
 
 pub(super) const N: C = C::None;
 
-/// Light tint of an accent, for fills behind outlines.
 pub(super) fn t(c: C) -> C {
     c.a(0.25)
 }
@@ -62,9 +56,7 @@ pub(super) enum Glyph {
 pub(super) struct Pen<'a> {
     pub(super) p: &'a Painter,
     pub(super) o: Pos2,
-    /// Points per design unit.
     pub(super) k: f32,
-    /// Base stroke width in points.
     pub(super) sw: f32,
     pub(super) ink: Color32,
     pub(super) dis: bool,
@@ -105,7 +97,6 @@ pub(super) fn quad_pts(p0: P2, p1: P2, p2: P2, n: usize) -> Vec<P2> {
         .collect()
 }
 
-/// Rounds the corners of a polyline by `r` design units.
 pub(super) fn round_pts(pts: &[P2], r: f32, closed: bool) -> Vec<P2> {
     let n = pts.len();
     if n < 3 || r <= 0.0 {
@@ -139,7 +130,6 @@ pub(super) fn rrect_pts(x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> Vec<P2> {
     round_pts(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)], r, true)
 }
 
-/// Star polygon with `n` points.
 pub(super) fn star_pts(c: P2, ro: f32, ri: f32, n: usize, rot: f32) -> Vec<P2> {
     (0..n * 2)
         .map(|i| {
@@ -235,7 +225,6 @@ impl Pen<'_> {
             }
             C::White => {
                 if self.dis {
-                    // Glyphs on solid fills stay legible as a darker mark.
                     self.ink.gamma_multiply(0.6)
                 } else {
                     Color32::WHITE
@@ -248,8 +237,6 @@ impl Pen<'_> {
     fn stroke(&self, c: C, w: f32) -> Stroke {
         Stroke::new(self.sw * w, self.col(c))
     }
-
-    // --- lines ---
 
     pub(super) fn line_w(&self, pts: &[P2], c: C, w: f32) {
         if pts.len() < 2 {
@@ -304,9 +291,6 @@ impl Pen<'_> {
         self.p.extend(Shape::dashed_line(&v, self.stroke(c, 1.0), dash * self.k, gap * self.k));
     }
 
-    // --- filled shapes ---
-
-    /// Any simple polygon: filled via triangulation, stroked as a closed path.
     pub(super) fn shape_w(&self, pts: &[P2], fill: C, stroke: C, w: f32) {
         if pts.len() < 3 {
             return;
@@ -341,7 +325,6 @@ impl Pen<'_> {
         self.shape(&round_pts(pts, r, true), fill, stroke);
     }
 
-    /// Convex polygon (anti-aliased fill).
     pub(super) fn poly(&self, pts: &[P2], fill: C, stroke: C) {
         self.poly_w(pts, fill, stroke, 1.0);
     }
@@ -372,9 +355,6 @@ impl Pen<'_> {
         self.p.circle_filled(self.pt(c), r * self.k, self.col(fill));
     }
 
-    // --- arcs and arrows ---
-
-    /// Filled arrow head with its tip at `tip`, pointing along `dir` degrees.
     pub(super) fn head(&self, tip: P2, dir: f32, size: f32, c: C) {
         let (s, co) = rad(dir).sin_cos();
         let hw = size * 0.62;
@@ -404,7 +384,6 @@ impl Pen<'_> {
         self.head(a, dir.to_degrees() + 180.0, hs, c);
     }
 
-    /// Polyline ending in an arrow head.
     pub(super) fn path_arrow(&self, pts: &[P2], c: C) {
         let n = pts.len();
         if n < 2 {
@@ -420,7 +399,6 @@ impl Pen<'_> {
         self.head(b, dir.to_degrees(), hs, c);
     }
 
-    /// Circular arc from `a0` to `a1` degrees with an arrow head at the `a1` end.
     pub(super) fn arc_arrow(&self, c: P2, r: f32, a0: f32, a1: f32, col: C) {
         let hs = self.head_size();
         let sign = if a1 >= a0 { 1.0 } else { -1.0 };
@@ -432,8 +410,6 @@ impl Pen<'_> {
         let dir = a1 + 90.0 * sign - (hs * 0.5 / r).to_degrees() * sign;
         self.head(tip, dir, hs, col);
     }
-
-    // --- text ---
 
     pub(super) fn text(&self, s: &str, at: P2, size: f32, c: C) {
         self.p.text(self.pt(at), Align2::CENTER_CENTER, s, FontId::proportional(size * self.k), self.col(c));
@@ -455,9 +431,6 @@ impl Pen<'_> {
         self.p.add(TextShape::new(pos, galley, col).with_angle(rad(angle_deg)));
     }
 
-    // --- composite parts ---
-
-    /// Round badge with a white glyph (outline + ink glyph when disabled).
     pub(super) fn badge(&self, c: P2, r: f32, fill: C, glyph: Glyph) {
         let gc = if self.dis {
             self.circle(c, r, N, fill);
@@ -481,19 +454,16 @@ impl Pen<'_> {
         }
     }
 
-    /// Landscape slide frame.
     pub(super) fn frame(&self, x0: f32, y0: f32, x1: f32, y1: f32) {
         self.rect((x0, y0, x1, y1), 1.5, N, K);
     }
 
-    /// Document page with a folded top-right corner.
     pub(super) fn page(&self, x0: f32, y0: f32, x1: f32, y1: f32, fill: C, stroke: C) {
         let f = ((x1 - x0) * 0.32).min(5.0);
         self.rshape(&[(x0, y0), (x1 - f, y0), (x1, y0 + f), (x1, y1), (x0, y1)], 1.2, fill, stroke);
         self.line(&[(x1 - f, y0), (x1 - f, y0 + f), (x1, y0 + f)], stroke);
     }
 
-    /// Picture frame with sun and hills.
     pub(super) fn picture(&self, x0: f32, y0: f32, x1: f32, y1: f32) {
         let (w, h) = (x1 - x0, y1 - y0);
         let m = w.min(h);
@@ -548,7 +518,6 @@ impl Pen<'_> {
         self.shape(&pts, fill, stroke);
     }
 
-    /// A writing tool lying along `ang` degrees with its point at `tip`.
     pub(super) fn tool(&self, (tip, ang): (P2, f32), (len, hw, cone): (f32, f32, f32), body: C, lead: C, (cap_len, cap): (f32, C)) {
         let m = |pts: &[P2]| tf(tip, ang, pts);
         self.poly(&m(&[(0.0, 0.0), (cone, -hw), (cone, hw)]), N, K);
@@ -559,7 +528,6 @@ impl Pen<'_> {
         }
     }
 
-    /// Small path-drawn digit 1–3 in a `3 × h` box.
     pub(super) fn digit(&self, d: u8, x: f32, y: f32, h: f32, c: C) {
         let w = 0.8;
         match d {
@@ -573,7 +541,6 @@ impl Pen<'_> {
         }
     }
 
-    /// Path-drawn capital A.
     pub(super) fn letter_a(&self, x0: f32, top: f32, x1: f32, bottom: f32, c: C, w: f32) {
         let mx = (x0 + x1) * 0.5;
         self.line_w(&[(x0, bottom), (mx, top), (x1, bottom)], c, w);
@@ -583,7 +550,6 @@ impl Pen<'_> {
         self.seg_w((mx - dx, y), (mx + dx, y), c, w);
     }
 
-    /// Hand-drawn scribble in the box.
     pub(super) fn scribble(&self, x0: f32, y0: f32, x1: f32, y1: f32, c: C) {
         let (w, h) = (x1 - x0, y1 - y0);
         let p = |u: f32, v: f32| (x0 + w * u, y0 + h * v);
@@ -607,7 +573,6 @@ impl Pen<'_> {
         self.line(&pts, c);
     }
 
-    /// Isometric "layer" diamond.
     pub(super) fn layer(&self, cx: f32, cy: f32, hw: f32, hh: f32, fill: C, stroke: C) {
         self.rshape(&[(cx, cy - hh), (cx + hw, cy), (cx, cy + hh), (cx - hw, cy)], 0.8, fill, stroke);
     }

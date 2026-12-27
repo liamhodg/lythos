@@ -5,14 +5,11 @@ use serde_json::{Map, Value};
 
 type Extra = Map<String, Value>;
 
-/// `text.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeckText {
-    /// Kept verbatim.
     #[serde(rename = "_how_to_edit", default, skip_serializing_if = "Option::is_none")]
     pub how_to_edit: Option<Vec<String>>,
     pub slides: Vec<Slide>,
-    /// Original label string to shown string.
     #[serde(default)]
     pub labels: IndexMap<String, String>,
     #[serde(flatten)]
@@ -29,7 +26,6 @@ impl DeckText {
     }
 }
 
-/// One card.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Slide {
     /// 1-based reminder, rewritten on save.
@@ -64,14 +60,6 @@ pub struct BlockBox {
     pub x: f64,
     pub y: f64,
     pub w: f64,
-}
-
-/// Properties any block can carry.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Common<'a> {
-    pub id: Option<&'a str>,
-    pub cls: Option<&'a str>,
-    pub hidden: bool,
 }
 
 /// What a block is, decided by the first key present in this order: `tex`, `img`, `tag`, `title`,
@@ -123,6 +111,10 @@ pub struct Block {
 }
 
 impl Block {
+    pub fn style_value(&self, key: &str) -> Option<&str> {
+        self.style.as_ref()?.get(key).map(String::as_str)
+    }
+
     pub fn kind(&self) -> Kind {
         if self.tex.is_some() {
             Kind::Tex
@@ -139,9 +131,5 @@ impl Block {
         } else {
             Kind::Unknown
         }
-    }
-
-    pub fn common(&self) -> Common<'_> {
-        Common { id: self.id.as_deref(), cls: self.cls.as_deref(), hidden: self.hidden.unwrap_or(false) }
     }
 }

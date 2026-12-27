@@ -1,6 +1,3 @@
-//! Attempts to break the engine: damaged archives, hostile command parameters and long command
-//! sequences. Nothing may panic, and nothing may take long (slow is a failure too).
-
 use super::{fixture, opened};
 use lythos_archive::Archive;
 use lythos_engine::Session;
@@ -34,12 +31,10 @@ fn damaged_archives_never_panic_and_parse_quickly() {
         }
         assert!(d < Duration::from_secs(3), "{what} took {d:?}");
     };
-    // Cut at every kind of place.
     for i in 0..200 {
         let cut = rng.below(bytes.len());
         try_one(&bytes[..cut], &format!("truncation {i} at {cut}"));
     }
-    // Flip a few bytes, favouring the 512-byte headers.
     for i in 0..300 {
         let mut b = bytes.clone();
         for _ in 0..1 + rng.below(8) {
@@ -49,7 +44,6 @@ fn damaged_archives_never_panic_and_parse_quickly() {
         }
         try_one(&b, &format!("flip {i}"));
     }
-    // A header that claims a huge size, and an all-0xFF block.
     let mut b = bytes.clone();
     b[124..135].copy_from_slice(b"77777777777");
     try_one(&b, "huge size field");
@@ -110,7 +104,6 @@ fn hostile_parameters_never_panic_or_hang() {
                 slow.push((format!("{id} {}", p.to_string().chars().take(60).collect::<String>()), d));
             }
         }
-        // Whatever happened, the deck must still describe itself.
         assert!(s.execute("inspect.deck", &json!({})).is_ok(), "{id} left the deck unreadable");
     }
     println!("[stress] {calls} hostile calls");
@@ -152,8 +145,6 @@ fn random_command_sequences_with_undo_keep_the_deck_savable() {
     assert!(s2.execute("inspect.deck", &json!({})).is_ok());
 }
 
-/// What people do all the time while editing: type, restyle, move the camera, hide, duplicate,
-/// undo. Each step has to be quick enough that no one feels it.
 #[test]
 fn everyday_editing_steps_are_each_quick() {
     let mut s = opened();
@@ -219,7 +210,6 @@ fn many_save_edit_reopen_cycles_stay_the_same_size_and_leave_nothing_behind() {
         s.execute("block.text", &json!({ "target": { "slide": 6, "block": 1 }, "html": format!("Cycle {i}") })).unwrap();
         s.execute("file.save", &json!({})).unwrap();
         if i % 5 == 0 {
-            // Reopen what is on disk: it must be a whole deck holding the latest text.
             let mut r = Session::new();
             r.execute("file.open", &json!({ "path": path })).unwrap();
             let title = r.doc().unwrap().text.as_ref().unwrap().slides[6].blocks[1].title.clone().unwrap_or_default();
@@ -255,7 +245,6 @@ fn saves_that_cannot_work_fail_cleanly_and_keep_the_deck_unsaved() {
         assert_eq!(d["unsaved"], true, "a refused save must leave the deck unsaved ({bad:?})");
     }
     assert!(leftovers(dir.path()).is_empty());
-    // Read-only folder.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -267,7 +256,6 @@ fn saves_that_cannot_work_fail_cleanly_and_keep_the_deck_unsaved() {
         assert!(r.is_err());
         assert_eq!(s.execute("inspect.deck", &json!({})).unwrap()["unsaved"], true);
     }
-    // Names people really use.
     for name in ["my talk (final) v2.lys", "Zürich – 講演.lys", "a.b.c.lys", "UPPER.LYS"] {
         let to = dir.path().join(name);
         s.execute("file.save_as", &json!({ "path": to })).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -283,7 +271,6 @@ fn saving_over_a_file_someone_else_changed_is_not_silent() {
     let mut s = Session::new();
     s.execute("file.open", &json!({ "path": path })).unwrap();
     s.execute("block.text", &json!({ "target": { "slide": 6, "block": 1 }, "html": "Mine" })).unwrap();
-    // Another program (a second window, a script, a sync tool) rewrites the file.
     std::thread::sleep(Duration::from_millis(1100));
     let mut other = Session::new();
     other.execute("file.open", &json!({ "path": path })).unwrap();
@@ -291,7 +278,6 @@ fn saving_over_a_file_someone_else_changed_is_not_silent() {
     other.execute("file.save", &json!({})).unwrap();
     let r = s.execute("file.save", &json!({}));
     assert!(r.is_err(), "the save overwrote someone else's change without saying so");
-    // Saying so does not lose anything: forcing works, and so does saving under another name.
     s.execute("file.save", &json!({ "overwrite": true })).unwrap();
     let mut check = Session::new();
     check.execute("file.open", &json!({ "path": path })).unwrap();
@@ -303,8 +289,6 @@ fn state_of(s: &Session) -> String {
     format!("{}\n{}", serde_json::to_string(&d.text).unwrap(), serde_json::to_string(&d.stage).unwrap())
 }
 
-/// Things people do to blocks on a slide, with parameters a person could produce by dragging,
-/// typing and clicking. Every change must undo exactly and redo exactly, and leave valid text.
 #[test]
 fn block_editing_always_undoes_and_redoes_exactly() {
     let mut s = opened();
@@ -368,7 +352,6 @@ fn block_editing_always_undoes_and_redoes_exactly() {
         if after == before {
             continue;
         }
-        // The text must still be something the page can show.
         let json_text = serde_json::to_string(&s.doc().unwrap().text).unwrap();
         if lythos_model::DeckText::parse(&json_text).is_err() {
             failures.push(format!("step {step}: {name} left text.json unreadable"));
@@ -452,7 +435,6 @@ fn members(s: &mut Session) -> Vec<(String, Vec<u8>)> {
 fn every_export_reopens_with_the_same_members_and_is_quick() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = opened();
-    // Awkward but legal members: names with spaces, quotes and accents; text that looks like markup.
     for (name, body) in [
         ("notes/a b.txt", b"plain".to_vec()),
         ("notes/it's.js", b"var s = '</script><!-- <script>'; // \xe2\x80\xa8 line separator".to_vec()),
@@ -476,7 +458,6 @@ fn every_export_reopens_with_the_same_members_and_is_quick() {
             assert!(found.is_some_and(|(_, gb)| gb == b), "{cmd}: {p} did not survive");
         }
     }
-    // The folder export refuses a folder that already holds things, and works when told.
     let out = dir.path().join("folder");
     std::fs::create_dir(&out).unwrap();
     std::fs::write(out.join("keep.txt"), "x").unwrap();
@@ -484,7 +465,6 @@ fn every_export_reopens_with_the_same_members_and_is_quick() {
     assert_eq!(std::fs::read_to_string(out.join("keep.txt")).unwrap(), "x");
     s.execute("export.folder", &json!({ "to": out, "confirmed": true })).unwrap();
     assert!(out.join("index.html").exists() && out.join("notes/a b.txt").exists());
-    // Writing the export into a place that cannot take it fails cleanly.
     assert!(s.execute("export.html", &json!({ "to": dir.path().join("none/x.html") })).is_err());
     assert!(s.execute("export.zip", &json!({ "to": "/" })).is_err());
 }
@@ -492,7 +472,6 @@ fn every_export_reopens_with_the_same_members_and_is_quick() {
 #[test]
 fn a_big_deck_exports_without_blowing_up() {
     let mut s = opened();
-    // 40 MB of pictures on top of the deck, as a deck with a lot of figures would have.
     for i in 0..10 {
         let body: Vec<u8> = (0..4_000_000u32).map(|k| (k.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
         s.execute("archive.add", &json!({ "member": format!("fig/{i}.png"), "base64": lythos_engine::cmd::base64_encode(&body) })).unwrap();

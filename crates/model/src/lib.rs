@@ -1,27 +1,9 @@
-//! Declarative data schemas, HTML/LaTeX markup processors, and idempotent deck patchers.
+//! Deck formats and markup. [`DeckText`] describes `text.json` and [`StageData`]
+//! describes `stage.json`. [`Level`] determines which edits a deck supports.
 //!
-//! # Architecture
-//!
-//! `lythos-model` is a leaf runtime crate with no workspace, session, UI, or browser
-//! dependencies (`lythos-archive` is used only in dev-tests). It defines the JSON file formats
-//! that both human authors and Lythos share:
-//!
-//! - [`DeckText`] (`text.json`): slide cards, ordered [`Block`] elements, and label rewrites.
-//! - [`StageData`] (`stage.json`): 3D camera keyframes ([`CamOverride`]), shot timing/visibility
-//!   ([`ShotOverride`]), 3D label offsets ([`LabelOverride`]), LaTeX macros, and CSS variables.
-//! - [`Level`] (`0..=3`): graceful editability classification (`PlayOnly`, `Text`, `Scene`, `Code`).
-//! - [`html`] & [`BoxKind`]: restricted inline HTML normalization ([`normalise_inline`]), active
-//!   content stripping ([`strip_active`]), and the 12 structured slide box templates.
-//! - [`display_html`], [`inline_html`], [`legacy_to_tex`]: lossless KaTeX `data-tex` round-tripping.
-//! - [`patch_loader`], [`patch_engine`], [`patch_katex_link`]: idempotent text patchers that
-//!   upgrade hand-authored decks on first edit without disturbing unrelated lines.
-//!
-//! # Invariants
-//!
-//! Top-level and primary element schemas ([`DeckText`], [`Slide`], [`Block`], [`StageData`],
-//! [`ShotOverride`], [`LabelOverride`]) carry `#[serde(flatten)] extra` maps and serialize with
-//! 1-space indentation in preserved key order so unknown hand-authored fields survive load/save
-//! cycles.
+//! Preserve the flattened `extra` maps when editing slides, blocks and overrides.
+//! They carry unknown fields through a load and save. The loader and engine
+//! patches are idempotent so older decks can be upgraded on their first edit.
 
 mod boxes;
 pub mod html;
@@ -42,11 +24,10 @@ pub use tex::{
     Inline, LegacyInline, data_tex, display_html, inline_equations, inline_html, is_legacy_equation, legacy_inlines, legacy_to_tex, replace_inline,
     replace_legacy,
 };
-pub use text::{Block, BlockBox, Common, DeckText, Kind, Slide, SlideBox};
+pub use text::{Block, BlockBox, DeckText, Kind, Slide, SlideBox};
 
 use serde::Serialize;
 
-/// Errors from reading or writing the JSON members.
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
     #[error("stage.json uses unsupported schema version {0} (expected 1)")]

@@ -1,6 +1,3 @@
-//! Saving from the window: typing in progress is in the file, ⌘S works, a failed save says so and
-//! loses nothing, and Save As gives the file its extension.
-
 use super::{ready, say};
 use egui_kittest::kittest::Queryable;
 use lythos_engine::Session;
@@ -65,7 +62,7 @@ fn text_still_being_typed_is_in_the_saved_file() {
     app.begin_edit(6, 1, None);
     say(&log, 1, json!({"op": "text.input", "slide": 6, "block": 1, "html": "Typed and not yet committed"}));
     app.logic(&egui::Context::default());
-    assert!(app.save(false), "the save worked");
+    assert!(save_and_wait(&mut app, false), "the save worked");
     assert_eq!(saved_title(&path), "Typed and not yet committed");
 }
 
@@ -118,7 +115,7 @@ fn a_failed_save_opens_a_dialog_and_the_deck_stays_open_and_unsaved() {
     let before = std::fs::read(&path).unwrap();
     let (mut app, _log) = app_on(&path, services);
     app.run("block.text", json!({ "target": { "slide": 6, "block": 1 }, "html": "Not saved" })).unwrap();
-    assert!(!app.save(true));
+    assert!(!save_and_wait(&mut app, true));
     assert!(app.save_error.as_deref().is_some_and(|m| m.contains("blocked.lys")));
     assert!(app.session.active().unwrap().is_dirty());
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1500.0, 900.0)).build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
@@ -138,12 +135,10 @@ fn save_as_adds_the_extension_when_the_name_has_none() {
     let c2 = chosen.clone();
     let services = Services { pick_save: Some(Box::new(move |_| Some(c2.clone()))), ..Default::default() };
     let (mut app, _log) = app_on(&path, services);
-    assert!(app.save(true));
+    assert!(save_and_wait(&mut app, true));
     assert!(dir.path().join("copy.lys").exists());
     assert!(!chosen.exists());
 }
-
-// ---------------------------------------------------------------- a crashed renderer
 
 #[test]
 fn a_crashed_renderer_is_recreated_at_the_same_shot_and_three_in_a_minute_stop_it() {
@@ -157,12 +152,10 @@ fn a_crashed_renderer_is_recreated_at_the_same_shot_and_three_in_a_minute_stop_i
     app.logic(&ctx);
     assert!(!log.borrow().reloaded.is_empty(), "the page was reloaded");
     assert!(!app.crash_stopped);
-    // When the new page reports ready it is sent back to where it was.
     log.borrow_mut().sent.clear();
     say(&log, 1, ready(8));
     app.logic(&ctx);
     assert!(log.borrow().sent.iter().any(|m| m["op"] == "goto" && m["shot"] == 2 && m["t"] == 4.5), "back on shot 2 at 4.5 s");
-    // Two more within the minute: recovery stops, and says so.
     for _ in 0..2 {
         log.borrow_mut().crashes.push(std::time::Instant::now());
         app.logic(&ctx);
@@ -172,8 +165,6 @@ fn a_crashed_renderer_is_recreated_at_the_same_shot_and_three_in_a_minute_stop_i
     h.run();
     h.get_by_label_contains("keeps crashing");
 }
-
-// ---------------------------------------------------------------- File > Recent
 
 #[test]
 fn the_recent_page_lists_decks_and_a_click_opens_one_and_a_missing_one_is_dropped() {
@@ -192,12 +183,9 @@ fn the_recent_page_lists_decks_and_a_click_opens_one_and_a_missing_one_is_droppe
     h.run();
     assert_eq!(h.state().session.documents().len(), 1, "the deck opened");
     assert!(!h.state().ui.backstage, "and the page went away");
-    // A deck that is no longer there is taken off the list, and says why.
     assert!(!h.state_mut().open_recent(&gone.to_string_lossy()));
     assert!(h.state().session.recent.items.iter().all(|i| !i.path.ends_with("gone.lys")));
 }
-
-// ---------------------------------------------------------------- command search
 
 #[test]
 fn command_search_finds_commands_by_name_and_runs_the_one_chosen() {
@@ -209,7 +197,6 @@ fn command_search_finds_commands_by_name_and_runs_the_one_chosen() {
     h.run();
     assert!(h.query_all_by_label_contains("Duplicate").count() >= 2, "the palette lists matches beside the ribbon's own button");
     h.get_by_label("Search commands");
-    // Escape closes it.
     h.event(egui::Event::Key {
         key: egui::Key::Escape,
         physical_key: Some(egui::Key::Escape),
@@ -241,7 +228,7 @@ fn rejected_multibyte_draft_blocks_save_navigation_and_close_until_corrected() {
     let too_large = format!("{limit}x");
     say(&log, 1, json!({"op":"text.input","slide":6,"block":1,"html":too_large}));
     app.logic(&ctx);
-    assert!(!app.save(false));
+    assert!(!save_and_wait(&mut app, false));
     assert!(app.run("nav.goto", json!({"shot":3})).is_none());
     assert!(app.run("file.close", json!({})).is_none());
     say(&log, 1, json!({"op":"edit.ended"}));
@@ -253,7 +240,7 @@ fn rejected_multibyte_draft_blocks_save_navigation_and_close_until_corrected() {
     assert_eq!(std::fs::read(&path).unwrap(), original);
     say(&log, 1, json!({"op":"text.input","slide":6,"block":1,"html":limit}));
     app.logic(&ctx);
-    assert!(app.save(false));
+    assert!(save_and_wait(&mut app, false));
     assert_eq!(saved_title(&path), limit);
     app.end_edit();
     say(&log, 1, json!({"op":"edit.ended"}));
@@ -274,7 +261,7 @@ fn changed_target_does_not_acknowledge_a_rejected_draft() {
     app.end_edit();
     say(&log, 1, json!({"op":"edit.ended"}));
     app.logic(&egui::Context::default());
-    assert!(!app.save(false));
+    assert!(!save_and_wait(&mut app, false));
     assert_eq!(std::fs::read(&path).unwrap(), original);
     assert_eq!(app.editing.as_ref().unwrap().html, "draft");
     assert!(app.editing.as_ref().unwrap().dirty);
@@ -295,13 +282,21 @@ fn browser_only_draft_rejects_late_input_and_recovers_after_correction() {
         say(&log, 1, msg);
     }
     app.logic(&ctx);
-    assert!(!app.save(false));
+    assert!(!save_and_wait(&mut app, false));
     assert!(app.editing.as_ref().unwrap().dirty);
     say(&log, 1, json!({"op":"text.input","slide":6,"block":1,"editId":1,"sequence":3,"html":"fixed"}));
     app.logic(&ctx);
-    assert!(app.save(false));
+    assert!(save_and_wait(&mut app, false));
     assert_eq!(saved_title(&path), "fixed");
     assert_eq!(app.session.doc().unwrap().history.undo.len(), 1);
+}
+
+fn save_and_wait(app: &mut LythosApp, as_new: bool) -> bool {
+    if !app.request_save(as_new) {
+        return false;
+    }
+    wait_for_saves(app);
+    app.save_error.is_none()
 }
 
 fn wait_for_saves(app: &mut LythosApp) {

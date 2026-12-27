@@ -1,11 +1,8 @@
-//! Ribbon widgets: large and small buttons, split buttons, groups, dropdowns, spinners and galleries.
-
-use egui::{Align2, Color32, CornerRadius, Rect, Response, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens};
 
-/// Height of the ribbon's content area.
 pub const RIBBON_H: f32 = 66.0;
 
 fn bg(ui: &Ui, r: &Response, selected: bool, t: &Tokens) -> Option<Color32> {
@@ -23,28 +20,20 @@ fn bg(ui: &Ui, r: &Response, selected: bool, t: &Tokens) -> Option<Color32> {
     }
 }
 
-/// A large ribbon button: 32 px icon over a one- or two-line label.
 pub fn big_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> Response {
     big_button_ex(ui, icon, label, enabled, false, false).0
 }
 
-/// Width of the dropdown target at the right of a large split button. It is reserved outside the
-/// whole label area, so no visible line of a one- or two-line label can open the menu.
 const SPLIT_ARROW_W: f32 = 14.0;
 
-/// Return the chevron-only sub-rectangle at the right edge of a split button.
 fn split_arrow_rect(rect: Rect) -> Rect {
     Rect::from_min_max(pos2(rect.max.x - SPLIT_ARROW_W, rect.min.y + 38.0), rect.max)
 }
 
-/// Width of a large button: padding plus, for a split button, the reserved arrow strip.
 fn big_button_width(text_w: f32, split: bool) -> f32 {
     (text_w + 10.0 + if split { SPLIT_ARROW_W } else { 0.0 }).max(40.0)
 }
 
-/// Large button; with `split`, the label row ends in a separate dropdown target (returns its
-/// response). Like Office's split buttons, the icon and the label text run the main command; only
-/// the chevron at the end of the label row opens the menu.
 pub fn big_button_ex(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, split: bool, selected: bool) -> (Response, Option<Response>) {
     let t = Tokens::get(ui.ctx());
     let font = theme::font(11.0);
@@ -54,17 +43,15 @@ pub fn big_button_ex(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, split:
     // The whole button runs the main command; the narrow strip at the end of the label row is the
     // dropdown. A split button therefore has two named targets, not a third unnamed row target.
     let (rect, resp) = ui.allocate_exact_size(vec2(w, RIBBON_H - 2.0), if enabled { Sense::click() } else { Sense::hover() });
-    // Named for screen readers and UI tests (newlines become spaces).
     let spoken = label.replace('\n', " ");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &spoken));
     let painter = ui.painter_at(rect.expand(1.0));
     let arrow_rect = split.then(|| split_arrow_rect(rect));
-    let main_resp = resp.clone();
     let arrow_resp = arrow_rect.map(|r| ui.interact(r, resp.id.with("arrow"), if enabled { Sense::click() } else { Sense::hover() }));
-    if split && let Some(a) = &arrow_resp {
+    if let Some(a) = &arrow_resp {
         a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{spoken} options")));
     }
-    if let Some(c) = bg(ui, &main_resp, selected, &t) {
+    if let Some(c) = bg(ui, &resp, selected, &t) {
         painter.rect_filled(rect, CornerRadius::same(4), c);
     }
     if let (Some(ar), Some(a)) = (arrow_rect, &arrow_resp)
@@ -84,11 +71,10 @@ pub fn big_button_ex(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, split:
         y += 12.5;
     }
     if split {
-        // The chevron sits in the reserved strip beside the label's last line, never on its text.
         let chevron_y = rect.min.y + 39.0 + 12.5 * lines.len().saturating_sub(1) as f32 + 7.0;
         chevron(&painter, pos2(rect.max.x - 7.0, chevron_y), 3.0, col);
     }
-    (if split { main_resp } else { resp }, arrow_resp)
+    (resp, arrow_resp)
 }
 
 fn wrap_label(label: &str) -> Vec<&str> {
@@ -97,7 +83,6 @@ fn wrap_label(label: &str) -> Vec<&str> {
     }
     let words: Vec<&str> = label.split(' ').collect();
     if words.len() >= 2 && label.chars().count() > 8 {
-        // Break near the middle.
         let mut best = 1;
         let mut best_diff = usize::MAX;
         for k in 1..words.len() {
@@ -122,20 +107,10 @@ pub fn chevron(p: &egui::Painter, c: egui::Pos2, s: f32, col: Color32) {
     p.line_segment([pos2(c.x, c.y + s * 0.5), pos2(c.x + s, c.y - s * 0.5)], Stroke::new(1.2, col));
 }
 
-/// A small ribbon button: 16 px icon + label in one row (label may be empty).
 pub fn small_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, selected: bool) -> Response {
-    small_button_ex(ui, icon, label, enabled, selected, false).0
+    small_button_named(ui, icon, label, if label.is_empty() { "Options" } else { label }, enabled, selected, false).0
 }
 
-/// Draw a small named button, optionally with a separately named options chevron, and return
-/// both click targets.
-pub fn small_button_ex(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, selected: bool, split: bool) -> (Response, Option<Response>) {
-    small_button_named(ui, icon, label, if label.is_empty() { "Options" } else { label }, enabled, selected, split)
-}
-
-/// A small button whose accessible name is independent of its visible label. Split arrows are
-/// named after their own command, not a shared "More options", so assistive technology can tell
-/// sibling split controls apart.
 pub fn small_button_named(
     ui: &mut Ui,
     icon: Icon,
@@ -150,27 +125,21 @@ pub fn small_button_named(
     let tw = if label.is_empty() { 0.0 } else { ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), t.text).size().x) + 5.0 };
     let arrow_w = if split { 12.0 } else { 0.0 };
     let w = 24.0 + tw + arrow_w;
-    // As in `big_button_ex`, a split row is two targets and must not add a third named node.
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), if enabled && !split { Sense::click() } else { Sense::hover() });
-    if !name.is_empty() && !split {
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
-    }
     let painter = ui.painter_at(rect);
     let main_rect = Rect::from_min_max(rect.min, pos2(rect.max.x - arrow_w, rect.max.y));
-    let main_resp =
-        if split { ui.interact(main_rect, resp.id.with("m"), if enabled { Sense::click() } else { Sense::hover() }) } else { resp.clone() };
-    let arrow_resp = split.then(|| {
-        ui.interact(
-            Rect::from_min_max(pos2(rect.max.x - arrow_w, rect.min.y), rect.max),
-            resp.id.with("a"),
-            if enabled { Sense::click() } else { Sense::hover() },
-        )
-    });
-    if split {
+    let arrow_rect = Rect::from_min_max(pos2(main_rect.max.x, rect.min.y), rect.max);
+    let (main_resp, arrow_resp) = if split {
+        let sense = if enabled { Sense::click() } else { Sense::hover() };
+        let main = ui.interact(main_rect, resp.id.with("m"), sense);
+        let arrow = ui.interact(arrow_rect, resp.id.with("a"), sense);
+        arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name} options")));
+        (main, Some(arrow))
+    } else {
+        (resp, None)
+    };
+    if split || !name.is_empty() {
         main_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
-        if let Some(a) = &arrow_resp {
-            a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name} options")));
-        }
     }
     if let Some(c) = bg(ui, &main_resp, selected, &t) {
         painter.rect_filled(main_rect, CornerRadius::same(4), c);
@@ -178,7 +147,7 @@ pub fn small_button_named(
     if let Some(a) = &arrow_resp
         && let Some(c) = bg(ui, a, false, &t)
     {
-        painter.rect_filled(Rect::from_min_max(pos2(rect.max.x - arrow_w, rect.min.y), rect.max), CornerRadius::same(4), c);
+        painter.rect_filled(arrow_rect, CornerRadius::same(4), c);
     }
     icons::paint(&painter, Rect::from_center_size(pos2(rect.min.x + 12.0, rect.center().y), vec2(17.0, 17.0)), icon, t.text, !enabled);
     if !label.is_empty() {
@@ -187,19 +156,14 @@ pub fn small_button_named(
     if split {
         chevron(&painter, pos2(rect.max.x - 6.0, rect.center().y), 2.8, t.text_dim);
     }
-    (if split { main_resp } else { resp }, arrow_resp)
+    (main_resp, arrow_resp)
 }
 
-/// Open one menu from either half of a split control that has no separate main action.
-///
-/// Both halves keep their own names for assistive technology, but the popup has one stable id
-/// and one anchor spanning the complete painted control. Clicking the icon/label or the chevron
-/// therefore opens and closes the same menu, and neither named target is a dead end.
+/// Open the same menu from either half of a split button.
 pub fn split_menu(main: &Response, arrow: &Response, add: impl FnOnce(&mut Ui)) {
     split_popup(main, arrow).show(|ui| add(ui));
 }
 
-/// The shared popup behind [`split_menu`], for callers that adjust its width or close behavior.
 pub fn split_popup<'a>(main: &'a Response, arrow: &'a Response) -> egui::Popup<'a> {
     // Pointer clicks read Context input, so resolve them before taking the data lock below.
     let main_clicked = main.clicked();
@@ -220,13 +184,10 @@ pub fn split_popup<'a>(main: &'a Response, arrow: &'a Response) -> egui::Popup<'
     egui::Popup::menu(main).id(id).anchor(main.rect.union(arrow.rect)).anchor_widget(anchor).open_memory(toggle)
 }
 
-/// Derive the popup id from the main button response so a split menu follows that button.
 fn split_popup_id(main: &Response) -> egui::Id {
     main.id.with("split-menu")
 }
 
-/// A menu choice ticked in the icon column, its text lined up with the [`small_button`] items
-/// around it.
 pub fn check_item(ui: &mut Ui, label: &str, enabled: bool, on: bool) -> Response {
     let t = Tokens::get(ui.ctx());
     let font = theme::font(12.0);
@@ -244,7 +205,6 @@ pub fn check_item(ui: &mut Ui, label: &str, enabled: bool, on: bool) -> Response
     resp
 }
 
-/// A square icon toggle (B, I, U, alignment…).
 pub fn icon_toggle(ui: &mut Ui, icon: Icon, tip: &str, enabled: bool, on: bool) -> Response {
     let t = Tokens::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 22.0), if enabled { Sense::click() } else { Sense::hover() });
@@ -253,12 +213,10 @@ pub fn icon_toggle(ui: &mut Ui, icon: Icon, tip: &str, enabled: bool, on: bool) 
         painter.rect_filled(rect, CornerRadius::same(4), c);
     }
     icons::paint(&painter, rect.shrink(3.0), icon, t.text, !enabled);
-    // Named for screen readers (and tests) by its tooltip.
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
     resp.on_hover_text(tip)
 }
 
-/// Icon with a colour bar under it and a dropdown arrow (e.g. Text colour).
 pub fn color_split(ui: &mut Ui, icon: Icon, tip: &str, color: Color32, enabled: bool) -> (Response, Response) {
     let t = Tokens::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 22.0), Sense::hover());
@@ -287,7 +245,6 @@ pub fn color_split(ui: &mut Ui, icon: Icon, tip: &str, color: Color32, enabled: 
     (main.on_hover_text(tip), arrow)
 }
 
-/// A ribbon group: contents, then a thin vertical separator.
 pub fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let r = ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing = vec2(1.0, 1.0);
@@ -303,7 +260,6 @@ pub fn separator(ui: &mut Ui) {
     ui.painter().line_segment([pos2(rect.center().x, rect.min.y + 6.0), pos2(rect.center().x, rect.max.y - 4.0)], Stroke::new(1.0, t.separator));
 }
 
-/// Two or three rows of small controls stacked in one ribbon column.
 pub fn rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing = vec2(1.0, 0.0);
@@ -313,9 +269,6 @@ pub fn rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-/// A text dropdown field (font name, size): shows `current`, opens a popup with `add_items`.
-/// `label` is what assistive technology calls it; `current` is exposed as its value, so an empty
-/// box is still announced by its purpose and never by an internal key.
 pub fn dropdown(ui: &mut Ui, label: &str, current: &str, width: f32, enabled: bool, add_items: impl FnOnce(&mut Ui)) -> Response {
     let t = Tokens::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 22.0), if enabled { Sense::click() } else { Sense::hover() });
@@ -346,37 +299,6 @@ pub fn dropdown(ui: &mut Ui, label: &str, current: &str, width: f32, enabled: bo
     resp
 }
 
-/// A row of gallery tiles drawn by `paint_tile`; returns the clicked index.
-pub fn gallery(
-    ui: &mut Ui,
-    n: usize,
-    tile: Vec2,
-    selected: Option<usize>,
-    mut paint_tile: impl FnMut(&egui::Painter, Rect, usize),
-    mut tip: impl FnMut(usize) -> String,
-) -> Option<usize> {
-    let t = Tokens::get(ui.ctx());
-    let mut clicked = None;
-    for i in 0..n {
-        let (rect, resp) = ui.allocate_exact_size(tile, Sense::click());
-        let painter = ui.painter_at(rect.expand(2.0));
-        let sel = selected == Some(i);
-        if sel || resp.hovered() {
-            painter.rect_filled(rect.expand(1.0), CornerRadius::same(4), if sel { t.selected } else { t.hover });
-        }
-        paint_tile(&painter, rect.shrink(3.0), i);
-        if sel {
-            painter.rect_stroke(rect.expand(1.0), CornerRadius::same(4), Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
-        }
-        if resp.on_hover_text(tip(i)).clicked() {
-            clicked = Some(i);
-        }
-    }
-    clicked
-}
-
-/// A number field with up/down steppers, named by the visible label of its row. Returns the new
-/// value when committed.
 pub fn spinner(ui: &mut Ui, id: &str, label: &str, value: f64, step: f64, suffix: &str, width: f32) -> Option<f64> {
     let t = Tokens::get(ui.ctx());
     let key = ui.scope_id().with(id);
@@ -419,47 +341,10 @@ pub fn spinner(ui: &mut Ui, id: &str, label: &str, value: f64, step: f64, suffix
 
 pub fn fmt_num(v: f64, suffix: &str) -> String {
     let s = format!("{v:.2}");
-    let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+    let s = s.trim_end_matches('0').trim_end_matches('.');
     format!("{s}{suffix}")
 }
 
-/// The text a kept-open text box shows: the typed draft while the stored value is still what the
-/// draft started from, otherwise the stored value (another document, a reorder or an undo changed it).
-pub fn text_draft(stored: Option<(String, String)>, current: &str) -> String {
-    match stored {
-        Some((base, buf)) if base == current => buf,
-        _ => current.to_string(),
-    }
-}
-
-/// Section header inside panes.
-pub fn section(ui: &mut Ui, title: &str, open: bool) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
-    let p = ui.painter();
-    let c = pos2(rect.min.x + 8.0, rect.center().y);
-    if open {
-        chevron(p, c, 3.5, t.text);
-    } else {
-        p.line_segment([pos2(c.x - 2.0, c.y - 4.0), pos2(c.x + 2.0, c.y)], Stroke::new(1.2, t.text));
-        p.line_segment([pos2(c.x + 2.0, c.y), pos2(c.x - 2.0, c.y + 4.0)], Stroke::new(1.2, t.text));
-    }
-    p.text(pos2(rect.min.x + 18.0, rect.center().y), Align2::LEFT_CENTER, title, theme::bold(13.0), t.text);
-    if resp.clicked() { !open } else { open }
-}
-
-/// A button with an optional label and a painted dropdown chevron (the UI font has no ▾).
-pub fn drop_button(ui: &mut Ui, label: &str, size: egui::Vec2, enabled: bool) -> egui::Response {
-    let t = Tokens::get(ui.ctx());
-    let r = ui
-        .add_enabled(enabled, egui::Button::new(if label.is_empty() { String::new() } else { format!("{label}   ") }).min_size(size))
-        .on_hover_text(if label.is_empty() { "Options" } else { label });
-    let col = if enabled { t.text_dim } else { t.text_faint };
-    chevron(ui.painter(), egui::pos2(r.rect.max.x - 8.0, r.rect.center().y), 3.0, col);
-    r
-}
-
-/// A pane's title row: the title in semibold and a close cross; `true` when the cross is clicked.
 pub fn pane_title(ui: &mut Ui, title: &str) -> bool {
     let t = Tokens::get(ui.ctx());
     let mut closed = false;
@@ -481,7 +366,6 @@ pub fn pane_title(ui: &mut Ui, title: &str) -> bool {
     closed
 }
 
-/// Small pill tabs under a pane's title; returns the index clicked, if any.
 pub fn pill_tabs(ui: &mut Ui, names: &[&str], selected: usize) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
     let mut out = None;
@@ -504,19 +388,6 @@ pub fn pill_tabs(ui: &mut Ui, names: &[&str], selected: usize) -> Option<usize> 
     out
 }
 
-/// A bordered note at the foot of a pane.
-pub fn note_box(ui: &mut Ui, text: &str) {
-    let t = Tokens::get(ui.ctx());
-    egui::Frame::new().stroke(Stroke::new(1.0, t.card_border)).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(
-        ui,
-        |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(text).font(theme::font(11.0)).color(t.text_dim));
-        },
-    );
-}
-
-/// A segmented control (Display | Inline): the chosen segment is filled. Returns the index clicked.
 pub fn segmented(ui: &mut Ui, names: &[&str], selected: usize, enabled: bool) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
     let font = theme::font(12.0);

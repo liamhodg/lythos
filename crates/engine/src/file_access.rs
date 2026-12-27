@@ -1,29 +1,12 @@
-//! Optional folder confinement for file-access commands.
-//!
-//! [`AutomationRoots`] holds allowed read and write folders. While active, every path a command
-//! reads goes through [`check_read`] and every path it writes through [`check_write`]:
-//!
-//! - The path is made absolute against the working directory, as the file system reads it. Its
-//!   links are followed: for a file that doesn't exist yet, the links of its nearest existing
-//!   folder, the rest of the path being plain names (`..` below a missing folder is refused, and so
-//!   is a link that leads nowhere).
-//! - The result must lie inside the root, compared by whole components (`/work2` isn't inside
-//!   `/work`), exactly: on Windows what exists is resolved to its real case first.
-//! - Read and write access are separate: a root given alone grants only its own kind of access.
-//!
-//! Roots are in force on a thread inside [`confine`], and in the whole process after
-//! [`confine_process`], except inside [`unconfined`]. Without roots nothing is checked.
-//!
-//! A path is checked, then opened: a process that can change the folders in between (swapping in
-//! a link) can still win that race. The roots keep an agent to the files it was given; they don't
-//! guard against other programs on the computer.
+//! [`AutomationRoots`] checks read and write permissions separately. [`confine`] is thread-local,
+//! [`confine_process`] applies process-wide, and [`unconfined`] bypasses both. No roots means unrestricted access.
+//! Paths resolve through the nearest existing ancestor. A link can still change between check and open.
 
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-/// Read access or write access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     Read,
@@ -39,14 +22,12 @@ pub struct AutomationRoots {
 
 #[derive(Debug)]
 struct Root {
-    /// The folder made absolute, links followed: what paths are compared with.
     resolved: PathBuf,
     /// The same without Windows' `\\?\` prefix, for people.
     shown: PathBuf,
 }
 
 impl Root {
-    /// The folder at `path`, which must exist.
     fn open(path: &Path, access: Access) -> Result<Self, String> {
         let kind = match access {
             Access::Read => "read",
@@ -71,22 +52,18 @@ impl AutomationRoots {
         Ok(Some(Arc::new(Self { read, write })))
     }
 
-    /// The read roots, absolute with their links followed.
     pub fn read_roots(&self) -> impl Iterator<Item = &Path> {
         self.read.iter().map(|r| r.shown.as_path())
     }
 
-    /// The write roots, absolute with their links followed.
     pub fn write_roots(&self) -> impl Iterator<Item = &Path> {
         self.write.iter().map(|r| r.shown.as_path())
     }
 
-    /// May the file or folder at `path` be read (or written)? `Err` says why not.
     pub fn check(&self, path: &str, access: Access) -> Result<(), String> {
         self.check_path(Path::new(path), access)
     }
 
-    /// [`Self::check`] for a path that may not be UTF-8: the checked path is the one opened.
     pub fn check_path(&self, path: &Path, access: Access) -> Result<(), String> {
         let path_text = path.display();
         let roots = match access {
@@ -111,7 +88,6 @@ impl AutomationRoots {
     }
 }
 
-/// Where the roots are in force on a thread ([`confine`], [`unconfined`]).
 #[derive(Clone, Debug)]
 enum Scope {
     Confined(Arc<AutomationRoots>),
@@ -123,7 +99,6 @@ thread_local! {
     static SCOPE: RefCell<Option<Scope>> = const { RefCell::new(None) };
 }
 
-/// The roots in force in every thread outside [`confine`] and [`unconfined`].
 static PROCESS: OnceLock<Arc<AutomationRoots>> = OnceLock::new();
 
 /// Put `roots` in force in the whole process, for good. `false` when roots were in force already
@@ -132,7 +107,6 @@ pub fn confine_process(roots: Arc<AutomationRoots>) -> bool {
     PROCESS.set(roots).is_ok()
 }
 
-/// Puts the scope it replaced back when dropped (also when `f` panics).
 struct Restore(Option<Scope>);
 
 impl Drop for Restore {
@@ -161,7 +135,6 @@ pub fn unconfined<T>(f: impl FnOnce() -> T) -> T {
     with_scope(Some(Scope::Unconfined), f)
 }
 
-/// The roots in force on this thread, if any.
 pub fn current() -> Option<Arc<AutomationRoots>> {
     match SCOPE.with(|s| s.borrow().clone()) {
         Some(Scope::Confined(r)) => Some(r),
@@ -170,7 +143,6 @@ pub fn current() -> Option<Arc<AutomationRoots>> {
     }
 }
 
-/// `path` without Windows' `\\?\` prefix (which `canonicalize` adds), for people to read.
 fn plain(path: PathBuf) -> PathBuf {
     if !cfg!(windows) {
         return path;
@@ -185,17 +157,14 @@ fn plain(path: PathBuf) -> PathBuf {
     }
 }
 
-/// May `path` be read here? Always, without roots in force.
 pub fn check_read(path: &str) -> Result<(), String> {
     current().map_or(Ok(()), |r| r.check(path, Access::Read))
 }
 
-/// May `path` be written here? Always, without roots in force.
 pub fn check_write(path: &str) -> Result<(), String> {
     current().map_or(Ok(()), |r| r.check(path, Access::Write))
 }
 
-/// May `path` be written here? Always, without roots in force. For a path that may not be UTF-8.
 pub fn check_write_path(path: &Path) -> Result<(), String> {
     current().map_or(Ok(()), |r| r.check_path(path, Access::Write))
 }
@@ -212,7 +181,6 @@ pub(crate) fn resolve(path: &Path) -> Result<PathBuf, String> {
         return Err(format!("automation path rejected: reserved device names are not allowed: {shown}"));
     }
     let absolute = std::path::absolute(path).map_err(|e| format!("automation path rejected: cannot resolve {shown}: {e}"))?;
-    // The names below the nearest existing folder, last first.
     let mut missing: Vec<OsString> = vec![];
     let mut at = absolute.as_path();
     loop {
@@ -238,7 +206,6 @@ pub(crate) fn resolve(path: &Path) -> Result<PathBuf, String> {
             (Some(Component::ParentDir), _) => {
                 return Err(format!("automation path rejected: parent traversal below a folder that doesn't exist: {shown}"));
             }
-            // Down to the root (or drive) and it doesn't exist either.
             _ => {
                 let e = std::io::Error::from(std::io::ErrorKind::NotFound);
                 return Err(format!("automation path rejected: cannot resolve {shown}: {e}"));
@@ -255,7 +222,6 @@ fn inside(path: &Path, root: &Path) -> bool {
     root.components().all(|r| path.next() == Some(r))
 }
 
-/// A Windows device name (`CON`, `NUL`, `COM1`, `COM¹`… also with an extension or a colon), which names no file.
 fn is_device_name(component: &str) -> bool {
     let stem = component.split(['.', ':']).next().unwrap_or(component).trim_end_matches(' ').to_ascii_uppercase();
     let numbered =
@@ -281,7 +247,6 @@ impl CapturedScope {
 mod tests {
     use super::*;
 
-    /// A fresh folder holding `in` (read root), `out` (write root) and `outside`.
     fn folders(name: &str) -> (PathBuf, Arc<AutomationRoots>) {
         let base = std::env::temp_dir().join(format!("lythos-file-access-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -307,7 +272,6 @@ mod tests {
         assert_eq!(roots.check(&s(base.join("out/new/deeper/x.png")), Access::Write), Ok(()), "and by their nearest folder");
         let e = roots.check(&s(base.join("outside/secret.lys")), Access::Read).unwrap_err();
         assert!(e.starts_with("automation path rejected: outside the read root"), "{e}");
-        // Read and write access are separate.
         let e = roots.check(&s(base.join("in/a.lys")), Access::Write).unwrap_err();
         assert!(e.contains("outside the write root"), "{e}");
         assert!(roots.check(&s(base.join("out/x.png")), Access::Read).unwrap_err().contains("outside the read root"));
@@ -352,7 +316,6 @@ mod tests {
     #[test]
     fn relative_paths_resolve_against_the_working_directory() {
         let (base, roots) = folders("relative");
-        // The tests' working directory is the crate's folder: not inside the roots.
         assert!(roots.check("a.lys", Access::Read).unwrap_err().contains("outside the read root"));
         assert!(roots.check("", Access::Read).unwrap_err().contains("path is empty"));
         let _ = std::fs::remove_dir_all(base);
@@ -371,14 +334,12 @@ mod tests {
         );
         assert!(AutomationRoots::new(&[PathBuf::new()], &[]).unwrap_err().starts_with("cannot open the automation read root ``"));
         assert!(AutomationRoots::new(&[], &[]).unwrap().is_none());
-        // One root alone grants only its own access.
         let read_only = AutomationRoots::new(&[base.join("in")], &[]).unwrap().unwrap();
         let e = read_only.check(&s(base.join("in/x.lys")), Access::Write).unwrap_err();
         assert!(e.contains("write authority is absent"), "{e}");
         let _ = std::fs::remove_dir_all(base);
     }
 
-    /// A root and a path reached through links are compared after the links are followed.
     #[test]
     fn links_are_followed_before_comparing() {
         let (base, roots) = folders("links");
@@ -405,17 +366,14 @@ mod tests {
         assert!(made(&base.join("outside/gone.lys"), &base.join("out/dangling.png")));
         let e = roots.check(&s(base.join("out/dangling.png")), Access::Write).unwrap_err();
         assert!(e.contains("a link that leads nowhere"), "writing would create the file outside: {e}");
-        // A link to a folder inside the root stays inside.
         assert!(made(&base.join("in/sub"), &base.join("in/alias")));
         assert_eq!(roots.check(&s(base.join("in/alias/x.lys")), Access::Read), Ok(()));
-        // A root given through a link is the folder it leads to.
         assert!(made(&base.join("in"), &base.join("in-link")));
         let linked = AutomationRoots::new(&[base.join("in-link")], &[]).unwrap().unwrap();
         assert_eq!(linked.check(&s(base.join("in/a.lys")), Access::Read), Ok(()));
         let _ = std::fs::remove_dir_all(base);
     }
 
-    /// A name that differs in case is another name until the file system says otherwise.
     #[test]
     fn names_are_compared_exactly() {
         let root = Path::new("/work/In");
@@ -457,7 +415,6 @@ mod tests {
     }
 
     #[cfg(windows)]
-    /// On Windows a path finds its real case on disk, and device names are refused.
     #[test]
     fn windows_finds_the_real_case_and_refuses_devices() {
         let (base, roots) = folders("case");
@@ -475,7 +432,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
-    /// Scopes nest, and a scope applies only on the thread that set it.
     #[test]
     fn scopes_nest_and_stay_on_their_thread() {
         let (base, roots) = folders("scopes");
@@ -497,7 +453,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
-    /// What is a device name, with superscript digits and a name before a colon, and what isn't.
     #[test]
     fn device_names() {
         for d in ["CON", "nul", "Com1", "LPT9.txt", "aux.lys", "NUL ", "COM¹", "Lpt²", "lpt³.txt", "COM1:", "nul:x", "COM¹:"] {
@@ -508,12 +463,6 @@ mod tests {
         }
     }
 
-    /// Every file a command reads or writes by path goes through `io` (`read_file`,
-    /// `write_file`), which check the roots. Engine code that reaches for `std::fs` itself would
-    /// bypass them, so none may: every file under `src/` (commands, `lib.rs`, `guard.rs`...)
-    /// except `io.rs`, this module, `recovery.rs` (the recovery folder is set by the host
-    /// application, never by a command's path, and a headless session has none) and the test
-    /// files.
     #[test]
     fn commands_do_not_touch_the_file_system_themselves() {
         fn walk(dir: &Path, files: &mut Vec<PathBuf>) {

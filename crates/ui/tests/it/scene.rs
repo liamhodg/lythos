@@ -1,5 +1,3 @@
-//! Scene editing in the interface: camera mode, sampling the authored camera, labels and the Scene tab.
-
 use super::{say, sent_ops, slide_7_app};
 use egui_kittest::kittest::Queryable;
 use lythos_ui::LythosApp;
@@ -12,12 +10,10 @@ fn camera_mode_asks_for_the_authored_path_then_orbit_converts_to_keys() {
     assert!(app.scene.camera);
     let asks = sent_ops(&log, "cam.sample");
     assert_eq!(asks.len(), 1);
-    // A stale reply must not consume the pending request.
     say(&log, 1, json!({"op":"cam.sampled","ok":true,"id":0,"settle":58.0,"samples":[]}));
     app.logic(&egui::Context::default());
     let deck = app.session.doc().unwrap();
     assert!(app.scene_authored_span(&deck.live.shots[deck.live.cur].key).is_none());
-    // Nothing is edited until the page has answered.
     assert!(app.orbit_by(50.0, 0.0).is_none());
     say(
         &log,
@@ -31,7 +27,6 @@ fn camera_mode_asks_for_the_authored_path_then_orbit_converts_to_keys() {
     let key = d.live.shots[d.live.cur].key.clone();
     let cam = d.stage.as_ref().unwrap().shots.as_ref().unwrap()[&key].cam.clone().unwrap();
     assert_eq!((cam.mode.as_str(), cam.keys.unwrap().len()), ("keys", 3));
-    // The first scene edit installed the hooks, so the page reloads.
     app.logic(&egui::Context::default());
     assert!(!log.borrow().reloaded.is_empty());
 }
@@ -55,7 +50,6 @@ fn new_3d_label_places_where_the_page_says_the_click_landed() {
     let added = d.stage.as_ref().unwrap().add_labels.clone().unwrap();
     assert_eq!(added.len(), 1);
     assert_eq!((added[0]["group"].as_str(), added[0]["text"].as_str()), (Some("st"), Some("Label")));
-    // A missed click says so and adds nothing.
     app.scene.new_label = Some("st".into());
     app.on_label_picked(None);
     assert_eq!(app.session.active().unwrap().stage.as_ref().unwrap().add_labels.as_ref().unwrap().len(), 1);
@@ -99,7 +93,6 @@ fn text_drawn_by_the_page_in_a_plot_is_editable_from_the_inset() {
     h.get_by_label("Format Plot");
     h.get_by_label("final density, n = 64K");
     h.get_by_label("empirical histogram");
-    // The edit goes into the deck's text table, where the page looks each string up.
     let app = h.state_mut();
     app.run("label.text", json!({ "text": "empirical histogram", "value": "measured" }));
     assert_eq!(app.session.active().unwrap().text.as_ref().unwrap().labels.get("empirical histogram").map(String::as_str), Some("measured"));
@@ -358,8 +351,6 @@ fn any_window_size_with_every_panel_open_draws_without_panicking_or_crawling() {
     }
 }
 
-/// Click every button of every tab, with a block selected, one after another. Nothing may panic
-/// and no single click may stall the interface.
 #[test]
 fn clicking_every_button_on_every_tab_never_panics_or_stalls() {
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -419,7 +410,6 @@ fn clicking_every_button_on_every_tab_never_panics_or_stalls() {
                 Ok(d) if d.as_millis() > if cfg!(debug_assertions) { 1500 } else { 250 } => problems.push(format!("{tab} › {name}: took {d:?}")),
                 Ok(_) => {}
             }
-            // Leave menus and dialogs behind so the next click starts clean.
             h.key_press(egui::Key::Escape);
             h.run();
             if h.state().dialog.is_some() {

@@ -1,13 +1,10 @@
-//! Where things sit on a card, and what a card holds: anchors, free placement, inserting and
-//! removing blocks, pictures, the box gallery, and the block clipboard.
-
 use lythos_model::{Block, BlockBox, BoxKind, DeckText, ItemOp, Kind, Slide, SlideBox};
 use serde_json::{Map, Value, json};
 
-use super::block::{Dims, apply_style, block_of, dims, new_id, resolve, resolve_or_selection, trim_num};
+use super::block::{apply_style, block_of, new_id, resolve, resolve_or_selection, trim_num};
 use super::str_of;
 use super::{CommandSpec, bad, cmd, has_doc};
-use crate::{BlockClip, DocState, Request, Result, Selection, Session, Target, now_secs};
+use crate::{BlockClip, DocState, Request, Result, Selection, Session, StageDimensions, Target, now_secs};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -85,9 +82,6 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-// ---------------------------------------------------------------- shared helpers
-
-/// The card being looked at: `slide` if given, else the card the current shot shows.
 pub(crate) fn current_slide(s: &Session, p: &Value, cmd: &str) -> Result<usize> {
     resolve_slide(s, super::opt_usize_param(p, "slide", cmd)?.map(crate::SlideIndex::new), cmd)
 }
@@ -126,28 +120,6 @@ pub(crate) fn needs_runtime(b: &Block) -> bool {
     b.style.is_some() || b.box_.is_some() || b.cls.is_some() || b.hidden.is_some() || matches!(b.kind(), Kind::Tex | Kind::Img)
 }
 
-/// One undoable change to the deck's cards. The closure returns the requests it needs; if it
-/// installed the runtime the page reloads instead.
-pub(crate) fn edit_cards(s: &mut Session, label: &str, runtime: bool, f: impl FnOnce(&mut DocState, Dims) -> Result<Vec<Request>>) -> Result<()> {
-    let (reqs, installed) = s.edit(label, |d| {
-        let installed = if runtime { d.ensure_runtime()? } else { false };
-        let dm = dims(d);
-        let r = f(d, dm)?;
-        d.touch_text();
-        // What was added may hold the deck's first maths.
-        Ok((r, super::equation::sync_katex(d)? || installed))
-    })?;
-    if installed {
-        s.push_request(Request::Reload);
-    } else {
-        for r in reqs {
-            s.push_request(r);
-        }
-    }
-    Ok(())
-}
-
-/// Bytes named by `from` (a path) or `base64`, with the name to store it under.
 fn payload(p: &Value, cmd: &str) -> Result<(Vec<u8>, String)> {
     let bytes = super::file::payload(p, cmd)?.ok_or_else(|| bad(cmd, "give `from` (a path) or `base64`"))?;
     let name = p.get("name").and_then(Value::as_str).or_else(|| p.get("from")?.as_str()?.rsplit(['/', '\\']).next()).unwrap_or("picture");
@@ -155,10 +127,8 @@ fn payload(p: &Value, cmd: &str) -> Result<(Vec<u8>, String)> {
 }
 
 pub(crate) fn selected_blocks(d: &DocState) -> Vec<(usize, usize)> {
-    let mut v: Vec<(usize, usize)> =
-        d.selection.targets.iter().filter_map(|t| if let Target::Block { slide, block } = t { Some((*slide, *block)) } else { None }).collect();
     // The deck may have changed under the selection.
-    v.retain(|&(slide, block)| d.block(slide, block).is_some());
+    let mut v: Vec<_> = d.selection.blocks().filter(|&(slide, block)| d.block(slide, block).is_some()).collect();
     v.sort_unstable();
     v.dedup();
     v
@@ -168,14 +138,8 @@ pub(crate) fn select_block(d: &mut DocState, slide: usize, block: usize) {
     d.selection = Selection { shot: d.selection.shot, targets: vec![Target::Block { slide, block }] };
 }
 
-// ---------------------------------------------------------------- the runtime and the card
-
 fn runtime(s: &mut Session, _: &Value) -> Result<Value> {
-    let mut installed = false;
-    s.edit("Prepare for layout editing", |d| {
-        installed = d.ensure_runtime()?;
-        Ok(())
-    })?;
+    let installed = s.edit("Prepare for layout editing", DocState::ensure_runtime)?;
     if installed {
         s.push_request(Request::Reload);
     }
@@ -209,9 +173,9 @@ fn card_layout(s: &mut Session, p: &Value) -> Result<Value> {
     let columns = s.doc()?.text.as_ref().and_then(|t| t.slides.get(slide)).is_some_and(|sl| sl.layout.split_whitespace().any(|w| w == "cols"));
     let layout = format!("{anchor}{modifier}{}", if columns { " cols" } else { "" });
     // `rt` is a rule the runtime adds, so choosing it needs the runtime.
-    edit_cards(s, "Card anchor", anchor == "rt", |d, _| {
+    s.edit_cards("Card anchor", anchor == "rt", |d| {
         slide_of(d.text_mut()?, slide, "card.layout")?.layout = layout;
-        Ok(vec![Request::Card { slide }])
+        Ok([Request::Card { slide }])
     })?;
     Ok(json!({ "slide": slide }))
 }
@@ -230,9 +194,9 @@ fn card_box(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad("card.box", "`box` is {x?, y?, w?} or null")),
     };
-    edit_cards(s, "Move card", true, |d, _| {
+    s.edit_cards("Move card", true, |d| {
         slide_of(d.text_mut()?, slide, "card.box")?.box_ = new;
-        Ok(vec![Request::Card { slide }])
+        Ok([Request::Card { slide }])
     })?;
     Ok(json!({ "slide": slide }))
 }
@@ -240,18 +204,13 @@ fn card_box(s: &mut Session, p: &Value) -> Result<Value> {
 fn card_notes(s: &mut Session, p: &Value) -> Result<Value> {
     let slide = current_slide(s, p, "card.notes")?;
     let text = str_of(p, "text", "card.notes")?.to_owned();
-    edit_cards(s, "Speaker notes", false, |d, _| {
+    s.edit_cards("Speaker notes", false, |d| {
         slide_of(d.text_mut()?, slide, "card.notes")?.notes = Some(text).filter(|t| !t.is_empty());
-        // Notes are never shown on the stage.
-        Ok(vec![])
+        Ok([])
     })?;
     Ok(Value::Null)
 }
 
-// ---------------------------------------------------------------- blocks
-
-/// Insert `block` into `slide` after the selected block (or at `at`, or last), give it an id,
-/// select it. Returns its index.
 pub(crate) fn do_insert(d: &mut DocState, slide: usize, at: Option<usize>, mut block: Block, cmd: &str) -> Result<usize> {
     let seed = d.uid ^ (d.revision << 20) ^ ((slide as u64) << 8);
     let selected_here = selected_blocks(d).into_iter().filter(|(sl, _)| *sl == slide).map(|(_, b)| b).max();
@@ -273,7 +232,7 @@ fn parse_block(p: &Value, cmd: &str) -> Result<Block> {
     Ok(block)
 }
 
-fn free_box(dm: Dims, w: f64, aspect_h_over_w: f64) -> BlockBox {
+fn free_box(dm: StageDimensions, w: f64, aspect_h_over_w: f64) -> BlockBox {
     let h_pct = w / 100.0 * dm.w * aspect_h_over_w / dm.h * 100.0;
     BlockBox { x: round2((100.0 - w) / 2.0), y: round2(((100.0 - h_pct) / 2.0).max(2.0)), w: round2(w) }
 }
@@ -290,9 +249,9 @@ fn insert_block(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let runtime = needs_runtime(&block);
     let mut idx = 0;
-    edit_cards(s, "Insert block", runtime, |d, _| {
+    s.edit_cards("Insert block", runtime, |d| {
         idx = do_insert(d, slide, at, block, "block.insert")?;
-        Ok(vec![Request::Card { slide }])
+        Ok([Request::Card { slide }])
     })?;
     Ok(json!({ "slide": slide, "block": idx }))
 }
@@ -332,7 +291,7 @@ fn delete_set(s: &mut Session, mut targets: Vec<(usize, usize)>) -> Result<Value
     targets.sort_unstable();
     targets.dedup();
     let n = targets.len();
-    edit_cards(s, if n == 1 { "Delete block" } else { "Delete blocks" }, false, |d, _| remove_blocks(d, &targets))?;
+    s.edit_cards(if n == 1 { "Delete block" } else { "Delete blocks" }, false, |d| remove_blocks(d, &targets))?;
     Ok(json!({ "deleted": n }))
 }
 
@@ -352,13 +311,11 @@ fn delete_selected(s: &mut Session, _: &Value) -> Result<Value> {
     let d = s.doc()?;
     let sel = selected_blocks(d);
     let labels: Vec<String> = d.selection.targets.iter().filter_map(|t| if let Target::Label { id } = t { Some(id.clone()) } else { None }).collect();
-    // Nothing else (the card, the scene) can be deleted this way: the key does nothing.
     match (sel.is_empty(), labels.is_empty()) {
         (false, true) => return delete_set(s, sel),
         (true, false) => super::scene::delete_labels(s, &labels)?,
         (false, false) => {
-            // Blocks and labels caught together go in one undo step.
-            edit_cards(s, "Delete", false, |d, _| {
+            s.edit_cards("Delete", false, |d| {
                 super::scene::remove_labels(d, &labels)?;
                 remove_blocks(d, &sel)
             })?;
@@ -379,83 +336,75 @@ fn move_block(s: &mut Session, p: &Value) -> Result<Value> {
     if to == from {
         return Ok(json!({ "slide": slide, "block": from }));
     }
-    edit_cards(s, "Reorder blocks", false, |d, _| {
+    s.edit_cards("Reorder blocks", false, |d| {
         let b = d.text_mut()?.slides[slide].blocks.remove(from);
         d.text_mut()?.slides[slide].blocks.insert(to, b);
         select_block(d, slide, to);
-        Ok(vec![Request::Card { slide }])
+        Ok([Request::Card { slide }])
     })?;
     Ok(json!({ "slide": slide, "block": to }))
+}
+
+fn decode_box(cmd: &str, value: &Value) -> Result<BlockBox> {
+    let get = |k: &str| value.get(k).and_then(Value::as_f64).ok_or_else(|| bad(cmd, format!("`box.{k}` is required")));
+    valid_box(cmd, get("x")?, get("y")?, get("w")?)
 }
 
 fn block_box(s: &mut Session, p: &Value) -> Result<Value> {
     let (slide, block) = resolve(s.doc()?, p, "block.box")?;
     let new = match p.get("box") {
         Some(Value::Null) => None,
-        Some(Value::Object(m)) => {
-            let g = |k: &str| m.get(k).and_then(Value::as_f64).ok_or_else(|| bad("block.box", format!("`box.{k}` is required")));
-            Some(valid_box("block.box", g("x")?, g("y")?, g("w")?)?)
-        }
+        Some(v @ Value::Object(_)) => Some(decode_box("block.box", v)?),
         _ => return Err(bad("block.box", "`box` is {x, y, w} or null")),
     };
-    edit_cards(s, if new.is_some() { "Place block" } else { "Return block to the card" }, true, |d, _| {
+    s.edit_cards(if new.is_some() { "Place block" } else { "Return block to the card" }, true, |d| {
         d.text_mut()?.slides[slide].blocks[block].box_ = new;
-        Ok(vec![Request::Block { slide, block }])
+        Ok([Request::Block { slide, block }])
     })?;
     Ok(json!({ "slide": slide, "block": block }))
 }
 
-/// Several blocks placed at once, in one undo step: what dragging a selection amounts to.
 fn block_boxes(s: &mut Session, p: &Value) -> Result<Value> {
     let items = p.get("items").and_then(Value::as_array).ok_or_else(|| bad("block.boxes", "`items` is required"))?;
     let mut placed = Vec::new();
     for item in items {
         let (slide, block) = resolve(s.doc()?, item, "block.boxes")?;
-        let g = |k: &str| item["box"].get(k).and_then(Value::as_f64).ok_or_else(|| bad("block.boxes", format!("`box.{k}` is required")));
-        placed.push((slide, block, valid_box("block.boxes", g("x")?, g("y")?, g("w")?)?));
+        placed.push((slide, block, decode_box("block.boxes", &item["box"])?));
     }
     if placed.is_empty() {
         return Ok(Value::Null);
     }
-    edit_cards(s, "Move blocks", true, |d, _| {
+    s.edit_cards("Move blocks", true, |d| {
         let t = d.text_mut()?;
         for (slide, block, at) in &placed {
             t.slides[*slide].blocks[*block].box_ = Some(at.clone());
         }
-        Ok(placed.iter().map(|&(slide, block, _)| Request::Block { slide, block }).collect())
+        Ok(placed.into_iter().map(|(slide, block, _)| Request::Block { slide, block }))
     })?;
     Ok(Value::Null)
 }
 
-/// Placement and style in one undo step: what a drag or a resize amounts to.
 fn block_place(s: &mut Session, p: &Value) -> Result<Value> {
     let (slide, block) = resolve(s.doc()?, p, "block.place")?;
     let placement = match p.get("box") {
         None => None,
         Some(Value::Null) => Some(None),
-        Some(Value::Object(m)) => {
-            let g = |k: &str| m.get(k).and_then(Value::as_f64).ok_or_else(|| bad("block.place", format!("`box.{k}` is required")));
-            Some(Some(valid_box("block.place", g("x")?, g("y")?, g("w")?)?))
-        }
+        Some(v @ Value::Object(_)) => Some(Some(decode_box("block.place", v)?)),
         Some(_) => return Err(bad("block.place", "`box` is {x, y, w} or null")),
     };
     let patch = super::SetUnset::decode(p, "block.place")?;
     if placement.is_none() && patch.is_empty() {
         return Err(bad("block.place", "give `box`, `set` or `unset`"));
     }
-    let (set, unset) = (patch.set, patch.unset);
     super::block::edit_block(s, "Move and resize", slide, block, true, |b, dm| {
         if let Some(bx) = placement {
             b.box_ = bx;
         }
-        apply_style(b, dm, "block.place", &set, &unset)
+        apply_style(b, dm, "block.place", &patch.set, &patch.unset)
     })
 }
 
-// ---------------------------------------------------------------- pictures
-
-/// Where a picture goes and how big it starts, from its natural size.
-fn picture_block(path: &str, size: Option<(u32, u32)>, alt: &str, free: bool, dm: Dims) -> Block {
+fn picture_block(path: &str, size: Option<(u32, u32)>, alt: &str, free: bool, dm: StageDimensions) -> Block {
     let html = format!("<img class=\"lys-pic\" src=\"{path}\" alt=\"{alt}\">");
     let (w_pct, aspect) = match size {
         Some((w, h)) if w > 0 && h > 0 => ((f64::from(w) / dm.w * 100.0).clamp(5.0, 40.0), f64::from(h) / f64::from(w)),
@@ -470,14 +419,11 @@ fn picture_block(path: &str, size: Option<(u32, u32)>, alt: &str, free: bool, dm
     }
 }
 
-/// A page of the deck shown in a frame on a slide, in one undo step. Not a command: what is in an
-/// embedded page cannot be edited here, so only the user's own yes adds one. `page` is stored
-/// under `name`, or beside it if the deck holds something else there; `None` shows the member as
-/// it is.
+/// Embedded pages cannot be edited here, so adding one requires user confirmation.
 pub fn embed_page(s: &mut Session, slide: usize, name: &str, page: Option<Vec<u8>>, height: u32) -> Result<String> {
     let height = height.clamp(20, 90);
     let mut member = name.to_owned();
-    edit_cards(s, "Embed page", true, |d, _| {
+    s.edit_cards("Embed page", true, |d| {
         if let Some(bytes) = page {
             let stem = name.strip_suffix(".html").unwrap_or(name).to_owned();
             let mut n = 1;
@@ -496,23 +442,22 @@ pub fn embed_page(s: &mut Session, slide: usize, name: &str, page: Option<Vec<u8
             member.replace(['"', '<', '>', '&'], "")
         );
         do_insert(d, slide, None, Block { html: Some(html), ..Block::default() }, "embed_page")?;
-        Ok(vec![Request::Card { slide }])
+        Ok([Request::Card { slide }])
     })?;
     Ok(member)
 }
 
-/// A picture the deck already holds, placed again without a second copy of its bytes.
 fn insert_member(s: &mut Session, p: &Value, member: &str) -> Result<Value> {
     let size = s.doc()?.archive.get(member).map(|e| lythos_model::image_size(&e.bytes));
     let size = size.ok_or_else(|| bad("insert.picture", format!("the deck holds no `{member}`")))?;
     let free = p.get("free").and_then(Value::as_bool).unwrap_or(true);
     let slide = current_slide(s, p, "insert.picture")?;
     let mut out = 0;
-    edit_cards(s, "Insert picture", true, |d, dm| {
+    s.edit_cards("Insert picture", true, |d| {
         let name = member.rsplit('/').next().unwrap_or(member);
         let alt = name.rsplit_once('.').map_or(name, |(a, _)| a).replace(['"', '<', '>', '&'], "");
-        out = do_insert(d, slide, None, picture_block(member, size, &alt, free, dm), "insert.picture")?;
-        Ok(vec![Request::Card { slide }])
+        out = do_insert(d, slide, None, picture_block(member, size, &alt, free, d.stage_dimensions()), "insert.picture")?;
+        Ok([Request::Card { slide }])
     })?;
     Ok(json!({ "slide": slide, "block": out, "member": member }))
 }
@@ -531,13 +476,13 @@ fn insert_picture(s: &mut Session, p: &Value) -> Result<Value> {
     let free = p.get("free").and_then(Value::as_bool).unwrap_or(true);
     let slide = current_slide(s, p, "insert.picture")?;
     let mut out = (0, String::new());
-    edit_cards(s, "Insert picture", true, |d, dm| {
+    s.edit_cards("Insert picture", true, |d| {
         let path = lythos_model::media_path(&name, ext, |m| d.archive.contains(m));
         d.archive.set(&path, bytes, now_secs())?;
         let alt = name.rsplit_once('.').map_or(name.as_str(), |(a, _)| a).replace(['"', '<', '>', '&'], "");
-        let block = picture_block(&path, size, &alt, free, dm);
+        let block = picture_block(&path, size, &alt, free, d.stage_dimensions());
         out = (do_insert(d, slide, None, block, "insert.picture")?, path);
-        Ok(vec![Request::Card { slide }])
+        Ok([Request::Card { slide }])
     })?;
     Ok(json!({ "slide": slide, "block": out.0, "member": out.1 }))
 }
@@ -549,14 +494,14 @@ fn img_replace(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (bytes, name) = payload(p, "block.img_replace")?;
     let ext = lythos_model::image_ext(&bytes).ok_or_else(|| bad("block.img_replace", "this is not a PNG, JPEG, GIF or WebP picture"))?;
-    edit_cards(s, "Replace picture", true, |d, _| {
+    s.edit_cards("Replace picture", true, |d| {
         let path = lythos_model::media_path(&name, ext, |m| d.archive.contains(m));
         d.archive.set(&path, bytes, now_secs())?;
         let b = &mut d.text_mut()?.slides[slide].blocks[block];
         let alt = b.alt.clone().unwrap_or_default();
         b.img = Some(path.clone());
         b.html = Some(format!("<img class=\"lys-pic\" src=\"{path}\" alt=\"{alt}\">"));
-        Ok(vec![Request::Block { slide, block }])
+        Ok([Request::Block { slide, block }])
     })?;
     Ok(Value::Null)
 }
@@ -567,17 +512,15 @@ fn img_alt(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("block.alt", "this block is not a picture"));
     }
     let text = str_of(p, "text", "block.alt")?.replace(['"', '<', '>', '&'], "");
-    edit_cards(s, "Alt text", true, |d, _| {
+    s.edit_cards("Alt text", true, |d| {
         let b = &mut d.text_mut()?.slides[slide].blocks[block];
         let path = b.img.clone().unwrap_or_default();
         b.alt = Some(text.clone());
         b.html = Some(format!("<img class=\"lys-pic\" src=\"{path}\" alt=\"{text}\">"));
-        Ok(vec![Request::Block { slide, block }])
+        Ok([Request::Block { slide, block }])
     })?;
     Ok(Value::Null)
 }
-
-// ---------------------------------------------------------------- links
 
 fn insert_link(s: &mut Session, p: &Value) -> Result<Value> {
     let href = str_of(p, "href", "insert.link")?.trim().to_owned();
@@ -589,7 +532,7 @@ fn insert_link(s: &mut Session, p: &Value) -> Result<Value> {
     if !matches!(block_of(s, slide, block)?.kind(), Kind::Title | Kind::Text) {
         return Err(bad("insert.link", "links go in titles and paragraphs"));
     }
-    edit_cards(s, "Link", false, |d, _| {
+    s.edit_cards("Link", false, |d| {
         let b = &mut d.text_mut()?.slides[slide].blocks[block];
         let html = b.title.clone().or_else(|| b.text.clone()).unwrap_or_default();
         // The normaliser escapes `&` in the attribute; only a quote would end it early.
@@ -600,12 +543,10 @@ fn insert_link(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             b.text = Some(linked)
         }
-        Ok(vec![Request::Block { slide, block }])
+        Ok([Request::Block { slide, block }])
     })?;
     Ok(Value::Null)
 }
-
-// ---------------------------------------------------------------- boxes
 
 fn box_set(s: &mut Session, p: &Value) -> Result<Value> {
     let (slide, block) = resolve(s.doc()?, p, "box.set")?;
@@ -666,8 +607,6 @@ fn box_item(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     })
 }
 
-// ---------------------------------------------------------------- clipboard
-
 fn collect_clip(d: &DocState, picks: &[(usize, usize)]) -> BlockClip {
     let mut clip = BlockClip::default();
     for &(sl, b) in picks {
@@ -703,7 +642,6 @@ fn cut(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(out)
 }
 
-/// Bring a clipped block into a deck: new id, and its picture stored if the deck lacks it.
 pub(crate) fn adopt(d: &mut DocState, mut b: Block, media: &[(String, Vec<u8>)], seed: u64) -> Result<Block> {
     if let Some(img) = b.img.clone() {
         let bytes = media.iter().find(|(p, _)| *p == img).map(|(_, b)| b.clone());
@@ -741,12 +679,11 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     let slide = current_slide(s, p, "edit.paste")?;
     let runtime = clip.blocks.iter().any(needs_runtime);
     let mut count = 0;
-    edit_cards(s, "Paste", runtime, |d, _| {
+    s.edit_cards("Paste", runtime, |d| {
         let mut last = None;
         for (i, b) in clip.blocks.iter().cloned().enumerate() {
             let seed = d.uid ^ (d.revision << 20) ^ (i as u64) << 4;
             let mut b = adopt(d, b, &clip.media, seed)?;
-            // A pasted free block lands 16 stage pixels down and right so it does not hide the original.
             if let Some(bx) = &mut b.box_ {
                 bx.x = round2(bx.x + 1.0);
                 bx.y = round2(bx.y + 1.78);
@@ -757,7 +694,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(l) = last {
             select_block(d, slide, l);
         }
-        Ok(vec![Request::Card { slide }])
+        Ok([Request::Card { slide }])
     })?;
     Ok(json!({ "pasted": count }))
 }
@@ -772,7 +709,7 @@ fn duplicate(s: &mut Session, _: &Value) -> Result<Value> {
     let clip = collect_clip(d, &picks);
     let slide = picks[0].0;
     let runtime = clip.blocks.iter().any(needs_runtime);
-    edit_cards(s, "Duplicate", runtime, |d, _| {
+    s.edit_cards("Duplicate", runtime, |d| {
         let mut last = None;
         let first = picks.iter().map(|(_, b)| *b).max().map_or(0, |b| b + 1);
         for (i, b) in clip.blocks.iter().cloned().enumerate() {
@@ -788,7 +725,7 @@ fn duplicate(s: &mut Session, _: &Value) -> Result<Value> {
         if let Some(l) = last {
             select_block(d, slide, l);
         }
-        Ok(vec![Request::Card { slide }])
+        Ok([Request::Card { slide }])
     })?;
     Ok(Value::Null)
 }
@@ -807,13 +744,9 @@ fn select_all(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({ "selected": n }))
 }
 
-// ---------------------------------------------------------------- fonts
-
 const FONT_OPEN: &str = "/* lythos-fonts */";
 const FONT_CLOSE: &str = "/* /lythos-fonts */";
 
-/// Design > Add Font: the file goes under `fonts/`, one `@font-face` rule is added to `fonts.css`
-/// between Lythos's markers, and the page reloads so the family is there to use.
 fn font_add(s: &mut Session, p: &Value) -> Result<Value> {
     let (bytes, name) = payload(p, "font.add")?;
     let (stem, ext) = name.rsplit_once('.').map_or((name.as_str(), ""), |(a, b)| (a, b));
@@ -849,7 +782,6 @@ fn font_add(s: &mut Session, p: &Value) -> Result<Value> {
             _ => format!("{css}{}{FONT_OPEN}\n{rule}\n{FONT_CLOSE}\n", if css.is_empty() || css.ends_with('\n') { "" } else { "\n" }),
         };
         d.archive.set("fonts.css", css.into_bytes(), now_secs())?;
-        // The page has to ask for the stylesheet.
         let html = d.archive.get("index.html").map(|e| String::from_utf8_lossy(&e.bytes).into_owned()).unwrap_or_default();
         if !html.contains("fonts.css")
             && let Some(at) = html.find("</head>")

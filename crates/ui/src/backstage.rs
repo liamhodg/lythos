@@ -1,13 +1,9 @@
-//! The File page: a rail down the left, then Info (every member of the
-//! archive), Export, Settings and About. Drawn as DeckCraft draws its own backstage.
-
 use egui::{Color32, CornerRadius, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use lythos_chrome::theme::{self, Tokens};
 use serde_json::json;
 
 use crate::app::LythosApp;
 
-/// The pages the rail opens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
     #[default]
@@ -20,7 +16,6 @@ pub enum Page {
     About,
 }
 
-/// What the Export page is set to export.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportOpts {
     pub kind: usize,
@@ -274,7 +269,6 @@ fn info_page(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     }
 }
 
-/// Skipped members, struck through, and overrides that name nothing in the running deck.
 fn problems_section(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     let Some(d) = app.session.active() else { return };
     let skipped: Vec<(String, String)> = d.report.skipped.iter().map(|k| (k.path.clone(), format!("{:?}", k.reason))).collect();
@@ -331,8 +325,6 @@ fn member_action(app: &mut LythosApp, member: &str, what: &str) {
         }
     }
 }
-
-// ---------------------------------------------------------------- Export
 
 fn option_row(ui: &mut Ui, t: &Tokens, label: &str, names: &[&str], selected: usize) -> Option<usize> {
     let mut out = None;
@@ -524,11 +516,9 @@ fn title_row(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
 
 fn export_preview(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     let kind = app.ui.export.kind;
-    // A folder or zip is the deck's files, with nothing to picture.
     if kind > 2 {
         return;
     }
-    // A PDF and a set of images have pages; the HTML page plays the deck's shots.
     let unit = if kind == 2 { "Shot" } else { "Page" };
     ui.label(RichText::new("Preview").font(theme::bold(12.0)).color(t.text));
     let shots = app.session.active().map_or(0, |d| d.live.shots.len());
@@ -559,8 +549,6 @@ fn export_preview(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     }
 }
 
-// ---------------------------------------------------------------- Settings and About
-
 fn settings_page(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     ui.label(RichText::new("Settings").font(theme::bold(20.0)).color(t.text));
     ui.add_space(8.0);
@@ -586,7 +574,6 @@ fn settings_page(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
         });
 }
 
-/// "3 min ago", "yesterday", "12 days ago".
 fn ago(then: u64, now: u64) -> String {
     let s = now.saturating_sub(then);
     match s {
@@ -642,7 +629,6 @@ fn recent_page(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     }
 }
 
-/// The built-in templates as pictures; the one clicked, if any.
 fn template_tiles(ui: &mut Ui, t: &Tokens) -> Option<&'static str> {
     let mut template = None;
     ui.horizontal_wrapped(|ui| {
@@ -667,7 +653,6 @@ fn template_tiles(ui: &mut Ui, t: &Tokens) -> Option<&'static str> {
     template
 }
 
-/// Choosing a template asks for the PDF, and the agent builds the deck in that template.
 fn import_page(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     ui.label(RichText::new("Import").font(theme::bold(18.0)).color(t.text));
     ui.add_space(10.0);
@@ -698,7 +683,6 @@ fn new_page(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     }
 }
 
-/// A title slide of a template, small: its band or bars, and a heading and a line in its colours.
 fn theme_art(p: &egui::Painter, r: Rect, theme: &lythos_web::Theme) {
     let colour = |c: u32| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
     let [page, ink, accent] = theme.colours.map(colour);

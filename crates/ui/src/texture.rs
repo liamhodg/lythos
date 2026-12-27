@@ -1,7 +1,3 @@
-//! The stage frame as an egui texture. Chromium paints into a CPU buffer; only the rectangle
-//! that changed is written to one wgpu texture, registered once as an egui native texture, so
-//! menus and handles draw over it.
-
 use egui_wgpu::{RenderState, wgpu};
 
 pub struct StageTexture {
@@ -13,8 +9,6 @@ pub struct StageTexture {
 }
 
 impl StageTexture {
-    /// Make or resize the texture so it matches `w` × `h`; returns it and whether it is new
-    /// (a new texture needs the whole frame).
     pub fn ensure(slot: &mut Option<StageTexture>, rs: &RenderState, w: u32, h: u32) -> bool {
         if slot.as_ref().is_some_and(|t| t.w == w && t.h == h) {
             return false;
@@ -39,12 +33,10 @@ impl StageTexture {
         true
     }
 
-    /// Draw from a texture the stage keeps up to date itself.
     pub fn adopt(slot: &mut Option<StageTexture>, rs: &RenderState, texture: wgpu::Texture) {
         if slot.as_ref().is_some_and(|t| t.texture == texture) {
             return;
         }
-        // Chromium's pixels are sRGB-encoded: see `ensure`.
         let format = if rs.target_format.is_srgb() { wgpu::TextureFormat::Bgra8UnormSrgb } else { wgpu::TextureFormat::Bgra8Unorm };
         log::debug!("stage texture shared with Chromium, read as {format:?}");
         Self::register(slot, rs, texture, format);

@@ -2,10 +2,6 @@ use super::{Run, save};
 use lythos_ui::LythosApp;
 use serde_json::json;
 
-// The `frames` scenario: every shot, at each time in `LYTHOS_FRAMES_TIMES` (seconds, comma
-// separated; default 4,10), saved as `fNN-K.png`. Two builds of a deck are compared by comparing
-// these images.
-
 fn times() -> Vec<f32> {
     let parsed: Vec<f32> =
         std::env::var("LYTHOS_FRAMES_TIMES").ok().map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect()).unwrap_or_default();
@@ -50,9 +46,6 @@ pub(super) fn frames(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Con
     }
 }
 
-// The `crash` scenario: sit on shot 6 and report the page's state every two seconds. A test
-// kills the renderer process from outside; the page must come back on the same shot.
-
 pub(super) fn crash(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     match run.step {
         0 if t > 6.0 => {
@@ -88,10 +81,6 @@ pub(super) fn crash(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
     }
 }
 
-// The `resize` scenario: the window is made small, large, tall and then dragged through forty
-// sizes in a row, while the stage keeps drawing. Reports the longest stall and what the stage
-// picture looked like each time.
-
 const SIZES: [(f32, f32); 6] = [(1000.0, 640.0), (1800.0, 1100.0), (520.0, 900.0), (360.0, 360.0), (2400.0, 1300.0), (1280.0, 800.0)];
 
 pub(super) fn resize(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
@@ -103,7 +92,6 @@ pub(super) fn resize(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Con
             run.mark = t;
             run.step = 1;
         }
-        // One size at a time, long enough for the page to follow.
         1 => {
             run.worst_gap = run.worst_gap.max(gap);
             if t > run.mark + 0.4 && run.sub < SIZES.len() && run.edit_idx == run.sub {
@@ -129,7 +117,6 @@ pub(super) fn resize(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Con
                 }
             }
         }
-        // A drag: a new size every frame.
         2 => {
             run.worst_gap = run.worst_gap.max(gap);
             if run.sub < 60 {

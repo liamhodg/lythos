@@ -1,6 +1,3 @@
-//! Save: what is saved is what is open, a failed save loses nothing, and a deck that did not
-//! parse is written back as it was found.
-
 use lythos_engine::{Session, recent::Recent, thumbs};
 use serde_json::json;
 use std::time::Instant;
@@ -23,7 +20,6 @@ fn an_edit_is_saved_reopens_and_leaves_the_deck_clean() {
     let mut re = Session::new();
     re.execute("file.open", &json!({ "path": out })).unwrap();
     assert_eq!(title(&re, 6), "Saved title");
-    // Saving again with `file.save` writes to the same place, and a further edit makes it dirty again.
     s.execute("block.text", &json!({ "target": { "slide": 6, "block": 1 }, "html": "Second" })).unwrap();
     assert!(s.doc().unwrap().is_dirty());
     s.execute("file.save", &json!({})).unwrap();
@@ -55,7 +51,6 @@ fn a_failed_save_names_the_problem_keeps_the_deck_open_and_unsaved_and_the_origi
     std::fs::write(&out, b"the original file").unwrap();
     let mut s = opened();
     s.execute("block.text", &json!({ "target": { "slide": 6, "block": 1 }, "html": "Unsaved" })).unwrap();
-    // A directory in the way: the save cannot succeed.
     let blocked = dir.path().join("blocked.lys");
     std::fs::create_dir(&blocked).unwrap();
     std::fs::write(blocked.join("x"), b"x").unwrap();
@@ -67,7 +62,6 @@ fn a_failed_save_names_the_problem_keeps_the_deck_open_and_unsaved_and_the_origi
     assert!(!s.doc().unwrap().archive.contains(thumbs::MANIFEST));
     assert_eq!(title(&s, 6), "Unsaved", "nothing in memory was lost");
     assert_eq!(std::fs::read(&out).unwrap(), b"the original file");
-    // And the deck can still be saved somewhere that works.
     s.execute("file.save_as", &json!({ "path": out })).unwrap();
     assert!(!s.doc().unwrap().is_dirty());
 }
@@ -112,8 +106,6 @@ fn undo_and_redo_keep_the_save_as_path_and_count_as_edits() {
     assert!(s.doc().unwrap().archive.contains("first"));
 }
 
-// File > Recent: decks opened or saved are remembered across launches.
-
 #[test]
 fn opening_and_saving_put_a_deck_on_top_and_it_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -125,7 +117,6 @@ fn opening_and_saving_put_a_deck_on_top_and_it_survives_a_restart() {
     s.execute("file.save_as", &json!({ "path": out })).unwrap();
     assert_eq!(s.recent.items.len(), 2);
     assert!(s.recent.items[0].path.ends_with("talk.lys") && s.recent.items[0].title == "talk", "{:?}", s.recent.items);
-    // A new session reads the same list back.
     let again = Recent::at(Some(list));
     assert_eq!(again.items, s.recent.items);
 }
@@ -145,9 +136,6 @@ fn a_deck_opened_twice_is_listed_once_and_the_list_is_capped() {
     r.clear();
     assert!(r.items.is_empty());
 }
-
-// Thumbnails stored in the deck: written by a save, read back with their fingerprints, never
-// exported, and invalid once the shot's card text changes.
 
 fn with_thumbnails() -> Session {
     let mut s = super::opened();
@@ -179,13 +167,11 @@ fn a_save_stores_current_thumbnails_and_the_fingerprint_tracks_the_card_text() {
     assert_eq!(stored, vec![(0, fp0.clone(), vec![1, 2, 3])]);
     assert_eq!(thumbs::fingerprint(re.doc().unwrap(), 0), fp0, "unchanged deck, same fingerprint");
 
-    // Exports leave them out.
     let zip = dir.path().join("x.zip");
     re.execute("export.zip", &json!({ "to": zip })).unwrap();
     let bytes = std::fs::read(&zip).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains(".lythos/"));
 
-    // Editing the first card's text changes shot 0's fingerprint.
     re.execute("block.html", &json!({ "target": { "slide": 0, "block": 1 }, "html": "<div class=\"mega\">A different title</div>" })).unwrap();
     let after = thumbs::fingerprint(re.doc().unwrap(), 0);
     assert_ne!(after, fp0, "editing slide 0 text must invalidate shot 0's thumbnail fingerprint");

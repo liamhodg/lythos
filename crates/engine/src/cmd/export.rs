@@ -1,7 +1,3 @@
-//! Export: the archive as a folder, a zip or one standalone HTML file. The PDF
-//! and image exports need the stage to draw each shot, so the interface collects those pages and
-//! writes them through `lythos-export`.
-
 use std::path::Path;
 
 use serde_json::{Value, json};

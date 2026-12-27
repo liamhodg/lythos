@@ -1,5 +1,3 @@
-//! Undo and redo.
-
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, can_redo, can_undo, cmd};

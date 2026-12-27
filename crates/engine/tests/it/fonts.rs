@@ -1,5 +1,3 @@
-//! Design > Add Font.
-
 use lythos_engine::Session;
 use serde_json::json;
 
@@ -27,15 +25,12 @@ fn a_font_is_added_under_fonts_with_one_rule_between_the_markers() {
     assert!(c.starts_with(&before), "the deck's own rules are untouched");
     assert_eq!(c.matches("/* lythos-fonts */").count(), 1);
     assert!(c.contains("@font-face{font-family:'My Face';src:url('fonts/My-Face.woff2') format('woff2');}"));
-    // A second font goes into the same block.
     s.execute("font.add", &json!({ "base64": woff2(), "name": "Other.woff2", "family": "Other" })).unwrap();
     let c = css(&s);
     assert_eq!(c.matches("/* lythos-fonts */").count(), 1);
     assert_eq!(c.matches("@font-face{font-family:'").count() - before.matches("@font-face{font-family:'").count(), 2);
-    // The same file name again does not overwrite.
     let r = s.execute("font.add", &json!({ "base64": woff2(), "name": "Other.woff2" })).unwrap();
     assert_eq!(r["member"], "fonts/Other-2.woff2");
-    // And it is one undo step each.
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(!s.doc().unwrap().archive.contains("fonts/Other-2.woff2"));
 }

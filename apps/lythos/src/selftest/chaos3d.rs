@@ -1,8 +1,3 @@
-//! The `chaos3d` scenario: play the real deck while moving the camera, removing and restoring
-//! 3D objects, hiding and freezing slides, jumping about and undoing, all at a pace no one could
-//! keep up with. Then freeze a slide and export it. The page must stay alive, report no errors,
-//! and the export must show the frozen frame.
-
 use std::cell::Cell;
 
 use lythos_ui::LythosApp;
@@ -83,7 +78,6 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             run.step = 99;
         }
-        // Phase 1: one random action every ~0.12 s for 45 s, with the stage playing throughout.
         1 => {
             if gap > WORST.with(Cell::get) {
                 WORST.with(|w| w.set(gap));
@@ -93,7 +87,6 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
                 chaos(app);
                 run.frames += 1;
             }
-            // Is the clock moving on the page?
             if let Some(d) = app.session.active().filter(|d| d.live.ready) {
                 let now = d.live.t;
                 if (now - LAST_T.with(Cell::get)).abs() < 1e-9 && run.frames % 40 == 39 {
@@ -111,7 +104,6 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
                     d.map(|d| d.live.errors.clone()).unwrap_or_default(),
                     d.is_some_and(|d| d.live.ready)
                 );
-                // Undo everything, then check the deck is as it began.
                 let mut n = 0;
                 while app.run("edit.undo", json!({})).is_some() && n < 1000 {
                     n += 1;

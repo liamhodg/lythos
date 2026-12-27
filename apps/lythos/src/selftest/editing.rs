@@ -2,8 +2,6 @@ use super::{Run, save};
 use lythos_ui::{LythosApp, StageInput};
 use serde_json::json;
 
-// The `align` scenario: left, centre and right on a paragraph must move its text on the page.
-
 fn rect_of(app: &LythosApp, block: usize) -> String {
     app.session
         .active()
@@ -48,10 +46,6 @@ pub(super) fn align(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
     }
 }
 
-// The `caret` scenario: type in the middle of a title, wait while the thumbnail page refreshes
-// (it used to take the keyboard from the live page), and type again. The two characters must
-// land next to each other.
-
 pub(super) fn caret(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     match run.step {
         0 if t > 6.0 => {
@@ -84,9 +78,6 @@ pub(super) fn caret(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
         _ => {}
     }
 }
-
-// The `noadvance` scenario: clicks and double clicks reach the page in edit mode, on the stage
-// and on the deck's own buttons, and the shot must not change.
 
 fn click(app: &mut LythosApp, x: i32, y: i32, clicks: u8) {
     app.send_stage_input(StageInput::Focus(true));
@@ -123,9 +114,6 @@ pub(super) fn noadvance(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
     }
 }
 
-// The `textbox` scenario: a text box placed freely on a card must get a rectangle from the page
-// (so it can be picked, dragged and edited), and so must a block dragged out of the flow.
-
 fn blocks(app: &LythosApp) -> String {
     app.session
         .active()
@@ -158,7 +146,6 @@ pub(super) fn textbox(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Co
         2 if t > run.mark + 3.0 => {
             eprintln!("[textbox] after insert: {}", blocks(app));
             save(app, &run.dir, "textbox.png");
-            // Drag an existing flow block out of the flow: it becomes a free box too.
             app.run("block.box", json!({ "target": { "slide": 6, "block": 4 }, "box": { "x": 55.0, "y": 60.0, "w": 30.0 } }));
             run.mark = t;
             run.step = 3;

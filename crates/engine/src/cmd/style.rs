@@ -1,7 +1,3 @@
-//! Styling beyond a whole block: one word or one element inside a block (`block.part`), and rules
-//! for the whole deck (`design.style`). With [`super::block`]'s `block.style` these cover what a
-//! deck's own markup does, so nothing has to be written into the page or a slide by hand.
-
 use std::ops::Range;
 
 use serde_json::{Value, json};
@@ -35,7 +31,6 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// `fontSize` as `font-size`; custom properties stay as they are.
 fn css_name(key: &str) -> String {
     if key.starts_with("--") {
         return key.to_owned();
@@ -60,14 +55,13 @@ fn written(d: &Declarations) -> String {
     d.iter().map(|(k, v)| format!("{k}:{v}")).collect::<Vec<_>>().join(";")
 }
 
-/// The `set` and `unset` of a command, checked, under their CSS names.
 struct Change {
     set: Declarations,
     unset: Vec<String>,
 }
 
 impl Change {
-    fn read(p: &Value, cmd: &str, dims: super::block::Dims) -> Result<Change> {
+    fn read(p: &Value, cmd: &str, dims: crate::StageDimensions) -> Result<Change> {
         let patch = super::SetUnset::decode(p, cmd)?;
         if patch.is_empty() {
             return Err(bad(cmd, "give `set` or `unset`"));
@@ -93,7 +87,6 @@ impl Change {
     }
 }
 
-/// `html` with the `style` attribute of the tag at `range` changed.
 fn restyle(html: &str, range: Range<usize>, change: &Change) -> String {
     let tag = &html[range.clone()];
     let (at, mut d) = match guard::attribute(tag, "style") {
@@ -115,7 +108,6 @@ fn restyle(html: &str, range: Range<usize>, change: &Change) -> String {
     format!("{}{tag}{}", &html[..range.start], &html[range.end..])
 }
 
-/// The elements of a block's markup that can be styled, in order: each tag outside typeset maths.
 fn elements(html: &str) -> Vec<(Range<usize>, String)> {
     let maths: Vec<Range<usize>> = lythos_model::inline_equations(html).into_iter().map(|e| e.range).collect();
     guard::tags(html)
@@ -138,7 +130,6 @@ pub fn parts(html: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Where the `nth` occurrence of `words` sits in the text of `html` (not in a tag or a formula).
 fn find_words(html: &str, words: &str, nth: usize) -> Option<Range<usize>> {
     let mut barred: Vec<Range<usize>> = lythos_model::inline_equations(html).into_iter().map(|e| e.range).collect();
     barred.extend(guard::tags(html).into_iter().map(|t| t.0));
@@ -151,7 +142,6 @@ fn find_words(html: &str, words: &str, nth: usize) -> Option<Range<usize>> {
     html.match_indices(words).map(|(at, _)| at..at + words.len()).filter(|r| !barred.iter().any(|b| r.start < b.end && b.start < r.end)).nth(nth)
 }
 
-/// Style `words`: the span that already holds just them, else a new one round them.
 fn style_words(html: &str, words: Range<usize>, change: &Change) -> String {
     let before = &html[..words.start];
     if html[words.end..].starts_with("</span>")
@@ -197,12 +187,9 @@ fn part(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-// ---------------------------------------------------------------- rules for the whole deck
-
 const OPEN: &str = "<style id=\"lys-deck-styles\">\n";
 const CLOSE: &str = "</style>\n";
 
-/// The rules Lythos keeps in a page, and where their element sits.
 fn managed(page: &str) -> (Vec<(String, Declarations)>, Option<Range<usize>>) {
     let Some(start) = page.find(OPEN) else { return (Vec::new(), None) };
     let body = start + OPEN.len();
@@ -221,7 +208,7 @@ fn deck_style(s: &mut Session, p: &Value) -> Result<Value> {
     if selector.is_empty() || selector.len() > 200 || !selector.chars().all(plain) {
         return Err(bad("design.style", "`selector` is a CSS selector such as .h, .p or .mega"));
     }
-    let dims = super::block::dims(s.doc()?);
+    let dims = s.doc()?.stage_dimensions();
     let change = Change::read(p, "design.style", dims)?;
     s.edit("Deck style", |d| {
         let entry = d.archive.get("index.html").ok_or_else(|| EngineError::Other("the deck has no index.html".into()))?;

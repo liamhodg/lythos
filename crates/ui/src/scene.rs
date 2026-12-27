@@ -1,6 +1,4 @@
-//! Scene editing in the interface: Camera mode with orbit, pan and dolly,
-//! timing, visibility, 3D labels, shots and the card palette. Every control runs one engine
-//! command; a gesture shows a live preview in the page and runs its command on release.
+//! Camera gestures preview in the browser and commit once on release.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -37,7 +35,6 @@ mod freeze_tests {
     }
 }
 
-/// Which camera tool a drag on the stage uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CamTool {
     Orbit,
@@ -45,7 +42,6 @@ pub enum CamTool {
     Dolly,
 }
 
-/// A camera gesture in progress: the movement since the press, in stage pixels, and the wheel.
 #[derive(Clone, Debug)]
 struct Gesture {
     shot: ShotId,
@@ -75,23 +71,17 @@ struct FrameRequest {
     spheres: Option<Vec<([f64; 3], f64)>>,
 }
 
-/// What Scene editing keeps between frames.
 #[derive(Default)]
 pub struct SceneState {
     pub camera: bool,
     pub tool: Option<CamTool>,
-    /// Show label bounds and anchors outside Camera mode.
     pub label_bounds: bool,
-    /// The Format Scene pane's tab: Camera, Timing, Show.
     pub pane_tab: usize,
-    /// Authored camera samples by shot key, as the page reported them.
     authored: HashMap<String, Authored>,
     sample_asked: Option<(u64, String, Instant)>,
     gesture: Option<Gesture>,
     label_drag: Option<LabelDrag>,
-    /// New 3D Label: the group a click will place the label in.
     pub new_label: Option<String>,
-    /// The camera on show, from the page.
     pub cam_state: Option<([f64; 3], [f64; 3], f64)>,
     asked_state: Option<Instant>,
     frame: Option<FrameRequest>,
@@ -113,7 +103,6 @@ impl SceneState {
     }
 }
 
-/// The palette variables the reference deck defines, with their defaults.
 pub const PALETTE: [(&str, &str, [u8; 3]); 8] = [
     ("--bg", "Background", [0xF1, 0xEA, 0xDB]),
     ("--ink", "Ink", [0x1D, 0x1A, 0x17]),
@@ -147,7 +136,6 @@ impl LythosApp {
         Some((0.0, settle))
     }
 
-    /// Play or pause the page's animation where it stands: no seeking either way.
     pub fn set_playing(&mut self, playing: bool) {
         self.page_busy();
         if let Some((_, page)) = self.live {
@@ -155,7 +143,6 @@ impl LythosApp {
         }
     }
 
-    /// Ask the page for what the authored camera of the current shot does.
     fn sample_authored(&mut self) {
         let (Some((_, page)), Some(key)) = (self.live, self.cur_key()) else { return };
         if self.scene.authored.contains_key(&key)
@@ -256,7 +243,6 @@ impl LythosApp {
         }
     }
 
-    /// Per-frame scene work: finish a dolly after the wheel rests, refresh the camera readout.
     pub fn scene_pump(&mut self) {
         if self.scene.gesture.as_ref().is_some_and(|g| g.last_wheel.is_some_and(|t| t.elapsed() > Duration::from_millis(250))) {
             self.commit_gesture();
@@ -276,7 +262,6 @@ impl LythosApp {
         }
     }
 
-    /// Frame Subject: ask the page for the bounds of what the shot shows.
     pub fn frame_subject(&mut self) {
         let show = self.session.active().and_then(|d| d.live.shots.get(d.live.cur)).map(|s| s.show.clone()).unwrap_or_default();
         self.request_frame(FrameOrigin::Editor, show);
@@ -350,7 +335,6 @@ impl LythosApp {
         }
     }
 
-    /// New 3D Label: the page found where the click landed.
     pub fn on_label_picked(&mut self, local: Option<[f64; 3]>) {
         let Some(group) = self.scene.new_label.take() else { return };
         match local {
@@ -364,7 +348,6 @@ impl LythosApp {
         }
     }
 
-    /// Stage input in Scene editing. True when it took the frame's pointer input.
     pub(crate) fn scene_input(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, size: crate::stage::StageSize) -> bool {
         let to_stage = |p: egui::Pos2| {
             (f64::from((p.x - rect.min.x) / rect.width() * size.w as f32), f64::from((p.y - rect.min.y) / rect.height() * size.h as f32))
@@ -487,7 +470,6 @@ impl LythosApp {
         true
     }
 
-    /// What a drag of the orbit tool does, without the pointer: used by the self-test run.
     pub fn orbit_by(&mut self, dx: f64, dy: f64) -> Option<Value> {
         self.camera_action(CameraOp::Orbit { dx, dy })
     }
@@ -506,9 +488,6 @@ impl LythosApp {
     }
 }
 
-// ---------------------------------------------------------------- overlays
-
-/// Camera mode's chip and gizmo, and the selected label's box, anchor and leader.
 pub fn overlays(app: &LythosApp, painter: &egui::Painter, rect: egui::Rect, size: crate::stage::StageSize, t: &Tokens) {
     let Some(d) = app.session.active() else { return };
     let map = |x: f64, y: f64| pos2(rect.min.x + x as f32 * rect.width() / size.w as f32, rect.min.y + y as f32 * rect.height() / size.h as f32);
@@ -541,7 +520,6 @@ pub fn overlays(app: &LythosApp, painter: &egui::Painter, rect: egui::Rect, size
     if !app.scene.camera {
         return;
     }
-    // The card is dimmed to half so the subject is visible.
     if let Some(c) = d.live.rects.card {
         let r = egui::Rect::from_min_max(map(c.rect.x, c.rect.y), map(c.rect.x + c.rect.w, c.rect.y + c.rect.h));
         painter.rect_filled(r, 0.0, Color32::from_white_alpha(70));
@@ -563,7 +541,6 @@ pub fn overlays(app: &LythosApp, painter: &egui::Painter, rect: egui::Rect, size
     gizmo(app, painter, rect, t);
 }
 
-/// An axis triad top right: X red-orange, Y blue, Z grey, with the mode badge under it.
 fn gizmo(app: &LythosApp, painter: &egui::Painter, rect: egui::Rect, t: &Tokens) {
     let origin = pos2(rect.max.x - 70.0, rect.min.y + 80.0);
     let (right, up) = match app.scene.cam_state {
@@ -595,9 +572,6 @@ fn gizmo(app: &LythosApp, painter: &egui::Painter, rect: egui::Rect, t: &Tokens)
     painter.text(origin + vec2(0.0, 62.0), egui::Align2::CENTER_CENTER, "CAMERA", theme::bold(10.0), t.text);
 }
 
-// ---------------------------------------------------------------- ribbon
-
-/// The Scene tab's groups: tools, numbers, timing, travel, visibility, labels.
 pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
     use lythos_chrome::icons::Icon;
     use lythos_chrome::widgets::{big_button_ex, group, rows, small_button, spinner};
@@ -810,7 +784,6 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
     let _ = tk;
 }
 
-/// Design > Card palette.
 pub fn palette(app: &mut LythosApp, ui: &mut egui::Ui) {
     use lythos_chrome::widgets::{group, rows};
     let tk = Tokens::get(ui.ctx());
@@ -820,7 +793,6 @@ pub fn palette(app: &mut LythosApp, ui: &mut egui::Ui) {
         ui.vertical(|ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                // The colours this deck defines, as it wrote them.
                 for (name, label, default) in crate::colour::deck_colours(app) {
                     let id = egui::Id::unique(("palette", name));
                     let dragged: Option<[u8; 3]> = ui.data(|d| d.get_temp(id));
@@ -852,16 +824,12 @@ pub fn palette(app: &mut LythosApp, ui: &mut egui::Ui) {
     });
 }
 
-// ---------------------------------------------------------------- the Format Scene pane
-
-/// A number the user edits; `Some` when committed.
 fn number(ui: &mut egui::Ui, lid: egui::Id, v: f64, range: std::ops::RangeInclusive<f64>, speed: f64) -> Option<f64> {
     let mut x = v;
     let r = ui.add(egui::DragValue::new(&mut x).range(range).speed(speed).max_decimals(2)).labelled_by(lid);
     (r.drag_stopped() || (r.lost_focus() && r.changed())).then_some(x)
 }
 
-/// What the pane is about when nothing on a card is selected.
 pub fn pane_wanted(app: &LythosApp) -> bool {
     app.session.active().is_some_and(|d| d.level >= lythos_model::Level::Scene && !d.live.shots.is_empty())
         && (app.ui.tab == "Scene" || app.scene.camera || app.selected_label().is_some() || app.inset_selected())
@@ -935,7 +903,7 @@ fn drawn_text_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
 fn camera_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, o: &ShotOverride) {
     ui.label(RichText::new("Camera").font(theme::bold(12.0)).color(tk.text));
     let keys = o.cam.as_ref().is_some_and(|c| c.mode == "keys");
-    row(ui, tk, "Mode", &mut |ui, _| {
+    row(ui, tk, "Mode", |ui, _| {
         if let Some(i) = lythos_chrome::widgets::segmented(ui, &["Authored", "Keys"], usize::from(keys), true) {
             if i == 0 && keys {
                 app.run("camera.reset", json!({}));
@@ -992,7 +960,7 @@ fn camera_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, o: &ShotOver
         let mut set: Option<CameraOp> = None;
         for (name, axis_label) in [("pos", "Position"), ("target", "Target")] {
             let cur = if name == "pos" { pos } else { target };
-            row(ui, tk, axis_label, &mut |ui, _| {
+            row(ui, tk, axis_label, |ui, _| {
                 let mut v = cur;
                 let mut changed = false;
                 for (i, c) in v.iter_mut().enumerate().rev() {
@@ -1005,24 +973,24 @@ fn camera_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, o: &ShotOver
             });
         }
         let dist = ((pos[0] - target[0]).powi(2) + (pos[1] - target[1]).powi(2) + (pos[2] - target[2]).powi(2)).sqrt();
-        row(ui, tk, "Distance", &mut |ui, _| {
+        row(ui, tk, "Distance", |ui, _| {
             ui.label(RichText::new(format!("{dist:.2}")).font(theme::font(12.0)).color(tk.text));
         });
         if let Some(s) = set {
             app.camera_action(s);
         }
-        row(ui, tk, "Field of view", &mut |ui, lid| {
+        row(ui, tk, "Field of view", |ui, lid| {
             if let Some(v) = number(ui, lid, fov, 10.0..=90.0, 0.5) {
                 app.camera_action(CameraOp::Fov { fov: v });
             }
         });
     }
-    row(ui, tk, "Offset X", &mut |ui, lid| {
+    row(ui, tk, "Offset X", |ui, lid| {
         if let Some(v) = number(ui, lid, o.shift.unwrap_or(0.0), -0.5..=0.5, 0.005) {
             app.camera_action(CameraOp::Shift { shift: Some(v), shift_y: None });
         }
     });
-    row(ui, tk, "Offset Y", &mut |ui, lid| {
+    row(ui, tk, "Offset Y", |ui, lid| {
         if let Some(v) = number(ui, lid, o.shift_y.unwrap_or(0.0), -0.5..=0.5, 0.005) {
             app.camera_action(CameraOp::Shift { shift: None, shift_y: Some(v) });
         }
@@ -1035,17 +1003,17 @@ fn timing_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, o: &ShotOver
     let speed = app.session.active().and_then(|d| d.stage.as_ref()).and_then(|s| s.speed).unwrap_or(1.0) * 100.0;
     let mut set: Option<(&str, Value)> = None;
     let mut speed_set: Option<f64> = None;
-    row(ui, tk, "Deck speed", &mut |ui, lid| {
+    row(ui, tk, "Deck speed", |ui, lid| {
         if let Some(v) = number(ui, lid, speed, 25.0..=300.0, 1.0) {
             speed_set = Some(v / 100.0);
         }
     });
-    row(ui, tk, "Shot rate", &mut |ui, lid| {
+    row(ui, tk, "Shot rate", |ui, lid| {
         if let Some(v) = number(ui, lid, o.rate.unwrap_or(1.0), 0.1..=10.0, 0.05) {
             set = Some(("rate", json!(v)));
         }
     });
-    row(ui, tk, "Starts", &mut |ui, _| {
+    row(ui, tk, "Starts", |ui, _| {
         let still = o.still.unwrap_or(cur.still);
         if let Some(i) = lythos_chrome::widgets::segmented(ui, &["On key", "At once"], usize::from(still), true)
             && (i == 1) != still
@@ -1053,12 +1021,12 @@ fn timing_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, o: &ShotOver
             set = Some(("still", json!(i == 1)));
         }
     });
-    row(ui, tk, "Start offset", &mut |ui, lid| {
+    row(ui, tk, "Start offset", |ui, lid| {
         if let Some(v) = number(ui, lid, o.t_off.unwrap_or(0.0), 0.0..=600.0, 0.1) {
             set = Some(("tOff", json!(v)));
         }
     });
-    row(ui, tk, "Stop at", &mut |ui, lid| {
+    row(ui, tk, "Stop at", |ui, lid| {
         let stop = o.t_max.unwrap_or(cur.t_max);
         if stop.is_some() && ui.small_button("Run on").clicked() {
             set = Some(("tMax", Value::Null));
@@ -1067,12 +1035,12 @@ fn timing_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, o: &ShotOver
             set = Some(("tMax", json!(v)));
         }
     });
-    row(ui, tk, "Travel in", &mut |ui, lid| {
+    row(ui, tk, "Travel in", |ui, lid| {
         if let Some(v) = number(ui, lid, o.travel.as_ref().and_then(|t| t.dur).unwrap_or(1.3), 0.1..=30.0, 0.05) {
             set = Some(("travel", json!({ "dur": v, "lift": o.travel.as_ref().and_then(|t| t.lift) })));
         }
     });
-    row(ui, tk, "Poster", &mut |ui, lid| {
+    row(ui, tk, "Poster", |ui, lid| {
         if let Some(v) = number(ui, lid, o.poster.unwrap_or(cur.poster), 0.0..=600.0, 0.1) {
             set = Some(("poster", json!(v)));
         }
@@ -1116,13 +1084,13 @@ fn visibility_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, o: &Shot
         app.run("shot.set", json!({ "set": { "show": now } }));
     }
     let mut scrim = o.scrim.unwrap_or(0.0) * 100.0;
-    row(ui, tk, "Scrim", &mut |ui, lid| {
+    row(ui, tk, "Scrim", |ui, lid| {
         let r = ui.add(egui::DragValue::new(&mut scrim).range(0.0..=100.0).suffix(" %")).labelled_by(lid);
         if r.drag_stopped() || (r.lost_focus() && r.changed()) {
             app.run("shot.set", json!({ "set": { "scrim": scrim / 100.0 } }));
         }
     });
-    row(ui, tk, "Inset", &mut |ui, _| {
+    row(ui, tk, "Inset", |ui, _| {
         let cur = o.inset.clone().unwrap_or(Value::Null);
         let side = cur.get("side").and_then(Value::as_str).unwrap_or("right");
         let hidden = cur.get("hidden").and_then(Value::as_bool).unwrap_or(false);
@@ -1169,7 +1137,7 @@ fn label_pane(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, id: &str) {
         );
     }
     let mut set: Option<Value> = None;
-    row(ui, tk, "Style", &mut |ui, _| {
+    row(ui, tk, "Style", |ui, _| {
         let cur = ov.cls.clone().unwrap_or_else(|| info.cls.clone());
         let base = cur.split_whitespace().find(|c| matches!(*c, "e" | "c" | "g" | "tick" | "title")).unwrap_or("").to_owned();
         egui::ComboBox::from_id_salt(("label-style", id)).selected_text(if base.is_empty() { "Pill" } else { &base }).show_ui(ui, |ui| {
@@ -1182,18 +1150,18 @@ fn label_pane(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, id: &str) {
             }
         });
     });
-    row(ui, tk, "Appears at (s)", &mut |ui, lid| {
+    row(ui, tk, "Appears at (s)", |ui, lid| {
         if let Some(x) = number(ui, lid, ov.delay.unwrap_or(info.delay), 0.0..=600.0, 0.1) {
             set = Some(json!({ "delay": x }));
         }
     });
-    row(ui, tk, "Hide in this shot", &mut |ui, _| {
+    row(ui, tk, "Hide in this shot", |ui, _| {
         let mut h = ov.hidden.unwrap_or(false);
         if ui.checkbox(&mut h, "").changed() {
             set = Some(json!({ "hidden": h }));
         }
     });
-    row(ui, tk, "Offset (px)", &mut |ui, _| {
+    row(ui, tk, "Offset (px)", |ui, _| {
         ui.label(RichText::new(format!("{:.0}, {:.0}", ov.dx.unwrap_or(0.0), ov.dy.unwrap_or(0.0))).font(theme::font(12.0)).color(tk.text));
         if ui.small_button("Reset").clicked() {
             set = Some(json!({ "reset_offset": true }));
@@ -1208,7 +1176,6 @@ fn label_pane(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, id: &str) {
     }
 }
 
-/// The 3D Elements sidebar: every object of the scene, to show in this shot or delete from the deck.
 pub fn elements_panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     use lythos_chrome::{icons::Icon, widgets::small_button};
     let ready = app.scene_ready();

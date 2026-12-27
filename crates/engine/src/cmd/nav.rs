@@ -1,5 +1,3 @@
-//! Navigation, time and selection on the stage.
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -68,7 +66,6 @@ fn key(s: &mut Session, name: &'static str) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Elapsed shot time in seconds. A typed time can always be sent to the renderer.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct ShotTime {
     t: f64,
@@ -99,12 +96,12 @@ pub(super) fn set_time(s: &mut Session, ShotTime { t }: ShotTime) -> Result<Valu
 fn select_set(s: &mut Session, p: &Value) -> Result<Value> {
     let raw = p.get("targets").ok_or_else(|| bad("select.set", "`targets` is required"))?;
     let targets: Vec<Target> = Vec::deserialize(raw).map_err(|e| bad("select.set", e.to_string()))?;
-    select(s, &targets)
+    select(s, targets)
 }
 
-pub(super) fn select(s: &mut Session, targets: &[Target]) -> Result<Value> {
+pub(super) fn select(s: &mut Session, targets: Vec<Target>) -> Result<Value> {
     let d = s.doc_mut()?;
-    for target in targets {
+    for target in &targets {
         match target {
             Target::Block { slide, block } if d.block(*slide, *block).is_none() => {
                 return Err(bad("select.set", format!("slide {slide} has no block {block}")));
@@ -113,7 +110,7 @@ pub(super) fn select(s: &mut Session, targets: &[Target]) -> Result<Value> {
             _ => {}
         }
     }
-    d.selection.targets = targets.to_vec();
+    d.selection.targets = targets;
     Ok(json!({ "selected": d.selection.targets.len() }))
 }
 

@@ -3,9 +3,6 @@ use lythos_engine::Session;
 use lythos_ui::{LythosApp, StageInput};
 use serde_json::json;
 
-// The `finder` scenario: report the open decks every two seconds, so a test can open a deck
-// from outside (`open -a`) and see it arrive.
-
 pub(super) fn finder(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     if t > run.mark + 2.0 {
         run.mark = t;
@@ -16,9 +13,6 @@ pub(super) fn finder(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Con
         }
     }
 }
-
-// The `newdeck` scenario: File > New opens the blank studio, the stage plays it, and the
-// scene commands work on it (a new shot, a 3D label, a card of text).
 
 fn state(app: &LythosApp) -> String {
     app.session
@@ -76,9 +70,6 @@ pub(super) fn newdeck(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Co
         _ => {}
     }
 }
-
-// The `savecheck` scenario: type into a title on the live page, save while the edit is still
-// open, and read the file back from disk with a fresh session.
 
 pub(super) fn savecheck(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     match run.step {
@@ -140,9 +131,6 @@ pub(super) fn savecheck(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
         _ => {}
     }
 }
-
-// The `thumbsave` scenario: wait for the thumbnails, save the deck with them to
-// `LYTHOS_THUMB_OUT`, and report how many were already there at the start (stored in the deck).
 
 pub(super) fn thumbsave(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     match run.step {

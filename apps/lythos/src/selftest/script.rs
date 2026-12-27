@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use super::{Run, save};
 
 thread_local! {
-    /// The `key` the last command answered with (a new shot's), which later steps name as "$key".
     static KEY: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
@@ -85,7 +84,6 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
         app.camera_op(op, step.get("extra").cloned().unwrap_or(Value::Null));
     }
     if let Some(eq) = step.get("equation") {
-        // Insert > Equation, then type the source into the LaTeX panel: the page typesets it.
         let slide = eq.get("slide").and_then(Value::as_u64).unwrap_or(0);
         if let Some(r) = app.run("insert.equation", json!({ "slide": slide }))
             && let (Some(sl), Some(bl)) = (r["slide"].as_u64(), r["block"].as_u64())

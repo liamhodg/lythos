@@ -1,5 +1,3 @@
-//! File and archive commands.
-
 use std::path::Path;
 
 use lythos_archive::{Archive, convert};
@@ -42,7 +40,6 @@ pub enum Template {
     From { from: String },
 }
 
-/// Opening a document works without an active document or an edit context.
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
 pub enum StartDocument {
@@ -63,9 +60,11 @@ pub enum StartDocument {
 impl Session {
     pub fn start_document(&mut self, request: StartDocument) -> Result<Value> {
         match &request {
-            StartDocument::New { template } => self.dispatch("file.new", &request, |s, _| create(s, template.as_ref())),
-            StartDocument::Open { path } => self.dispatch("file.open", &request, |s, _| open_path(s, path)),
-            StartDocument::Recover { file, original } => self.dispatch("file.recover", &request, |s, _| recover_path(s, file, original.as_deref())),
+            StartDocument::New { template } => self.dispatch("file.new", &request, |s, _, _| create(s, template.as_ref())),
+            StartDocument::Open { path } => self.dispatch("file.open", &request, |s, _, _| open_path(s, path)),
+            StartDocument::Recover { file, original } => {
+                self.dispatch("file.recover", &request, |s, _, _| recover_path(s, file, original.as_deref()))
+            }
         }
     }
 }
@@ -76,8 +75,6 @@ fn new(s: &mut Session, p: &Value) -> Result<Value> {
     create(s, template.as_ref())
 }
 
-/// File > New: one of the templates shipped in lythos-web, or `{from: path}`, which keeps that deck's
-/// engine and scenes and replaces its slides with one title slide.
 fn create(s: &mut Session, template: Option<&Template>) -> Result<Value> {
     let now = now_secs();
     let title_slide = json!({ "slide": 1, "layout": "ct", "blocks": [{ "title": "Untitled" }] });
@@ -205,7 +202,6 @@ fn close(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// The `<title>` of the deck's page: what a browser tab shows for the exported file.
 fn page_title(s: &mut Session, p: &Value) -> Result<Value> {
     let title = str_of(p, "title", "deck.title")?.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.is_empty() {
@@ -229,7 +225,6 @@ fn page_size(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Bytes named by `from` (a path) or `base64`.
 pub(super) fn payload(p: &Value, cmd: &str) -> Result<Option<Vec<u8>>> {
     if let Some(path) = p.get("from").and_then(Value::as_str) {
         return io::read_file(path).map(Some).map_err(EngineError::Other);
@@ -450,7 +445,6 @@ fn recover_path(s: &mut Session, file: &str, original: Option<&str>) -> Result<V
     Ok(summary(s, i))
 }
 
-/// The note beside the recovery copy at `file`, once it is certain both may be removed.
 fn recovery_entry(s: &Session, file: &str) -> Result<crate::recovery::Entry> {
     let lys = Path::new(file);
     let note = lys.with_extension("json");

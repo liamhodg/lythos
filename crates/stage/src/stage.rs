@@ -1,5 +1,3 @@
-//! [`CefStage`]: the `StageHost` the interface uses, backed by off-screen Chromium pages.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -21,7 +19,6 @@ struct Page {
 pub struct CefStage {
     pages: HashMap<PageId, Page>,
     next: u64,
-    /// The device to receive shared frames on, if they can be.
     gpu: Option<Gpu>,
 }
 
@@ -31,8 +28,6 @@ impl CefStage {
         Self::default()
     }
 
-    /// Receive the live page's frames as textures on the interface's own device, where that is
-    /// possible. Call before the first page is opened. `LYTHOS_CPU_FRAMES` keeps the old path.
     pub fn share_frames(&mut self, device: lythos_ui::wgpu::Device, queue: lythos_ui::wgpu::Queue) {
         let gpu = Gpu { device, queue };
         self.gpu = (std::env::var_os("LYTHOS_CPU_FRAMES").is_none() && gpu.supported()).then_some(gpu);
@@ -262,7 +257,6 @@ fn codes(key: StageKey) -> (i32, i32, u16) {
     }
 }
 
-/// CEF event flag bits.
 const EVENT_SHIFT: u32 = 1 << 1;
 const EVENT_CONTROL: u32 = 1 << 2;
 const EVENT_ALT: u32 = 1 << 3;

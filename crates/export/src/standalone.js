@@ -1,11 +1,4 @@
-/**
- * @fileoverview Offline virtual filesystem & ES module loader (`standalone.js`).
- *
- * Injected by `lythos_export::html::standalone` immediately after the `#lys-files` base64 JSON
- * member table so an exported single-file `.html` deck resolves `fetch()`, `XMLHttpRequest`,
- * media URLs, and nested ES module imports (`window.__lysImport`) directly from memory with no
- * local HTTP server and no network access.
- */
+// Resolve offline assets and module imports from the embedded #lys-files table.
 (function () {
   var table = null;
   try { table = JSON.parse(document.getElementById('lys-files').textContent); } catch (e) { return; }
@@ -29,16 +22,14 @@
     if (k === null) return null;
     if (!blobs[k]) {
       var body = bytes(table[k].b);
-      // Only the playable Blob gets the scene hooks. Insert in reverse line
-      // order so both offsets refer to the untouched script in the table.
+      // Patch only the playback copy, in reverse order to preserve insertion offsets.
       if (k === 'app.js' && table[k].hooks) {
         var lines = new TextDecoder().decode(body).split('\n');
         table[k].hooks.slice().reverse().forEach(function (hook) { lines.splice(hook[0], 0, hook[1]); });
         body = lines.join('\n');
       }
-      // An embedded page of the deck's own names its files too.
       if (table[k].t === 'text/html') body = named(new TextDecoder().decode(body), k.slice(0, k.lastIndexOf('/') + 1));
-      // The name stays on the end, so code that asks what kind of file this is can still tell.
+      // Preserve the filename so scripts can still detect the file type.
       blobs[k] = URL.createObjectURL(new Blob([body], { type: table[k].t })) + '#' + encodeURI(k);
     }
     return blobs[k];
@@ -74,8 +65,7 @@
     if ((n === 'src' || n === 'href') && typeof v === 'string') { var b = url(v); if (b) v = b; }
     return sa.call(this, n, v);
   };
-  // Slides are written into the page as markup, which passes by all of the above: whatever
-  // appears, a picture, a background, a figure, an embedded page or a link, is pointed at its file.
+  // Markup bypasses the request handlers, so rewrite URLs as elements appear.
   var XLINK = 'http://www.w3.org/1999/xlink'; // XML namespace URI, not a network address
   function point(el) {
     ['src', 'href', 'poster', 'data'].forEach(function (n) {
@@ -107,8 +97,7 @@
     });
   }).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'href', 'xlink:href', 'poster', 'data', 'style'] });
 
-  // A deck made of ES modules: each module is rewritten to import the blob URLs of the modules it
-  // names, dependencies first, so the graph runs without a server. Imports must not form a cycle.
+  // Blob URLs require dependencies first. Cyclic imports are unsupported.
   window.__lysImport = function (path) {
     var made = {}, busy = {};
     function norm(dir, spec) {

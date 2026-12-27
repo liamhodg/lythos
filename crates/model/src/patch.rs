@@ -4,20 +4,15 @@
 
 use crate::level::ordered_anchors;
 
-/// Present in any patched file; its presence means "already done".
 pub const HOOK_MARK: &str = "lythos-hook";
 
 const PRE: &str = "if (window.__lysPre) window.__lysPre({ shots, V }); /* lythos-hook 1 */";
 const POST: &str = "window.__lys = { shots, groups, labels, cards, camera, camTarget, renderer, clock, STILL, go, get cur() { return cur; }, set cur(v) { cur = v; }, get t() { return tLocal; }, set t(v) { tLocal = v; }, get phase() { return phase; }, set phase(v) { phase = v; }, get trans() { return trans; }, set trans(v) { trans = v; }, get shiftX() { return shiftX; }, set shiftX(v) { shiftX = v; }, get shiftY() { return shiftY; }, set shiftY(v) { shiftY = v; } }; if (window.__lysPost) window.__lysPost(window.__lys); /* lythos-hook 1 */";
 
-/// What patching did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Patched {
-    /// Both hooks inserted; the new text.
     Applied(String),
-    /// The text already holds the hooks.
     AlreadyApplied,
-    /// An anchor line is missing: the deck's engine does not expose its shots (level 1).
     NoAnchors,
 }
 
@@ -35,7 +30,6 @@ pub fn engine_hooks(js: &str) -> Option<[(usize, &'static str); 2]> {
     Some([(pre, PRE), (post, POST)])
 }
 
-/// Insert the engine hooks into `app.js` (or `src/main.js`).
 pub fn patch_engine(js: &str) -> Patched {
     if js.contains(HOOK_MARK) {
         return Patched::AlreadyApplied;
@@ -54,17 +48,11 @@ pub fn patch_engine(js: &str) -> Patched {
     Patched::Applied(out.join("\n"))
 }
 
-// ---------------------------------------------------------------- patch 1: the page loader
-
-/// The element that replaces the deck's own loader.
 pub const RUNTIME_TAG: &str = "<script src=\"lythos.js\"></script>";
 
-/// What patching `index.html` did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LoaderPatch {
-    /// The loader was replaced; the new page.
     Applied(String),
-    /// The page already loads `lythos.js`.
     AlreadyApplied,
     /// No inline script fetches `text.json` and `app.js`: the deck's loader is not recognised, so
     /// styles, boxes, pictures, notes and every `stage.json` feature stay off.
@@ -94,9 +82,6 @@ pub fn patch_loader(html: &str) -> LoaderPatch {
     LoaderPatch::NotRecognised
 }
 
-// ---------------------------------------------------------------- the equation stylesheet
-
-/// The element that links the equation stylesheet from `index.html`.
 pub const KATEX_LINK: &str = "<link rel=\"stylesheet\" href=\"katex.css\">";
 
 /// Add the stylesheet link (`on`) or remove it. `None` when the page already is as wanted or has

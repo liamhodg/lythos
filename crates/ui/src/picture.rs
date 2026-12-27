@@ -1,13 +1,7 @@
-//! Large pictures: over 20 MB or 8000 px on a side, the user is offered a smaller copy (4000 px
-//! on the long side, JPEG quality 90) or the picture as it is.
-
-/// Largest picture inserted without asking.
 const MAX_BYTES: usize = 20 << 20;
 const MAX_SIDE: u32 = 8000;
-/// The size offered instead.
 const OFFER_SIDE: u32 = 4000;
 
-/// A picture waiting for the user's answer.
 #[derive(Clone, Debug)]
 pub struct Large {
     pub bytes: Vec<u8>,
@@ -15,7 +9,6 @@ pub struct Large {
 }
 
 impl Large {
-    /// "23.4 MB, 9000 × 6000 px".
     pub fn describe(&self) -> String {
         let mb = self.bytes.len() as f64 / 1_048_576.0;
         match lythos_model::image_size(&self.bytes) {
@@ -25,7 +18,6 @@ impl Large {
     }
 }
 
-/// Whether the picture needs the question.
 pub fn is_large(bytes: &[u8]) -> bool {
     bytes.len() > MAX_BYTES || lythos_model::image_size(bytes).is_some_and(|(w, h)| w > MAX_SIDE || h > MAX_SIDE)
 }
@@ -73,7 +65,6 @@ pub fn downscale(bytes: &[u8]) -> Option<Vec<u8>> {
     let long = w.max(h) as f64;
     let scale = (f64::from(OFFER_SIDE) / long).min(1.0);
     let (nw, nh) = (((w as f64 * scale).round() as usize).max(1), ((h as f64 * scale).round() as usize).max(1));
-    // Each new pixel is the average of the block of old pixels it covers.
     let mut out = vec![0u8; nw * nh * 3];
     for y in 0..nh {
         let (y0, y1) = (y * h / nh, ((y + 1) * h / nh).max(y * h / nh + 1).min(h));

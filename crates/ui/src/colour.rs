@@ -1,5 +1,3 @@
-//! The deck's colours: what its `:root` defines, and the text colour menu that offers them.
-
 use egui::{Color32, CornerRadius, Sense, Stroke, StrokeKind, Ui, vec2};
 
 use crate::app::LythosApp;
@@ -21,7 +19,6 @@ pub fn hex(c: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
 
-/// The palette variables the page defines in `:root`, each with the colour it gives them.
 fn in_root(html: &str) -> Vec<(&'static str, &'static str, [u8; 3])> {
     let Some(rules) = html.split_once(":root{").or_else(|| html.split_once(":root {")).and_then(|(_, rest)| rest.split_once('}')) else {
         return Vec::new();
@@ -35,19 +32,16 @@ fn in_root(html: &str) -> Vec<(&'static str, &'static str, [u8; 3])> {
         .collect()
 }
 
-/// The open deck's palette as it was written; the reference deck's where it defines none.
 pub fn deck_colours(app: &LythosApp) -> Vec<(&'static str, &'static str, [u8; 3])> {
     let html = app.session.active().and_then(|d| d.archive.get("index.html")).map(|e| String::from_utf8_lossy(&e.bytes).into_owned());
     let found = html.map(|h| in_root(&h)).unwrap_or_default();
     if found.is_empty() { PALETTE.to_vec() } else { found }
 }
 
-/// A palette colour as it is now: the override if there is one.
 pub fn current(app: &LythosApp, name: &str, authored: [u8; 3]) -> [u8; 3] {
     app.session.active().and_then(|d| d.stage.as_ref()?.vars.as_ref()?.get(name)).and_then(|v| parse_hex(v)).unwrap_or(authored)
 }
 
-/// What a text colour shows as: `var(--red)`, or a hex value.
 pub fn shown(app: &LythosApp, value: &str) -> Option<Color32> {
     let rgb = match value.strip_prefix("var(").and_then(|v| v.strip_suffix(')')) {
         Some(name) => deck_colours(app).into_iter().find(|c| c.0 == name).map(|c| current(app, c.0, c.2)),
@@ -88,7 +82,6 @@ pub fn menu(app: &LythosApp, ui: &mut Ui) -> Option<String> {
         picked = Some(String::new());
     }
     ui.separator();
-    // Any other colour. It is applied when the mouse is let go, so a drag is one change.
     let id = egui::Id::unique("text-colour-custom");
     let dragged: Option<Color32> = ui.data(|d| d.get_temp(id));
     let mut c = dragged.unwrap_or_else(|| app.ui.text_colour.as_deref().and_then(|v| shown(app, v)).unwrap_or(Color32::from_rgb(0x2B, 0x6C, 0xB0)));

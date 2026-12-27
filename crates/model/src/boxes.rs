@@ -1,10 +1,5 @@
-//! The deck's component library as the editor sees it:
-//! the twelve box kinds that can be inserted, how a raw `html` block is recognised as one of them
-//! from the class of its root element, and how its parts and repeating items are listed and changed.
-
 use crate::html::read_tag;
 
-/// A box kind from the Insert gallery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BoxKind {
     Theorem,
@@ -37,7 +32,6 @@ impl BoxKind {
         BoxKind::Pill,
     ];
 
-    /// The id used in commands (`insert.box {kind}`).
     pub fn id(self) -> &'static str {
         match self {
             BoxKind::Theorem => "thmb",
@@ -59,7 +53,6 @@ impl BoxKind {
         BoxKind::ALL.into_iter().find(|k| k.id() == id)
     }
 
-    /// The name the gallery and Format Box show.
     pub fn label(self) -> &'static str {
         match self {
             BoxKind::Theorem => "Theorem",
@@ -77,7 +70,6 @@ impl BoxKind {
         }
     }
 
-    /// Ordinary HTML in the deck's own vocabulary, inserted as an `html` block.
     pub fn template(self) -> String {
         let stat = |v: &str, l: &str| format!("<div class=\"stat\"><div class=\"v\">{v}</div><div class=\"l\">{l}</div></div>");
         let num = |v: &str, l: &str| format!("<div class=\"num\"><div class=\"v\">{v}</div><div class=\"l\">{l}</div></div>");
@@ -101,7 +93,6 @@ impl BoxKind {
     }
 }
 
-/// The element a piece of markup opens with: its tag name and its `class` attribute.
 fn root_of(html: &str) -> Option<(String, String)> {
     let tag = read_tag(html.trim_start())?;
     if tag.closing {
@@ -111,7 +102,6 @@ fn root_of(html: &str) -> Option<(String, String)> {
     Some((tag.name, class))
 }
 
-/// Which box kind a raw `html` block is, judged by the class of its root element.
 pub fn recognise(html: &str) -> Option<BoxKind> {
     let (_, class) = root_of(html)?;
     class.split_whitespace().find_map(BoxKind::from_id)
@@ -154,7 +144,6 @@ fn direct_children(inner: &str) -> Option<Vec<String>> {
     open.is_empty().then_some(children)
 }
 
-/// A markup string split into its opening tag, the direct children and the closing tag.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Split {
     pub open: String,
@@ -180,7 +169,6 @@ pub fn split(html: &str) -> Option<Split> {
     Some(Split { open: h[..tag.len].to_owned(), children: direct_children(inner)?, close })
 }
 
-/// A part of a box, as the Format Box pane lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     pub role: String,
@@ -232,7 +220,6 @@ fn role_of(kind: BoxKind, i: usize, child: &str) -> String {
     }
 }
 
-/// The parts of a recognised box, in order.
 pub fn parts(html: &str) -> Vec<Part> {
     let Some(kind) = recognise(html) else { return Vec::new() };
     let Some(sp) = split(html) else { return Vec::new() };
@@ -241,8 +228,6 @@ pub fn parts(html: &str) -> Vec<Part> {
     sp.children.iter().enumerate().map(|(i, c)| Part { role: role_of(kind, i, c), summary: text_of(c) }).collect()
 }
 
-/// The repeating items of a list-like box: what Add item, Remove and Move act on. A definition list
-/// has a term and a definition for each item.
 pub fn items(kind: BoxKind, sp: &Split) -> Option<Vec<std::ops::Range<usize>>> {
     match kind {
         BoxKind::StatGrid
@@ -257,7 +242,6 @@ pub fn items(kind: BoxKind, sp: &Split) -> Option<Vec<std::ops::Range<usize>>> {
     }
 }
 
-/// Add, remove or move one item of a list-like box. Returns the new markup.
 pub fn edit_items(html: &str, op: ItemOp) -> Result<String, String> {
     let kind = recognise(html).ok_or("this block is not one of the deck's boxes")?;
     let mut sp = split(html).ok_or("the box has more than one root element")?;

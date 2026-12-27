@@ -5,7 +5,6 @@ use indexmap::IndexMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// Where an entry's bytes came from, shown in File > Info.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Original,
@@ -21,7 +20,6 @@ pub struct Entry {
     pub origin: Origin,
 }
 
-/// Why a member was not loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SkipReason {
     /// Symlink, hard link, device or FIFO.
@@ -36,7 +34,6 @@ pub struct Skipped {
     pub reason: SkipReason,
 }
 
-/// What opening found besides the members themselves.
 #[derive(Clone, Debug, Default)]
 pub struct OpenReport {
     pub skipped: Vec<Skipped>,
@@ -46,15 +43,12 @@ pub struct OpenReport {
     pub duplicates: Vec<String>,
 }
 
-/// The whole deck, in memory.
 #[derive(Clone, Debug, Default)]
 pub struct Archive {
     entries: IndexMap<String, Entry>,
     pub source: Option<PathBuf>,
-    revision: u64,
 }
 
-/// Members written first, in this order.
 const PRIORITY: [&str; 5] = ["index.html", "text.json", "stage.json", "lythos.js", "katex.css"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,10 +64,6 @@ enum SaveStep {
 impl Archive {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn revision(&self) -> u64 {
-        self.revision
     }
 
     pub fn len(&self) -> usize {
@@ -116,19 +106,13 @@ impl Archive {
             Some(_) => Origin::Modified,
         };
         self.entries.insert(path.to_owned(), Entry { bytes, mtime, origin });
-        self.revision += 1;
         Ok(())
     }
 
     pub fn remove(&mut self, path: &str) -> Option<Entry> {
-        let e = self.entries.shift_remove(path);
-        if e.is_some() {
-            self.revision += 1;
-        }
-        e
+        self.entries.shift_remove(path)
     }
 
-    /// Read a tar held in memory.
     pub fn from_bytes(bytes: &[u8]) -> Result<(Self, OpenReport), ArchiveError> {
         let raws = tar::read_members(bytes)?;
         let mut report = OpenReport::default();
@@ -187,13 +171,8 @@ impl Archive {
         out
     }
 
-    /// Save to `path` so that either the whole new deck is there or the old file is untouched.
-    ///
-    /// The new bytes are checked to read back as this very archive, written to a temporary file
-    /// beside the target (through a symlink, to the file it points at), flushed to disk, read back
-    /// once more and compared with what was meant to be written, given the permissions of the file
-    /// they replace, and only then renamed over it. On any failure the temporary file is removed
-    /// and the original is as it was.
+    /// Verify the serialized archive and the on-disk copy before replacing the destination.
+    /// A failed save leaves the previous file intact.
     pub fn save(&self, path: &Path, save_time: u64) -> Result<(), ArchiveError> {
         self.save_guarded(path, save_time, |_, _| Ok(()))
     }
@@ -246,7 +225,6 @@ impl Archive {
                 file.set_permissions(m.permissions())?;
             }
             drop(file);
-            // What reached the disk is what was meant to.
             check(SaveStep::VerifyDisk)?;
             if std::fs::read(&tmp)? != bytes {
                 return Err(std::io::Error::other("the file written does not match the deck; nothing was replaced"));
@@ -267,7 +245,6 @@ impl Archive {
         Ok(())
     }
 
-    /// `bytes` must read back as exactly this archive: same members, same contents.
     fn verify_bytes(&self, bytes: &[u8]) -> Result<(), String> {
         let (back, report) = Self::from_bytes(bytes).map_err(|e| format!("the deck would not read back ({e})"))?;
         if !report.skipped.is_empty() {
@@ -286,7 +263,6 @@ impl Archive {
         Ok(())
     }
 
-    /// Mark everything as freshly saved: Modified and Added entries become the new Original state.
     pub fn mark_saved(&mut self, save_time: u64) {
         for e in self.entries.values_mut() {
             if e.origin != Origin::Original {
@@ -299,10 +275,9 @@ impl Archive {
 
 pub(crate) fn finish_import(mut entries: IndexMap<String, Entry>, mut report: OpenReport) -> (Archive, OpenReport) {
     strip_wrapper(&mut entries, &mut report);
-    (Archive { entries, source: None, revision: 0 }, report)
+    (Archive { entries, source: None }, report)
 }
 
-/// If every member lives in one top-level folder and `index.html` is inside it, strip the folder.
 fn strip_wrapper(entries: &mut IndexMap<String, Entry>, report: &mut OpenReport) {
     let Some((top, _)) = entries.keys().next().and_then(|k| k.split_once('/')) else { return };
     let prefix = format!("{top}/");

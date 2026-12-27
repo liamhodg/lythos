@@ -1,7 +1,3 @@
-//! Equations: inserting and editing them, converting the reference deck's
-//! hand-written ones, deck macros, and keeping `katex.css` in the archive exactly while the deck
-//! holds an equation.
-
 use lythos_model::{
     Block, Kind, display_html, inline_equations, inline_html, is_legacy_equation, legacy_inlines, legacy_to_tex, patch_katex_link, replace_inline,
     replace_legacy, strip_active,
@@ -10,7 +6,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::block::BlockTarget;
-use super::layout::{do_insert, edit_cards, resolve_slide};
+use super::layout::{do_insert, resolve_slide};
 use super::str_of;
 use super::{CommandSpec, bad, cmd, has_doc};
 use crate::{DocState, EngineError, Request, Result, Session, TexError, now_secs};
@@ -34,7 +30,6 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// Longest source the typesetter is asked to render; beyond this the page would stall.
 const MAX_TEX: usize = 20_000;
 
 fn tex_err(e: TexError) -> EngineError {
@@ -42,7 +37,6 @@ fn tex_err(e: TexError) -> EngineError {
     EngineError::Other(format!("{}{at}", e.message))
 }
 
-/// KaTeX's HTML for `tex`: the caller's, or the session's renderer.
 fn typeset(s: &Session, html: Option<&str>, tex: &str, display: bool, cmd: &str) -> Result<String> {
     if let Some(h) = html {
         return Ok(strip_active(h));
@@ -59,8 +53,6 @@ fn typeset(s: &Session, html: Option<&str>, tex: &str, display: bool, cmd: &str)
     }
 }
 
-/// What the page shows for an equation that has no good render (new and empty, or its source
-/// does not typeset): the source itself, boxed, so the block always has a size to click.
 fn source_placeholder(tex: &str) -> String {
     let esc = tex.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     format!(
@@ -68,7 +60,6 @@ fn source_placeholder(tex: &str) -> String {
     )
 }
 
-/// True when the stored markup of an equation holds something to see (text, apart from tags).
 fn has_render(html: &str) -> bool {
     let mut in_tag = false;
     html.chars().any(|c| match c {
@@ -150,13 +141,9 @@ fn insert(s: &mut Session, slide: Option<crate::SlideIndex>) -> Result<Value> {
     let slide = resolve_slide(s, slide, "insert.equation")?;
     let block = Block { tex: Some(String::new()), display: Some(true), html: Some(display_html("", &source_placeholder(""))), ..Block::default() };
     let mut idx = 0;
-    edit_cards(s, "Insert equation", true, |d, _| {
+    s.edit_cards("Insert equation", true, |d| {
         idx = do_insert(d, slide, None, block, "insert.equation")?;
-        let mut reqs = vec![Request::Card { slide }];
-        if sync_katex(d)? {
-            reqs.push(Request::Reload);
-        }
-        Ok(reqs)
+        Ok([Request::Card { slide }])
     })?;
     Ok(json!({ "slide": slide, "block": idx }))
 }
@@ -202,7 +189,6 @@ fn edit_tex(s: &mut Session, edit: TexEdit) -> Result<Value> {
             b.html = Some(display_html(&tex, &source_placeholder(&tex)));
         }
         d.touch_text();
-        // The stylesheet may need to come (first equation) or grow (a new font family).
         Ok(sync_katex(d)? || installed)
     })?;
     s.push_request(if reload { Request::Reload } else { Request::Block { slide, block } });
@@ -223,8 +209,6 @@ fn conversion(s: &Session, target: Option<&BlockTarget>) -> Result<Value> {
     }
 }
 
-/// Every hand-written formula of the deck as `(display, tex)`, each once: whole-block `div.eq`s
-/// are display equations, `span.m` and theorem-box equations become inline ones.
 fn legacy_needed(d: &DocState) -> Vec<(bool, String)> {
     let mut out: Vec<(bool, String)> = Vec::new();
     let Some(t) = d.text.as_ref() else { return out };
@@ -252,8 +236,6 @@ fn legacy_needed(d: &DocState) -> Vec<(bool, String)> {
     out
 }
 
-/// Turn every hand-written formula into a native equation, as one undo step. Without `renders`
-/// for all of them (and no typesetter), nothing changes and the formulas still needed come back.
 fn convert_all(s: &mut Session, p: &Value) -> Result<Value> {
     convert_rendered(s, &render_map(p))
 }
@@ -323,7 +305,6 @@ fn convert_rendered(s: &mut Session, renders: &RenderMap) -> Result<Value> {
     Ok(json!({ "converted": n, "needed": [] }))
 }
 
-/// Every equation in the deck: display blocks and inline spans.
 fn equations(d: &DocState) -> Vec<Value> {
     let mut out = Vec::new();
     let Some(t) = d.text.as_ref() else { return out };
@@ -385,10 +366,7 @@ fn apply_macros(s: &mut Session, macros: Option<indexmap::IndexMap<String, Strin
         cache.insert((display, tex), html);
     }
     s.edit("Edit macros", |d| {
-        d.edit_stage_data(|_, st| {
-            st.macros = macros;
-            Ok(())
-        })?;
+        d.stage_mut()?.macros = macros;
         let t = d.text_mut()?;
         for sl in &mut t.slides {
             for b in &mut sl.blocks {
@@ -418,8 +396,6 @@ fn apply_macros(s: &mut Session, macros: Option<indexmap::IndexMap<String, Strin
     Ok(json!({ "equations": cache.len() }))
 }
 
-// ---------------------------------------------------------------- katex.css
-
 /// Borrow the markup in place. An empty display block still needs its stylesheet.
 fn rendered(d: &DocState) -> Vec<&str> {
     let mut out = Vec::new();
@@ -439,14 +415,11 @@ fn rendered(d: &DocState) -> Vec<&str> {
     out
 }
 
-/// Whether the deck holds any equation.
 pub(crate) fn has_equations(d: &DocState) -> bool {
     !rendered(d).is_empty()
 }
 
-/// Add or grow `katex.css` while the deck has equations. Returns true if the archive changed in a
-/// way the page must reload for. Removal waits for [`prune_katex`] at save time, so an equation
-/// that is deleted and then restored by undo does not churn the archive.
+/// Grow the stylesheet on edit. Defer pruning until save to avoid churn on undo.
 pub(crate) fn sync_katex(d: &mut DocState) -> Result<bool> {
     let html = rendered(d);
     if html.is_empty() {
@@ -473,7 +446,6 @@ pub(crate) fn sync_katex(d: &mut DocState) -> Result<bool> {
     Ok(changed)
 }
 
-/// Remove `katex.css` and its link once the last equation is gone. Called when saving.
 pub(crate) fn prune_katex(d: &DocState, archive: &mut crate::archive::Archive) -> Result<()> {
     if d.text.is_none()
         || has_equations(d)

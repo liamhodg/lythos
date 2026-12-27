@@ -1,6 +1,5 @@
-//! Typed camera edits shared by gesture previews, commits, and JSON adapters.
 use super::{CamPlan, plan_camera};
-use crate::{EditContext, Result, Session, cmd::bad};
+use crate::{Result, Session, cmd::bad};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -113,15 +112,10 @@ impl CameraEdit {
         Ok((k.pos, k.target, plan.cam.fov.unwrap_or(crate::camera::DEFAULT_FOV)))
     }
 
-    pub fn execute(&self, s: &mut Session, context: EditContext) -> Result<Value> {
-        s.require_context(context)?;
-        s.dispatch("camera.edit", self, |s, _| self.apply(s))
-    }
-
-    pub(super) fn apply(&self, s: &mut Session) -> Result<Value> {
+    pub(in crate::cmd) fn apply(&self, s: &mut Session) -> Result<Value> {
         let CamPlan { key, cam, shift, index } = plan_camera(s.doc()?, self)?;
         let t = cam.keys.as_ref().and_then(|k| k.get(index)).map_or(0.0, |k| k.t);
-        super::edit_stage(s, "Edit camera", false, |_, st| {
+        super::edit_stage(s, "Edit camera", false, |st| {
             let o = st.shots.get_or_insert_with(Default::default).entry(key.clone()).or_default();
             o.cam = Some(cam);
             o.shift = shift.0;
