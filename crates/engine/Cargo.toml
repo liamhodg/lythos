@@ -2,6 +2,7 @@
 name = "lythos-engine"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Lythos engine: sessions, undo history, selection and the command registry every frontend dispatches through"
 

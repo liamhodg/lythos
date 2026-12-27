@@ -27,7 +27,7 @@ pub fn text_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     let Some(t) = text_target(app) else { return };
     let Some(d) = app.session.active() else { return };
     let block = d.text.as_ref().map(|x| x.slides[t.slide].blocks[t.block].clone()).unwrap_or_default();
-    let dm_w = d.stage.as_ref().and_then(|s| s.stage).map_or(1600.0, |s| s.w);
+    let dm_w = d.stage.as_ref().and_then(|s| s.stage.as_ref()).map_or(1600.0, |s| s.w);
     let rect_font = d.live.rects.blocks.iter().find(|b| b.index == t.block).and_then(|b| b.font_px);
     let style = block.style.clone().unwrap_or_default();
     let stored_px = style.get("fontSize").and_then(|v| v.strip_suffix("vw")?.parse::<f64>().ok()).map(|vw| vw / 100.0 * dm_w);

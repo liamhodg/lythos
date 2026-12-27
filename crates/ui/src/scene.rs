@@ -6,12 +6,13 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use egui::{Color32, RichText, Stroke, pos2, vec2};
-use lythos_engine::Target;
+use lythos_engine::cmd::scene::{Authored, CameraEdit, CameraOp, Sample, Sphere};
+use lythos_engine::{Command, ShotId, ShotIndex, Target};
 use lythos_model::ShotOverride;
 use serde_json::{Value, json};
 
 use crate::app::LythosApp;
-use crate::bridge::CamSampled;
+use crate::bridge::{CamSampled, StageCommand};
 use crate::colour::{hex, parse_hex};
 use crate::pane::row;
 use crate::theme::{self, Tokens};
@@ -47,10 +48,8 @@ pub enum CamTool {
 /// A camera gesture in progress: the movement since the press, in stage pixels, and the wheel.
 #[derive(Clone, Debug)]
 struct Gesture {
-    op: &'static str,
-    dx: f64,
-    dy: f64,
-    delta: f64,
+    shot: ShotId,
+    op: CameraOp,
     playhead: f64,
     last_wheel: Option<Instant>,
 }
@@ -60,6 +59,20 @@ struct LabelDrag {
     id: String,
     base: (f64, f64),
     moved: (f64, f64),
+}
+
+#[derive(PartialEq)]
+pub(crate) enum FrameOrigin {
+    Editor,
+    Chat,
+}
+
+struct FrameRequest {
+    id: u64,
+    origin: FrameOrigin,
+    page: crate::stage::PageId,
+    shot: ShotId,
+    spheres: Option<Vec<([f64; 3], f64)>>,
 }
 
 /// What Scene editing keeps between frames.
@@ -72,8 +85,8 @@ pub struct SceneState {
     /// The Format Scene pane's tab: Camera, Timing, Show.
     pub pane_tab: usize,
     /// Authored camera samples by shot key, as the page reported them.
-    authored: HashMap<String, Value>,
-    sample_asked: Option<String>,
+    authored: HashMap<String, Authored>,
+    sample_asked: Option<(u64, String, Instant)>,
     gesture: Option<Gesture>,
     label_drag: Option<LabelDrag>,
     /// New 3D Label: the group a click will place the label in.
@@ -81,18 +94,20 @@ pub struct SceneState {
     /// The camera on show, from the page.
     pub cam_state: Option<([f64; 3], [f64; 3], f64)>,
     asked_state: Option<Instant>,
-    /// Frame Subject asked, waiting for the page's spheres.
-    framing: bool,
-    /// The page's bounds for the chat tools: asked for, then answered.
-    pub(crate) mcp_framing: bool,
+    frame: Option<FrameRequest>,
     pub(crate) mcp_eq_fresh: bool,
-    pub(crate) mcp_spheres: Option<Vec<([f64; 3], f64)>>,
     pub rebuilding: Option<Instant>,
     pub(crate) next: u64,
 }
 
 impl SceneState {
     /// Camera samples and gestures belong to one deck, even if another uses the same shot keys.
+    pub(crate) fn cancel_frame(&mut self) {
+        self.frame = None;
+        self.sample_asked = None;
+        self.gesture = None;
+    }
+
     pub(crate) fn reset_for_deck(&mut self) {
         *self = Self { label_bounds: self.label_bounds, pane_tab: self.pane_tab, next: self.next, ..Default::default() };
     }
@@ -128,7 +143,7 @@ impl LythosApp {
     /// The interval of shot time where the authored camera of `key` moves, from its samples.
     pub fn scene_authored_span(&self, key: &str) -> Option<(f64, f64)> {
         let a = self.scene.authored.get(key)?;
-        let settle = a.get("settle")?.as_f64()?;
+        let settle = a.settle?;
         Some((0.0, settle))
     }
 
@@ -143,21 +158,27 @@ impl LythosApp {
     /// Ask the page for what the authored camera of the current shot does.
     fn sample_authored(&mut self) {
         let (Some((_, page)), Some(key)) = (self.live, self.cur_key()) else { return };
-        if self.scene.authored.contains_key(&key) || self.scene.sample_asked.as_deref() == Some(key.as_str()) {
+        if self.scene.authored.contains_key(&key)
+            || self.scene.sample_asked.as_ref().is_some_and(|(_, k, start)| k == &key && start.elapsed().as_secs() < 5)
+        {
             return;
         }
         let poster = self.session.active().and_then(|d| d.live.shots.get(d.live.cur)).map_or(7.0, |s| s.poster);
         self.scene.next += 1;
         let id = self.scene.next;
         let shot = self.session.active().map_or(0, |d| d.live.cur);
-        self.stage.send(page, &json!({ "op": "cam.sample", "id": id, "shot": shot, "poster": poster, "ts": [0.0] }));
-        self.scene.sample_asked = Some(key);
+        self.stage.send(page, &StageCommand::Sample { id, shot, poster }.wire());
+        self.scene.sample_asked = Some((id, key, Instant::now()));
     }
 
     pub fn on_cam_sampled(&mut self, s: CamSampled) {
-        let Some(key) = self.scene.sample_asked.take() else { return };
-        let samples: Vec<Value> = s.samples.iter().map(|(t, p, q)| json!({ "t": t, "pos": p, "target": q })).collect();
-        self.scene.authored.insert(key, json!({ "samples": samples, "settle": s.settle, "drift": s.drift }));
+        let Some((id, key, _)) = &self.scene.sample_asked else { return };
+        if *id != s.id || self.cur_key().as_ref() != Some(key) {
+            return;
+        }
+        let Some((_, key, _)) = self.scene.sample_asked.take() else { return };
+        let samples = s.samples.into_iter().map(|(t, pos, target)| Sample { t, pos, target }).collect();
+        self.scene.authored.insert(key, Authored { samples, settle: Some(s.settle), drift: Some(s.drift) });
     }
 
     pub fn on_cam_state(&mut self, pos: [f64; 3], target: [f64; 3], fov: f64) {
@@ -180,36 +201,58 @@ impl LythosApp {
             self.sample_authored();
             self.run("select.clear", json!({}));
         } else if let Some((_, page)) = self.live {
-            self.stage.send(page, &json!({ "op": "cam.preview" }));
+            self.stage.send(page, &StageCommand::ClearPreview.wire());
         }
     }
 
-    fn camera_params(&self, g: &Gesture) -> Option<Value> {
-        let key = self.cur_key()?;
-        let mut p = json!({ "key": key, "op": g.op, "dx": g.dx, "dy": g.dy, "delta": g.delta, "playhead": g.playhead });
-        if self.cur_override().and_then(|o| o.cam).is_none_or(|c| c.mode != "keys") {
-            p["authored"] = self.scene.authored.get(&key)?.clone();
-        }
-        Some(p)
+    fn current_shot(&self) -> Option<ShotId> {
+        let d = self.session.active()?;
+        d.shot_id(ShotIndex::new(d.live.cur))
     }
 
-    /// Show the camera the gesture would give, in the page.
+    fn camera_edit(&self, g: &Gesture) -> Option<CameraEdit> {
+        if self.current_shot().as_ref() != Some(&g.shot) {
+            return None;
+        }
+        let key = g.shot.key();
+        let authored =
+            if self.cur_override().and_then(|o| o.cam).is_none_or(|c| c.mode != "keys") { Some(self.scene.authored.get(key)?.clone()) } else { None };
+        Some(CameraEdit { key: Some(key.to_owned()), playhead: g.playhead, index: None, authored, op: g.op.clone() })
+    }
+
     fn preview_gesture(&mut self) {
-        let (Some(g), Some((_, page))) = (self.scene.gesture.clone(), self.live) else { return };
-        let Some(p) = self.camera_params(&g) else { return };
-        if let Ok((pos, target, fov)) = lythos_engine::cmd::scene::camera_preview(&self.session, &p) {
-            self.stage.send(page, &json!({ "op": "cam.preview", "pos": pos, "target": target, "fov": fov }));
+        let (Some(g), Some((_, page))) = (self.scene.gesture.as_ref(), self.live) else { return };
+        let Some(edit) = self.camera_edit(g) else { return };
+        if let Ok((pos, target, fov)) = edit.preview(&self.session) {
+            self.stage.send(page, &StageCommand::Preview { pos, target, fov }.wire());
         }
     }
 
-    /// The gesture ends: one command, one undo step.
+    fn apply_camera(&mut self, g: &Gesture) -> Option<Value> {
+        if self.edits_locked() {
+            return None;
+        }
+        let edit = self.camera_edit(g)?;
+        match self.session.execute_typed(g.shot.context(), Command::CameraEdit(edit)) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.errors.push(e.to_string());
+                self.toast = Some(Toast::error(e.to_string()));
+                None
+            }
+        }
+    }
+
     fn commit_gesture(&mut self) {
         let Some(g) = self.scene.gesture.take() else { return };
-        if g.dx == 0.0 && g.dy == 0.0 && g.delta == 0.0 {
-            return;
+        match g.op {
+            CameraOp::Orbit { dx: 0.0, dy: 0.0 } | CameraOp::Pan { dx: 0.0, dy: 0.0 } | CameraOp::Dolly { delta: 0.0 } => return,
+            _ => {}
         }
-        if let Some(p) = self.camera_params(&g) {
-            self.run("camera.edit", p);
+        if self.apply_camera(&g).is_none()
+            && let Some((_, page)) = self.live
+        {
+            self.stage.send(page, &StageCommand::ClearPreview.wire());
         }
     }
 
@@ -227,7 +270,7 @@ impl LythosApp {
             {
                 self.scene.next += 1;
                 let id = self.scene.next;
-                self.stage.send(page, &json!({ "op": "cam.get", "id": id }));
+                self.stage.send(page, &StageCommand::ReadCamera { id }.wire());
                 self.scene.asked_state = Some(Instant::now());
             }
         }
@@ -235,46 +278,76 @@ impl LythosApp {
 
     /// Frame Subject: ask the page for the bounds of what the shot shows.
     pub fn frame_subject(&mut self) {
-        let Some((_, page)) = self.live else { return };
         let show = self.session.active().and_then(|d| d.live.shots.get(d.live.cur)).map(|s| s.show.clone()).unwrap_or_default();
-        self.scene.next += 1;
-        let id = self.scene.next;
-        self.stage.send(page, &json!({ "op": "cam.frame", "id": id, "show": show }));
-        self.scene.framing = true;
+        self.request_frame(FrameOrigin::Editor, show);
     }
 
-    pub fn on_cam_framed(&mut self, spheres: Vec<([f64; 3], f64)>) {
-        if std::mem::take(&mut self.scene.mcp_framing) {
-            self.scene.mcp_spheres = Some(spheres);
+    pub(crate) fn request_frame(&mut self, origin: FrameOrigin, show: Vec<String>) -> Option<u64> {
+        let (uid, page) = self.live?;
+        let shot = self.current_shot()?;
+        if shot.context().document.get() != uid {
+            return None;
+        }
+        self.scene.next += 1;
+        let id = self.scene.next;
+        self.scene.frame = Some(FrameRequest { id, origin, page, shot, spheres: None });
+        self.stage.send(page, &StageCommand::Frame { id, show: &show }.wire());
+        Some(id)
+    }
+
+    fn matches_frame(&self, id: u64) -> bool {
+        self.scene.frame.as_ref().is_some_and(|r| {
+            r.id == id && self.live == Some((r.shot.context().document.get(), r.page)) && self.current_shot().as_ref() == Some(&r.shot)
+        })
+    }
+
+    pub(crate) fn take_chat_frame(&mut self, id: u64) -> Result<Option<Vec<([f64; 3], f64)>>, &'static str> {
+        if !self.matches_frame(id) || self.scene.frame.as_ref().is_none_or(|r| r.origin != FrameOrigin::Chat) {
+            return Err("Framing was canceled because the shot or request changed.");
+        }
+        if self.scene.frame.as_ref().is_none_or(|r| r.spheres.is_none()) {
+            return Ok(None);
+        }
+        Ok(self.scene.frame.take().and_then(|r| r.spheres))
+    }
+
+    pub(crate) fn on_cam_framed(&mut self, id: u64, spheres: Vec<([f64; 3], f64)>) {
+        if !self.matches_frame(id) {
             return;
         }
-        if !std::mem::take(&mut self.scene.framing) {
+        let Some(request) = self.scene.frame.as_mut() else { return };
+        if request.origin == FrameOrigin::Chat {
+            request.spheres.get_or_insert(spheres);
             return;
         }
-        let list: Vec<Value> = spheres.iter().map(|(c, r)| json!({ "c": c, "r": r })).collect();
-        let g = Gesture { op: "frame", dx: 0.0, dy: 0.0, delta: 0.0, playhead: self.live_t(), last_wheel: None };
-        if let Some(mut p) = self.camera_params(&g) {
-            p["spheres"] = json!(list);
-            self.run("camera.edit", p);
-        }
+        self.scene.frame = None;
+        self.camera_action(CameraOp::Frame { spheres: spheres.into_iter().map(|(c, r)| Sphere { c, r }).collect() });
     }
 
     fn live_t(&self) -> f64 {
         self.session.active().map_or(0.0, |d| d.live.t)
     }
 
-    /// Run a camera op that has no drag (numbers, keys, axis views).
-    pub fn camera_op(&mut self, op: &'static str, extra: Value) {
+    fn camera_action(&mut self, op: CameraOp) -> Option<Value> {
         self.sample_authored();
-        let g = Gesture { op, dx: 0.0, dy: 0.0, delta: 0.0, playhead: self.live_t(), last_wheel: None };
-        let Some(mut p) = self.camera_params(&g) else {
-            self.toast = Some(Toast::info("The authored camera is still being read; try again."));
-            return;
-        };
-        if let (Some(m), Some(e)) = (p.as_object_mut(), extra.as_object()) {
-            m.extend(e.clone());
+        let g = Gesture { shot: self.current_shot()?, op, playhead: self.live_t(), last_wheel: None };
+        if self.camera_edit(&g).is_none() {
+            self.toast = Some(Toast::info("Waiting for the camera samples. Try again shortly."));
+            return None;
         }
-        self.run("camera.edit", p);
+        self.apply_camera(&g)
+    }
+
+    /// Compatibility adapter for scripted UI tests.
+    pub fn camera_op(&mut self, op: &str, extra: Value) {
+        let mut params = extra.as_object().cloned().unwrap_or_default();
+        params.insert("op".into(), json!(op));
+        match CameraEdit::decode(&Value::Object(params)) {
+            Ok(edit) => {
+                self.camera_action(edit.op);
+            }
+            Err(e) => self.toast = Some(Toast::error(e.to_string())),
+        }
     }
 
     /// New 3D Label: the page found where the click landed.
@@ -326,24 +399,29 @@ impl LythosApp {
         }
         if response.drag_started() {
             let m = ui.input(|i| i.modifiers);
+            let Some(shot) = self.current_shot() else {
+                return true;
+            };
             let op = match (m.shift, self.scene.tool) {
-                (true, _) | (_, Some(CamTool::Pan)) => "pan",
-                (_, Some(CamTool::Dolly)) => "dolly",
-                _ => "orbit",
+                (true, _) | (_, Some(CamTool::Pan)) => CameraOp::Pan { dx: 0., dy: 0. },
+                (_, Some(CamTool::Dolly)) => CameraOp::Dolly { delta: 0. },
+                _ => CameraOp::Orbit { dx: 0., dy: 0. },
             };
             self.sample_authored();
-            self.scene.gesture = Some(Gesture { op, dx: 0.0, dy: 0.0, delta: 0.0, playhead: self.live_t(), last_wheel: None });
+            self.scene.gesture = Some(Gesture { shot, op, playhead: self.live_t(), last_wheel: None });
         }
         if response.dragged()
             && let Some(g) = self.scene.gesture.as_mut()
             && g.last_wheel.is_none()
         {
             let d = response.drag_delta();
-            if g.op == "dolly" {
-                g.delta += f64::from(d.y) * k;
-            } else {
-                g.dx += f64::from(d.x) * k;
-                g.dy += f64::from(d.y) * k;
+            match &mut g.op {
+                CameraOp::Dolly { delta } => *delta += f64::from(d.y) * k,
+                CameraOp::Orbit { dx, dy } | CameraOp::Pan { dx, dy } => {
+                    *dx += f64::from(d.x) * k;
+                    *dy += f64::from(d.y) * k;
+                }
+                _ => return true,
             }
             self.preview_gesture();
         }
@@ -355,9 +433,12 @@ impl LythosApp {
             if wheel != 0.0 {
                 self.sample_authored();
                 let playhead = self.live_t();
-                let g = self.scene.gesture.get_or_insert(Gesture { op: "dolly", dx: 0.0, dy: 0.0, delta: 0.0, playhead, last_wheel: None });
-                if g.op == "dolly" {
-                    g.delta -= f64::from(wheel);
+                let Some(shot) = self.current_shot() else {
+                    return true;
+                };
+                let g = self.scene.gesture.get_or_insert(Gesture { shot, op: CameraOp::Dolly { delta: 0. }, playhead, last_wheel: None });
+                if let CameraOp::Dolly { delta } = &mut g.op {
+                    *delta -= f64::from(wheel);
                     g.last_wheel = Some(Instant::now());
                     self.preview_gesture();
                 }
@@ -408,10 +489,7 @@ impl LythosApp {
 
     /// What a drag of the orbit tool does, without the pointer: used by the self-test run.
     pub fn orbit_by(&mut self, dx: f64, dy: f64) -> Option<Value> {
-        self.sample_authored();
-        let g = Gesture { op: "orbit", dx, dy, delta: 0.0, playhead: self.live_t(), last_wheel: None };
-        let p = self.camera_params(&g)?;
-        self.run("camera.edit", p)
+        self.camera_action(CameraOp::Orbit { dx, dy })
     }
 
     /// The label selected, if exactly that.
@@ -557,7 +635,7 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
                 app.frame_subject();
             }
             if small_button(ui, Icon::Plus, "Add key", ready, false).on_hover_text("A key at the playhead with the current state").clicked() {
-                app.camera_op("add_key", json!({}));
+                app.camera_action(CameraOp::AddKey);
             }
             if small_button(ui, Icon::ResetSlide, "Reset to authored", has_cam, false).clicked() {
                 app.run("camera.reset", json!({}));
@@ -570,19 +648,19 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 label(ui, "Offset X");
                 if let Some(v) = spinner(ui, "offx", "Offset X", ov.shift.unwrap_or(0.0), 0.05, "", 58.0).filter(|_| ready) {
-                    app.camera_op("shift", json!({ "shift": v }));
+                    app.camera_action(CameraOp::Shift { shift: Some(v), shift_y: None });
                 }
             });
             ui.horizontal(|ui| {
                 label(ui, "Offset Y");
                 if let Some(v) = spinner(ui, "offy", "Offset Y", ov.shift_y.unwrap_or(0.0), 0.05, "", 58.0).filter(|_| ready) {
-                    app.camera_op("shift", json!({ "shiftY": v }));
+                    app.camera_action(CameraOp::Shift { shift: None, shift_y: Some(v) });
                 }
             });
             ui.horizontal(|ui| {
                 label(ui, "FOV");
                 if let Some(v) = spinner(ui, "fov", "Field of view", fov.round(), 1.0, "°", 58.0).filter(|_| ready) {
-                    app.camera_op("fov", json!({ "fov": v }));
+                    app.camera_action(CameraOp::Fov { fov: v });
                 }
             });
         });
@@ -630,7 +708,7 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
             }
             if small_button(ui, Icon::Lock, "Hold camera", ready, false).on_hover_text("Fix the camera at its view now, with no motion").clicked() {
                 app.set_camera_mode(true);
-                app.camera_op("hold", json!({}));
+                app.camera_action(CameraOp::Hold);
             }
         });
     });
@@ -862,7 +940,7 @@ fn camera_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, o: &ShotOver
             if i == 0 && keys {
                 app.run("camera.reset", json!({}));
             } else if i == 1 && !keys {
-                app.camera_op("fov", json!({ "fov": app.scene.cam_state.map_or(lythos_engine::camera::DEFAULT_FOV, |c| c.2) }));
+                app.camera_action(CameraOp::Fov { fov: app.scene.cam_state.map_or(lythos_engine::camera::DEFAULT_FOV, |c| c.2) });
             }
         }
     });
@@ -911,7 +989,7 @@ fn camera_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, o: &ShotOver
         );
     }
     if let Some((pos, target, fov)) = app.scene.cam_state {
-        let mut set: Option<Value> = None;
+        let mut set: Option<CameraOp> = None;
         for (name, axis_label) in [("pos", "Position"), ("target", "Target")] {
             let cur = if name == "pos" { pos } else { target };
             row(ui, tk, axis_label, &mut |ui, _| {
@@ -922,7 +1000,7 @@ fn camera_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, o: &ShotOver
                     changed |= r.drag_stopped() || (r.lost_focus() && r.changed());
                 }
                 if changed {
-                    set = Some(json!({ name: v }));
+                    set = Some(CameraOp::Set { pos: (name == "pos").then_some(v), target: (name == "target").then_some(v) });
                 }
             });
         }
@@ -931,22 +1009,22 @@ fn camera_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, o: &ShotOver
             ui.label(RichText::new(format!("{dist:.2}")).font(theme::font(12.0)).color(tk.text));
         });
         if let Some(s) = set {
-            app.camera_op("set", s);
+            app.camera_action(s);
         }
         row(ui, tk, "Field of view", &mut |ui, lid| {
             if let Some(v) = number(ui, lid, fov, 10.0..=90.0, 0.5) {
-                app.camera_op("fov", json!({ "fov": v }));
+                app.camera_action(CameraOp::Fov { fov: v });
             }
         });
     }
     row(ui, tk, "Offset X", &mut |ui, lid| {
         if let Some(v) = number(ui, lid, o.shift.unwrap_or(0.0), -0.5..=0.5, 0.005) {
-            app.camera_op("shift", json!({ "shift": v }));
+            app.camera_action(CameraOp::Shift { shift: Some(v), shift_y: None });
         }
     });
     row(ui, tk, "Offset Y", &mut |ui, lid| {
         if let Some(v) = number(ui, lid, o.shift_y.unwrap_or(0.0), -0.5..=0.5, 0.005) {
-            app.camera_op("shift", json!({ "shiftY": v }));
+            app.camera_action(CameraOp::Shift { shift: None, shift_y: Some(v) });
         }
     });
 }

@@ -187,7 +187,7 @@ fn maths_typed_into_words_brings_the_stylesheet_too() {
 // `--ignored --nocapture`).
 
 #[test]
-#[ignore]
+#[ignore = "diagnostic listing of legacy equations in the reference deck"]
 fn list_conversions() {
     let s = opened();
     let t = s.doc().unwrap().text.clone().unwrap();

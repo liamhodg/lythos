@@ -194,7 +194,7 @@ fn a_save_stores_current_thumbnails_and_the_fingerprint_tracks_the_card_text() {
 // Performance budgets that need no browser (run with `--ignored --nocapture`).
 
 #[test]
-#[ignore]
+#[ignore = "timing budget for a dedicated performance runner"]
 fn save_of_the_reference_deck_is_under_150_ms() {
     let mut s = super::opened();
     s.execute("block.text", &json!({ "target": { "slide": 6, "block": 1 }, "html": "Timed" })).unwrap();
@@ -203,9 +203,41 @@ fn save_of_the_reference_deck_is_under_150_ms() {
     let t = Instant::now();
     s.execute("file.save_as", &json!({ "path": out })).unwrap();
     let first = t.elapsed();
-    s.execute("block.text", &json!({ "target": { "slide": 6, "block": 1 }, "html": "Timed again" })).unwrap();
-    let t = Instant::now();
-    s.execute("file.save", &json!({})).unwrap();
-    println!("[perf] first save {first:?}, second save {:?}", t.elapsed());
-    assert!(t.elapsed().as_millis() < 150);
+    let mut samples = Vec::new();
+    for n in 0..20 {
+        s.execute("block.text", &json!({"slide":6,"block":1,"html":format!("Timed {n}")})).unwrap();
+        let t = Instant::now();
+        s.execute("file.save", &json!({"path":out})).unwrap();
+        samples.push(t.elapsed());
+    }
+    samples.sort();
+    println!("[perf] first save {first:?}, repeat median {:?}, p95 {:?}, max {:?}", (samples[9] + samples[10]) / 2, samples[18], samples[19]);
+    assert!(samples[19].as_millis() < 150);
+}
+
+#[test]
+fn routine_save_preserves_custom_runtime_stylesheet_and_unknown_cache_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old.lys");
+    let new = dir.path().join("copy.lys");
+    let mut original = super::opened().doc().unwrap().archive.clone();
+    for (name, body) in [
+        ("lythos.js", "// authored loader"),
+        ("katex.css", "/* author's stylesheet */"),
+        (".lythos/future-feature", "untouched"),
+        ("stage.json", "{malformed"),
+    ] {
+        original.set(name, body.as_bytes().to_vec(), 0).unwrap();
+    }
+    original.save(&old, 1).unwrap();
+    let mut s = Session::new();
+    s.execute("file.open", &json!({"path":old})).unwrap();
+    assert!(!s.doc().unwrap().is_dirty());
+    s.thumbs.entry(s.doc().unwrap().uid).or_default();
+    s.execute("file.save_as", &json!({"path":new})).unwrap();
+    let (saved, _) = lythos_archive::Archive::open(&new).unwrap();
+    assert_eq!(saved.len(), original.len());
+    for (path, entry) in original.iter() {
+        assert_eq!(saved.get(path).unwrap().bytes, entry.bytes, "{path}");
+    }
 }

@@ -546,7 +546,14 @@
   function reportInput() {
     if (!edit) return;
     var el = edit.el;
-    post({ op: 'text.input', slide: edit.slide, block: edit.block, html: edit.html ? cleanHtml(edit.root) : edit.plain ? el.textContent : cleanInner(el) });
+    var html = edit.html ? cleanHtml(edit.root) : edit.plain ? el.textContent : cleanInner(el);
+    edit.tooLarge = new TextEncoder().encode(html).length > 256 * 1024;
+    // Keep large drafts in the editable DOM. A notification must fit through the
+    // host's bounded message channel even when the pasted text itself cannot.
+    var msg = { op: edit.tooLarge ? 'text.limit' : 'text.input',
+      editId: edit.editId, slide: edit.slide, block: edit.block, sequence: ++edit.sequence };
+    if (!edit.tooLarge) msg.html = html;
+    post(msg);
     reportSel();
     dollarCheck();
   }
@@ -606,13 +613,13 @@
   function beginEdit(m) {
     endEdit();
     var root = findBlock(m.slide, m.block);
-    if (!root) { post({ op: 'edit.fail', slide: m.slide, block: m.block, reason: 'the block is not on the page' }); return; }
+    if (!root) { post({ op: 'edit.fail', editId: m.editId, slide: m.slide, block: m.block, reason: 'the block is not on the page' }); return; }
     var html = m.kind === 'html';
     var plain = m.kind === 'tag';
     // The whole box is one editable element, so a selection can run across its lines, columns
     // and spans; the guard on beforeinput keeps an edit from breaking its structure.
     var el = root;
-    edit = { el: el, root: root, slide: m.slide, block: m.block, plain: plain, html: html };
+    edit = { editId: m.editId, sequence: 0, el: el, root: root, slide: m.slide, block: m.block, plain: plain, html: html };
     makeEditable(el, plain);
     el.focus();
     var sel = getSelection();
@@ -959,7 +966,13 @@
         case 'time': { var g = film(); if (g && typeof m.t === 'number') g.setT(m.t); holdT = m.playing === false ? m.t : null; break; }
         case 'hit': hit(m); break;
         case 'edit.begin': beginEdit(m); break;
-        case 'edit.end': reportInput(); endEdit(); post({ op: 'edit.ended' }); break;
+        case 'edit.end':
+          if (edit && m.editId != null && edit.editId !== m.editId) break;
+          reportInput();
+          if (edit && edit.tooLarge) { edit.el.focus(); break; }
+          endEdit();
+          post({ op: 'edit.ended', editId: m.editId });
+          break;
         case 'edit.tab': tabWithin(m.forward !== false); break;
         case 'exec': exec(m); break;
         case 'edit.selectAll': selectAll(); break;

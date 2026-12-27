@@ -111,7 +111,14 @@ pub fn stored(d: &DocState) -> Vec<(usize, String, Vec<u8>)> {
 /// Put `cache` into the archive, replacing what was there. Not an edit: no undo step, and the
 /// deck is not marked changed by it.
 pub fn store(d: &mut DocState, cache: &ThumbCache, now: u64) -> Result<(), crate::EngineError> {
-    let old: Vec<String> = d.archive.iter().filter(|(p, _)| p.starts_with(PREFIX)).map(|(p, _)| p.to_owned()).collect();
+    let old: Vec<String> = d
+        .archive
+        .iter()
+        .filter(|(p, _)| {
+            *p == MANIFEST || p.strip_prefix(".lythos/thumb-").and_then(|s| s.strip_suffix(".jpg")).is_some_and(|s| s.parse::<usize>().is_ok())
+        })
+        .map(|(p, _)| p.to_owned())
+        .collect();
     for p in old {
         d.archive.remove(&p);
     }
@@ -128,7 +135,7 @@ pub fn store(d: &mut DocState, cache: &ThumbCache, now: u64) -> Result<(), crate
         }
     }
     if m.shots.iter().any(Option::is_some) {
-        d.archive.set(MANIFEST, serde_json::to_vec(&m).unwrap_or_default(), now)?;
+        d.archive.set(MANIFEST, serde_json::to_vec(&m).map_err(|e| crate::EngineError::Internal("thumbnails".into(), e.to_string()))?, now)?;
     }
     Ok(())
 }

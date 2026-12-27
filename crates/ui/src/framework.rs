@@ -86,7 +86,9 @@ impl LythosApp {
     /// `quit_confirmed` set.
     pub fn close_path(&mut self, ctx: &egui::Context) {
         embed::logic(ctx, || {
-            self.commit_burst();
+            if !self.quit_confirmed && !self.commit_burst() {
+                return CloseDecision::Hold;
+            }
             if self.quit_confirmed || !self.session.documents().iter().any(|d| d.is_dirty()) {
                 return CloseDecision::Close;
             }

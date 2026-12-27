@@ -25,19 +25,29 @@ fn indent_of(line: &str) -> &str {
     &line[..line.len() - line.trim_start().len()]
 }
 
+/// Zero-based insertion points in the original script. The standalone loader
+/// uses the same plan as the editor without changing the archived source bytes.
+pub fn engine_hooks(js: &str) -> Option<[(usize, &'static str); 2]> {
+    if js.contains(HOOK_MARK) {
+        return None;
+    }
+    let (pre, post) = ordered_anchors(js)?;
+    Some([(pre, PRE), (post, POST)])
+}
+
 /// Insert the engine hooks into `app.js` (or `src/main.js`).
 pub fn patch_engine(js: &str) -> Patched {
     if js.contains(HOOK_MARK) {
         return Patched::AlreadyApplied;
     }
-    let Some((pre, post)) = ordered_anchors(js) else { return Patched::NoAnchors };
+    let Some([(pre, before), (post, after)]) = engine_hooks(js) else { return Patched::NoAnchors };
     let mut out = Vec::with_capacity(js.lines().count() + 2);
     for (i, line) in js.split('\n').enumerate() {
         if i == pre {
-            out.push(format!("{}{PRE}", indent_of(line)));
+            out.push(format!("{}{before}", indent_of(line)));
         }
         if i == post {
-            out.push(format!("{}{POST}", indent_of(line)));
+            out.push(format!("{}{after}", indent_of(line)));
         }
         out.push(line.to_owned());
     }

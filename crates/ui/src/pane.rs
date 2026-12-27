@@ -142,8 +142,8 @@ fn px_field(
 
 pub(crate) fn position_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &PaneTarget) {
     let Some(d) = app.session.active() else { return };
-    let dm_w = d.stage.as_ref().and_then(|s| s.stage).map_or(1600.0, |s| s.w);
-    let dm_h = d.stage.as_ref().and_then(|s| s.stage).map_or(900.0, |s| s.h);
+    let dm_w = d.stage.as_ref().and_then(|s| s.stage.as_ref()).map_or(1600.0, |s| s.w);
+    let dm_h = d.stage.as_ref().and_then(|s| s.stage.as_ref()).map_or(900.0, |s| s.h);
     let rect = d.live.rects.blocks.iter().find(|b| b.index == t.block).map(|b| b.rect);
     let blk = block_of(app, t).cloned().unwrap_or_default();
     let style = blk.style.clone().unwrap_or_default();

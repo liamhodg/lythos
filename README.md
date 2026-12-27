@@ -98,9 +98,14 @@ that folder.
 
 ### Tests
 
+Run the same eight-crate checks as CI with `tools/check.sh`. They need Rust, rustfmt, Clippy and local loopback sockets. The desktop checks also need the Chromium build prerequisites above.
+
 ```bash
-cargo test --locked
+tools/check.sh
+cargo test --locked --workspace
 ```
+
+See the [quality and release guide](docs/QUALITY.md) for offline Chromium, recovery, packaged app and memory checks.
 
 If you want to see how the workspace crates and runtime pieces fit together, check [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

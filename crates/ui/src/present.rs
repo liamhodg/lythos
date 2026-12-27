@@ -82,6 +82,13 @@ impl LythosApp {
         self.tex.is_some()
     }
 
+    /// Report the actual transport only after the first paint.
+    pub fn stage_frame_transport(&self) -> Option<&'static str> {
+        let (_, page) = self.live?;
+        self.stage.frame_info(page)?;
+        Some(if self.stage.gpu_frame(page).is_some() { "gpu" } else { "cpu" })
+    }
+
     /// Self-measurement: the live page's paint counter and its size in pixels.
     pub fn stage_generation(&self) -> Option<(u64, u32, u32)> {
         let (_, page) = self.live?;

@@ -265,7 +265,9 @@ impl LythosApp {
             "format.grow" | "format.shrink" | "format.clear" | "format.balance" | "align.left" | "align.center" | "align.right" => {
                 if self.editing.is_some() {
                     // These change the whole block: hand over what was typed first.
-                    self.commit_burst();
+                    if !self.commit_burst() {
+                        return;
+                    }
                     self.end_edit();
                 }
                 if self.session.active().is_some_and(|d| d.selection.targets.is_empty()) {

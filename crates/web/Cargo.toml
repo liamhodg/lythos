@@ -2,6 +2,7 @@
 name = "lythos-web"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Lythos web assets: the deck runtime (lythos.js) that plays a saved deck in any browser"
 

@@ -44,7 +44,7 @@ pub(crate) struct Dims {
 }
 
 pub(crate) fn dims(d: &DocState) -> Dims {
-    match d.stage.as_ref().and_then(|s| s.stage) {
+    match d.stage.as_ref().and_then(|s| s.stage.as_ref()) {
         Some(s) if s.w >= 100.0 && s.h >= 100.0 => Dims { w: s.w, h: s.h },
         _ => Dims { w: 1600.0, h: 900.0 },
     }
@@ -275,7 +275,7 @@ fn plain(html: &str) -> String {
 }
 
 /// The most HTML one block holds.
-const MAX_BLOCK_HTML: usize = 256 * 1024;
+pub const MAX_BLOCK_HTML: usize = 256 * 1024;
 
 fn too_big(html: &str, cmd: &str) -> Result<()> {
     if html.len() > MAX_BLOCK_HTML {
@@ -284,9 +284,72 @@ fn too_big(html: &str, cmd: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+pub enum BlockRef {
+    Index(crate::BlockIndex),
+    Id(String),
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct BlockTarget {
+    pub slide: crate::SlideIndex,
+    pub block: BlockRef,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct SetBlockText {
+    pub target: BlockTarget,
+    pub html: String,
+}
+
+impl SetBlockText {
+    pub fn at(slide: usize, block: usize, html: String) -> Self {
+        Self { target: BlockTarget { slide: crate::SlideIndex::new(slide), block: BlockRef::Index(crate::BlockIndex::new(block)) }, html }
+    }
+
+    pub fn for_block(id: crate::BlockId, html: String) -> Self {
+        let (slide, block) = id.position();
+        Self { target: BlockTarget { slide, block: BlockRef::Index(block) }, html }
+    }
+
+    pub fn schema() -> Value {
+        let index = json!({"type":"integer","minimum":0});
+        let block = json!({"oneOf":[index,{"type":"string"}]});
+        let target = json!({"type":"object","required":["slide","block"],"properties":{"slide":index,"block":block}});
+        json!({"type":"object","required":["html"],"properties":{
+            "html":{"type":"string","description":"Inline HTML, at most 262144 UTF-8 bytes"},
+            "target":target,"slide":index,"block":block
+        },"anyOf":[{"required":["target"]},{"required":["slide","block"]}],
+             "examples":[Self::at(0,0,"Title".into()),{"slide":0,"block":"caption","html":"New caption"}]})
+    }
+
+    /// Typed callers use the same registry, history, authorization and journal as JSON callers.
+    pub fn execute(&self, s: &mut Session, context: crate::EditContext) -> Result<Value> {
+        s.require_context(context)?;
+        s.dispatch("block.text", self, |s, _| apply_text(s, &self.target, &self.html))
+    }
+}
+
 fn text(s: &mut Session, p: &Value) -> Result<Value> {
-    let (slide, block) = resolve(s.doc()?, p, "block.text")?;
-    let html = str_of(p, "html", "block.text")?;
+    let target: BlockTarget = serde::Deserialize::deserialize(p.get("target").unwrap_or(p))
+        .map_err(|e| bad("block.text", format!("target.slide and target.block must identify a block: {e}")))?;
+    apply_text(s, &target, str_of(p, "html", "block.text")?)
+}
+
+fn apply_text(s: &mut Session, target: &BlockTarget, html: &str) -> Result<Value> {
+    let slide = target.slide.get();
+    let block = match &target.block {
+        BlockRef::Index(i) => i.get(),
+        BlockRef::Id(id) => s
+            .doc()?
+            .slide(slide)
+            .and_then(|sl| sl.blocks.iter().position(|b| b.id.as_ref() == Some(id)))
+            .ok_or_else(|| bad("block.text", format!("slide {slide} has no block with id {id}")))?,
+    };
+    if s.block(slide, block).is_none() {
+        return Err(bad("block.text", format!("slide {slide} has no block {block}")));
+    }
     too_big(html, "block.text")?;
     let kind = block_of(s, slide, block)?.kind();
     edit_block(s, "Edit text", slide, block, false, |b, _| {
@@ -388,7 +451,7 @@ pub(crate) fn apply_style(b: &mut Block, dm: Dims, cmd: &str, set: &Map<String, 
 
 fn style(s: &mut Session, p: &Value) -> Result<Value> {
     let (slide, block) = resolve(s.doc()?, p, "block.style")?;
-    let patch = super::SetUnset::from_params(p);
+    let patch = super::SetUnset::decode(p, "block.style")?;
     if patch.is_empty() {
         return Err(bad("block.style", "give `set` or `unset`"));
     }

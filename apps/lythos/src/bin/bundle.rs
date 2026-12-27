@@ -24,6 +24,9 @@ fn mac_bundle(out: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let config = get_cargo_metadata()?.parse_bundle_metadata("lythos")?;
     let mut cargo = std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo.args(["build", "--locked", "-p", "lythos", "--bin", "lythos", "--bin", &config.helper_name]);
+    if cfg!(feature = "selftest") {
+        cargo.args(["--features", "selftest"]);
+    }
     if out.ends_with("release") {
         cargo.arg("--release");
     }

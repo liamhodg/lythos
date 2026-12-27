@@ -62,10 +62,14 @@ pub(super) fn crash(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
                 app.set_playing(false);
             }
             run.mark = t;
+            run.listed0 = app.session.active().map_or(0, |d| d.live.listed);
             run.step = 1;
         }
         1 if t > run.mark + 2.0 => {
             let d = app.session.active();
+            if d.is_some_and(|d| d.live.listed > run.listed0 && d.live.cur == 6 && d.live.ready) && !app.crash_stopped {
+                eprintln!("[crash] reloaded at shot 6");
+            }
             eprintln!("[crash] level {:?} note {:?}", d.map(|d| d.level as u8), d.and_then(|d| d.level_note.clone()));
             eprintln!(
                 "[crash] t={t:.0} shot {:?} time {:.1} stopped {} paints {:?}",

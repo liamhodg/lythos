@@ -49,8 +49,11 @@ fn view_of(size: StageSize) -> (i32, i32, f32) {
 
 impl StageHost for CefStage {
     fn open(&mut self, doc: u64, archive: &Archive, role: PageRole, size: StageSize) -> Result<PageId, String> {
-        scheme::publish(doc, archive.clone());
         let id = PageId(self.next + 1);
+        // Export uses a private origin. Updates to a live page must never replace
+        // its scripts or media while resources are still being loaded.
+        let doc = if role == PageRole::Export { u64::MAX - id.0 } else { doc };
+        scheme::publish(doc, archive.clone());
         let role_name = match role {
             PageRole::Live => "live",
             PageRole::Thumb => "thumb",
@@ -73,7 +76,12 @@ impl StageHost for CefStage {
             None,
             None,
         )
-        .ok_or_else(|| "Chromium refused to create a page".to_owned())?;
+        .ok_or_else(|| {
+            if !self.pages.values().any(|p| p.doc == doc) {
+                scheme::retire(doc);
+            }
+            "Chromium refused to create a page".to_owned()
+        })?;
         // Only the page being edited has the keyboard. A second page (the thumbnails, an export)
         // that took it would blur the live page and send its caret to the end of the text.
         if let Some(h) = browser.host() {

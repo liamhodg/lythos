@@ -12,6 +12,11 @@ fn camera_mode_asks_for_the_authored_path_then_orbit_converts_to_keys() {
     assert!(app.scene.camera);
     let asks = sent_ops(&log, "cam.sample");
     assert_eq!(asks.len(), 1);
+    // A stale reply must not consume the pending request.
+    say(&log, 1, json!({"op":"cam.sampled","ok":true,"id":0,"settle":58.0,"samples":[]}));
+    app.logic(&egui::Context::default());
+    let deck = app.session.doc().unwrap();
+    assert!(app.scene_authored_span(&deck.live.shots[deck.live.cur].key).is_none());
     // Nothing is edited until the page has answered.
     assert!(app.orbit_by(50.0, 0.0).is_none());
     say(

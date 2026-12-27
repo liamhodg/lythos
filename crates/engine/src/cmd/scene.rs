@@ -1,6 +1,9 @@
 //! Scene editing: everything is data in `stage.json`, applied by the runtime
 //! through the engine hooks. Commands here change that data; the page redraws from it.
 
+mod camera_edit;
+pub use camera_edit::{Authored, CameraEdit, CameraOp, Sample, Sphere};
+
 use indexmap::IndexMap;
 use lythos_model::{CamKey, CamOverride, DeckText, LabelOverride, Level, Patched, ShotOverride, Slide, StageData, Travel, patch_engine};
 use serde_json::{Value, json};
@@ -27,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Camera",
             ["Scene", "Camera"],
             None,
-            "{key?, op: orbit|pan|dolly|axis|frame|set|add_key|delete_key|fov|shift, playhead?, authored?, dx?, dy?, delta?, axis?, spheres?, pos?, target?, fov?, index?, shift?, shiftY?}",
+            "{key?, op: orbit|pan|dolly|axis|frame|set|add_key|hold|delete_key|fov|shift, playhead?, authored?, dx?, dy?, delta?, axis?, spheres?, pos?, target?, fov?, index?, shift?, shiftY?}",
             has_doc,
             camera_edit
         ),
@@ -110,6 +113,7 @@ fn key_of(d: &DocState, p: &Value) -> Result<String> {
 
 /// Put the hooks into the deck's engine and the runtime next to them. True if the archive changed.
 fn ensure_scene(d: &mut DocState) -> Result<bool> {
+    d.check_stage()?;
     if d.level < Level::Scene {
         return Err(EngineError::Other("This deck's engine does not expose its shots, so the Scene tab is off.".into()));
     }
@@ -130,11 +134,7 @@ fn ensure_scene(d: &mut DocState) -> Result<bool> {
 fn edit_stage(s: &mut Session, label: &str, structural: bool, f: impl FnOnce(&DocState, &mut StageData) -> Result<()>) -> Result<()> {
     let installed = s.edit(label, |d| {
         let installed = ensure_scene(d)?;
-        let mut st = d.stage.take().unwrap_or_default();
-        let r = f(d, &mut st);
-        d.stage = Some(st);
-        r?;
-        d.touch_stage();
+        d.edit_stage_data(f)?;
         Ok(installed)
     })?;
     s.push_request(if structural || installed { Request::Reload } else { Request::Stage });
@@ -185,6 +185,7 @@ fn set_shot_field(o: &mut ShotOverride, name: &str, v: &Value) -> Result<()> {
         "inset" => o.inset = Some(v.clone()).filter(|x| x.as_object().is_some_and(|m| !m.is_empty())),
         "travel" => {
             let t = Travel {
+                extra: o.travel.as_ref().map(|t| t.extra.clone()).unwrap_or_default(),
                 dur: v.get("dur").map(|x| num(x, "travel.dur", 0.1, 30.0, C)).transpose()?,
                 lift: v.get("lift").map(|x| num(x, "travel.lift", 0.0, 500.0, C)).transpose()?,
             };
@@ -216,7 +217,7 @@ fn unset_shot_field(o: &mut ShotOverride, name: &str) -> Result<()> {
 
 fn shot_set(s: &mut Session, p: &Value) -> Result<Value> {
     let key = key_of(s.doc()?, p)?;
-    let patch = super::SetUnset::from_params(p);
+    let patch = super::SetUnset::decode(p, "shot.set")?;
     if patch.is_empty() {
         return Err(bad("shot.set", "give `set` or `unset`"));
     }
@@ -245,18 +246,18 @@ fn vec3(v: &Value, name: &str) -> Result<[f64; 3]> {
 }
 
 /// Keys sampled from the authored camera: at 0, at the settle time and at the poster time.
-fn keys_from_authored(a: &Value, poster: f64) -> Result<CamOverride> {
-    let list = a.get("samples").and_then(Value::as_array).ok_or_else(|| bad("camera.edit", "`authored` needs samples"))?;
-    let mut keys: Vec<CamKey> = Vec::new();
-    for sm in list {
-        let t = sm.get("t").and_then(Value::as_f64).unwrap_or(0.0);
-        keys.push(CamKey { t: round3(t), pos: round_v(vec3(&sm["pos"], "pos")?), target: round_v(vec3(&sm["target"], "target")?), ease: None });
+fn keys_from_authored(a: &Authored) -> Result<CamOverride> {
+    if a.samples.is_empty() {
+        return Err(bad("camera.edit", "authored.samples must contain a camera"));
     }
-    let _ = poster;
+    let mut keys: Vec<CamKey> = a
+        .samples
+        .iter()
+        .map(|sm| CamKey { extra: Default::default(), t: round3(sm.t), pos: round_v(sm.pos), target: round_v(sm.target), ease: None })
+        .collect();
     keys.sort_by(|x, y| x.t.total_cmp(&y.t));
     keys.dedup_by(|b, a| (a.t - b.t).abs() < 0.05);
-    let drift = a.get("drift").map(|d| vec3(d, "drift")).transpose()?.map(round_v);
-    Ok(CamOverride { mode: "keys".into(), keys: Some(keys), drift, fov: None })
+    Ok(CamOverride { extra: Default::default(), mode: "keys".into(), keys: Some(keys), drift: a.drift.map(round_v), fov: None })
 }
 
 fn round_v(v: [f64; 3]) -> [f64; 3] {
@@ -275,21 +276,28 @@ struct CamPlan {
     index: usize,
 }
 
-fn plan_camera(d: &DocState, p: &Value) -> Result<CamPlan> {
-    let key = key_of(d, p)?;
-    let op = p.get("op").and_then(Value::as_str).ok_or_else(|| bad("camera.edit", "`op` is required"))?.to_owned();
-    let playhead = p.get("playhead").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+fn plan_camera(d: &DocState, p: &CameraEdit) -> Result<CamPlan> {
+    d.check_stage()?;
+    let key = match &p.key {
+        Some(k) => k.clone(),
+        None => current_key(d)?,
+    };
+    if !p.playhead.is_finite() {
+        return Err(bad("camera.edit", "playhead must be finite"));
+    }
+    let playhead = p.playhead.max(0.0);
+    let op = &p.op;
     let existing = d.stage.as_ref().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(&key)).cloned().unwrap_or_default();
-    let poster = existing.poster.unwrap_or(7.0);
     let mut cam = match existing.cam.clone() {
         Some(c) if c.mode == "keys" && c.keys.as_ref().is_some_and(|k| !k.is_empty()) => c,
-        _ => match p.get("authored") {
-            Some(a) => keys_from_authored(a, poster)?,
+        _ => match &p.authored {
+            Some(a) => keys_from_authored(a)?,
             None => return Err(bad("camera.edit", "the authored camera has to be sampled first: give `authored`")),
         },
     };
     let fov = cam.fov.unwrap_or(camera::DEFAULT_FOV);
-    let interactive = matches!(op.as_str(), "orbit" | "pan" | "dolly" | "axis" | "frame");
+    let interactive =
+        matches!(op, CameraOp::Orbit { .. } | CameraOp::Pan { .. } | CameraOp::Dolly { .. } | CameraOp::Axis { .. } | CameraOp::Frame { .. });
     let mut index = 0;
     let mut shift = (existing.shift, existing.shift_y);
     {
@@ -301,87 +309,82 @@ fn plan_camera(d: &DocState, p: &Value) -> Result<CamPlan> {
         // A drag starts from the camera the stage shows at the playhead, not from whichever key is
         // nearest: with no key there, one is made from what is on screen first.
         if interactive
-            && p.get("index").is_none()
+            && p.index.is_none()
             && !camera::key_at(&ks, playhead).is_some_and(|i| (ks[i].t - playhead).abs() < 0.05)
             && let Some(base) = camera::eval(&ks, cam.drift.unwrap_or([0.0; 3]), playhead)
         {
-            list.push(CamKey { t: round3(playhead), pos: round_v(base.pos), target: round_v(base.target), ease: None });
+            list.push(CamKey { extra: Default::default(), t: round3(playhead), pos: round_v(base.pos), target: round_v(base.target), ease: None });
             list.sort_by(|a, b| a.t.total_cmp(&b.t));
             ks = keys_of(list);
         }
-        index = p
-            .get("index")
-            .and_then(Value::as_u64)
-            .and_then(|i| usize::try_from(i).ok())
-            .filter(|i| *i < list.len())
-            .or_else(|| camera::key_at(&ks, playhead))
-            .unwrap_or(index);
-        let f = |name: &str| p.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+        if p.index.is_some_and(|i| i >= list.len()) {
+            return Err(bad("camera.edit", "index is outside the camera path"));
+        }
+        index = p.index.or_else(|| camera::key_at(&ks, playhead)).unwrap_or(index);
         let cur = list.get(index).map(cam_of);
-        let new: Option<Cam> = match op.as_str() {
-            "orbit" => cur.map(|c| c.orbit(f("dx"), f("dy"))),
-            "pan" => cur.map(|c| c.pan(f("dx"), f("dy"), fov)),
-            "dolly" => cur.map(|c| c.dolly(f("delta"))),
-            "axis" => cur.map(|c| c.along(p.get("axis").and_then(Value::as_str).and_then(|a| a.chars().next()).unwrap_or('z'))),
-            "frame" => {
-                let spheres: Vec<([f64; 3], f64)> = p
-                    .get("spheres")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(|x| Some((vec3(x.get("c")?, "c").ok()?, x.get("r")?.as_f64()?))).collect())
-                    .unwrap_or_default();
-                cur.and_then(|c| c.frame(&spheres, fov))
+        let new: Option<Cam> = match op {
+            CameraOp::Orbit { dx, dy } => cur.map(|c| c.orbit(*dx, *dy)),
+            CameraOp::Pan { dx, dy } => cur.map(|c| c.pan(*dx, *dy, fov)),
+            CameraOp::Dolly { delta } => cur.map(|c| c.dolly(*delta)),
+            CameraOp::Axis { axis } => cur.map(|c| c.along(axis.unwrap_or('z'))),
+            CameraOp::Frame { spheres } => {
+                shift = (Some(0.0), Some(0.0));
+                if spheres.iter().any(|s| s.r < 0.0 || !s.r.is_finite() || s.c.iter().any(|n| !n.is_finite())) {
+                    return Err(bad("camera.edit", "invalid framing sphere"));
+                }
+                let bounds: Vec<_> = spheres.iter().map(|s| (s.c, s.r)).collect();
+                cur.and_then(|c| c.frame(&bounds, fov))
             }
-            "set" => {
-                let pos = p.get("pos").map(|v| vec3(v, "pos")).transpose()?;
-                let target = p.get("target").map(|v| vec3(v, "target")).transpose()?;
-                cur.map(|c| Cam { pos: pos.unwrap_or(c.pos), target: target.unwrap_or(c.target) })
-            }
-            "add_key" => {
+            CameraOp::Set { pos, target } => cur.map(|c| Cam { pos: pos.unwrap_or(c.pos), target: target.unwrap_or(c.target) }),
+            CameraOp::AddKey => {
                 let at = round3(playhead);
                 let base = camera::eval(&ks, cam.drift.unwrap_or([0.0; 3]), at).ok_or_else(|| bad("camera.edit", "no camera to copy"))?;
-                list.push(CamKey { t: at, pos: round_v(base.pos), target: round_v(base.target), ease: None });
+                list.push(CamKey { extra: Default::default(), t: at, pos: round_v(base.pos), target: round_v(base.target), ease: None });
                 list.sort_by(|a, b| a.t.total_cmp(&b.t));
                 index = list.iter().position(|k| (k.t - at).abs() < 1e-9).unwrap_or(0);
                 None
             }
-            "hold" => {
+            CameraOp::Hold => {
                 // One key at what the camera shows at the playhead: the camera stays there for the whole shot.
                 let at = camera::eval(&ks, cam.drift.unwrap_or([0.0; 3]), playhead).ok_or_else(|| bad("camera.edit", "no camera to hold"))?;
                 list.clear();
-                list.push(CamKey { t: 0.0, pos: round_v(at.pos), target: round_v(at.target), ease: None });
+                list.push(CamKey { extra: Default::default(), t: 0.0, pos: round_v(at.pos), target: round_v(at.target), ease: None });
                 index = 0;
                 cam.drift = None;
                 None
             }
-            "delete_key" => {
+            CameraOp::DeleteKey => {
                 if list.len() <= 1 {
                     return Err(bad("camera.edit", "a camera needs at least one key; use camera.reset to go back to the authored one"));
                 }
                 list.remove(index);
                 None
             }
-            "fov" => {
-                cam.fov = Some(num(p.get("fov").unwrap_or(&Value::Null), "fov", 10.0, 90.0, "camera.edit")?)
-                    .filter(|f| (f - camera::DEFAULT_FOV).abs() > 1e-9);
+            CameraOp::Fov { fov } => {
+                if !(10.0..=90.0).contains(fov) {
+                    return Err(bad("camera.edit", "fov must be between 10 and 90 degrees"));
+                }
+                cam.fov = Some(round3(*fov)).filter(|f| (f - camera::DEFAULT_FOV).abs() > 1e-9);
                 None
             }
-            "shift" => {
-                if let Some(v) = p.get("shift") {
-                    shift.0 = Some(num(v, "shift", -0.5, 0.5, "camera.edit")?);
-                }
-                if let Some(v) = p.get("shiftY") {
-                    shift.1 = Some(num(v, "shiftY", -0.5, 0.5, "camera.edit")?);
+            CameraOp::Shift { shift: x, shift_y: y } => {
+                for (input, output) in [(x, &mut shift.0), (y, &mut shift.1)] {
+                    if let Some(v) = input {
+                        if !(-0.5..=0.5).contains(v) {
+                            return Err(bad("camera.edit", "shift must be between -0.5 and 0.5"));
+                        }
+                        *output = Some(round3(*v));
+                    }
                 }
                 None
             }
-            other => return Err(bad("camera.edit", format!("no camera op {other}"))),
         };
         if let Some(n) = new {
             if let Some(k) = list.get_mut(index) {
                 k.pos = round_v(n.pos);
                 k.target = round_v(n.target);
             }
-        } else if matches!(op.as_str(), "orbit" | "pan" | "dolly" | "axis" | "frame" | "set") {
+        } else if interactive || matches!(op, CameraOp::Set { .. }) {
             return Err(bad("camera.edit", "nothing to edit: the camera has no key there or no subject to frame"));
         }
     }
@@ -389,28 +392,22 @@ fn plan_camera(d: &DocState, p: &Value) -> Result<CamPlan> {
     if interactive && cam.keys.as_ref().is_some_and(|k| index + 1 == k.len()) {
         cam.drift = None;
     }
+    if cam.keys.iter().flatten().any(|k| !k.t.is_finite() || k.pos.iter().chain(&k.target).any(|v| !v.is_finite()))
+        || cam.drift.iter().flatten().any(|x| !x.is_finite())
+    {
+        return Err(bad("camera.edit", "camera values must be finite"));
+    }
     Ok(CamPlan { key, cam, shift, index })
 }
 
 /// The camera an edit would give, for showing it while a gesture is still going: the edited key's
 /// position and target and the field of view. Nothing changes.
 pub fn camera_preview(s: &Session, p: &Value) -> Result<([f64; 3], [f64; 3], f64)> {
-    let plan = plan_camera(s.doc()?, p)?;
-    let k = plan.cam.keys.as_ref().and_then(|k| k.get(plan.index)).ok_or_else(|| bad("camera.edit", "no key"))?;
-    Ok((k.pos, k.target, plan.cam.fov.unwrap_or(camera::DEFAULT_FOV)))
+    CameraEdit::decode(p)?.preview(s)
 }
 
 fn camera_edit(s: &mut Session, p: &Value) -> Result<Value> {
-    let CamPlan { key, cam, shift, index } = plan_camera(s.doc()?, p)?;
-    let t = cam.keys.as_ref().and_then(|k| k.get(index)).map_or(0.0, |k| k.t);
-    edit_stage(s, "Edit camera", false, |_, st| {
-        let o = st.shots.get_or_insert_with(Default::default).entry(key.clone()).or_default();
-        o.cam = Some(cam);
-        o.shift = shift.0;
-        o.shift_y = shift.1;
-        Ok(())
-    })?;
-    Ok(json!({ "key": key, "index": index, "t": t }))
+    CameraEdit::decode(p)?.apply(s)
 }
 
 /// A whole camera in one call: the keys replace whatever the shot had, authored or not, so no
@@ -435,7 +432,13 @@ fn camera_path(s: &mut Session, p: &Value) -> Result<Value> {
             Some("linear") => Some("linear".to_owned()),
             Some(other) => return Err(bad("camera.path", format!("ease is smooth or linear, not {other}"))),
         };
-        keys.push(CamKey { t: round3(t), pos: round_v(vec3(&k["pos"], "pos")?), target: round_v(vec3(&k["target"], "target")?), ease });
+        keys.push(CamKey {
+            extra: Default::default(),
+            t: round3(t),
+            pos: round_v(vec3(&k["pos"], "pos")?),
+            target: round_v(vec3(&k["target"], "target")?),
+            ease,
+        });
     }
     keys.sort_by(|a, b| a.t.total_cmp(&b.t));
     if keys.windows(2).any(|w| (w[1].t - w[0].t).abs() < 0.05) {
@@ -457,7 +460,8 @@ fn camera_path(s: &mut Session, p: &Value) -> Result<Value> {
     let n = keys.len();
     edit_stage(s, "Set camera", false, |_, st| {
         let o = st.shots.get_or_insert_with(Default::default).entry(key.clone()).or_default();
-        o.cam = Some(CamOverride { mode: "keys".into(), keys: Some(keys), drift: None, fov });
+        o.cam =
+            Some(CamOverride { extra: o.cam.take().map(|c| c.extra).unwrap_or_default(), mode: "keys".into(), keys: Some(keys), drift: None, fov });
         o.shift = shift;
         o.shift_y = shift_y;
         Ok(())
@@ -482,7 +486,7 @@ fn camera_reset(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn label_set(s: &mut Session, p: &Value) -> Result<Value> {
     let id = p.get("id").and_then(Value::as_str).ok_or_else(|| bad("label.set", "`id` is required"))?.to_owned();
-    let super::SetUnset { set, unset } = super::SetUnset::from_params(p);
+    let super::SetUnset { set, unset } = super::SetUnset::decode(p, "label.set")?;
     let added = id.starts_with("lys-");
     edit_stage(s, "3D label", added, |_, st| {
         if added {
@@ -631,10 +635,10 @@ fn drop_labels(st: &mut StageData, ids: &[String]) {
 /// deck was written with stays in its file and is hidden.
 pub(crate) fn remove_labels(d: &mut DocState, ids: &[String]) -> Result<()> {
     ensure_scene(d)?;
-    let mut st = d.stage.take().unwrap_or_default();
-    drop_labels(&mut st, ids);
-    d.stage = Some(st);
-    d.touch_stage();
+    d.edit_stage_data(|_, st| {
+        drop_labels(st, ids);
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -815,19 +819,19 @@ fn shot_new(s: &mut Session, p: &Value) -> Result<Value> {
     let mut new_key = String::new();
     s.edit("New shot", |dd| {
         ensure_scene(dd)?;
-        let mut st = dd.stage.take().unwrap_or_default();
-        let mut order = full_order(dd, &st);
-        let taken = |k: &str| order.iter().any(|o| o == k);
-        new_key = new_shot_key(&taken, seed);
-        let root = if base == "$empty" { base.clone() } else { root_base(&st, &base) };
-        let at = (after_shot + 1).min(order.len());
-        order.insert(at, new_key.clone());
-        st.order = Some(order);
-        st.shots
-            .get_or_insert_with(Default::default)
-            .insert(new_key.clone(), ShotOverride { base: Some(root), same: Some(false), ..Default::default() });
-        dd.stage = Some(st);
-        dd.touch_stage();
+        dd.edit_stage_data(|dd, st| {
+            let mut order = full_order(dd, st);
+            let taken = |k: &str| order.iter().any(|o| o == k);
+            new_key = new_shot_key(&taken, seed);
+            let root = if base == "$empty" { base.clone() } else { root_base(st, &base) };
+            let at = (after_shot + 1).min(order.len());
+            order.insert(at, new_key.clone());
+            st.order = Some(order);
+            st.shots
+                .get_or_insert_with(Default::default)
+                .insert(new_key.clone(), ShotOverride { base: Some(root), same: Some(false), ..Default::default() });
+            Ok(())
+        })?;
         insert_slide(dd, card + 1, slide)?;
         Ok(())
     })?;
@@ -850,18 +854,18 @@ fn shot_continue(s: &mut Session, _: &Value) -> Result<Value> {
     let mut new_key = String::new();
     s.edit("Continue card", |dd| {
         ensure_scene(dd)?;
-        let mut st = dd.stage.take().unwrap_or_default();
-        let mut order = full_order(dd, &st);
-        let taken = |k: &str| order.iter().any(|o| o == k);
-        new_key = new_shot_key(&taken, seed);
-        let root = root_base(&st, &key);
-        order.insert((cur + 1).min(order.len()), new_key.clone());
-        st.order = Some(order);
-        st.shots
-            .get_or_insert_with(Default::default)
-            .insert(new_key.clone(), ShotOverride { base: Some(root), same: Some(true), ..Default::default() });
-        dd.stage = Some(st);
-        dd.touch_stage();
+        dd.edit_stage_data(|dd, st| {
+            let mut order = full_order(dd, st);
+            let taken = |k: &str| order.iter().any(|o| o == k);
+            new_key = new_shot_key(&taken, seed);
+            let root = root_base(st, &key);
+            order.insert((cur + 1).min(order.len()), new_key.clone());
+            st.order = Some(order);
+            st.shots
+                .get_or_insert_with(Default::default)
+                .insert(new_key.clone(), ShotOverride { base: Some(root), same: Some(true), ..Default::default() });
+            Ok(())
+        })?;
         Ok(())
     })?;
     s.push_request(Request::Reload);
@@ -944,28 +948,28 @@ fn insert_clip(s: &mut Session, clip: &SlideClip, after: usize, label: &str, cmd
     let mut made: Vec<(String, bool, usize)> = Vec::new();
     s.edit(label, |dd| {
         ensure_scene(dd)?;
-        let mut st = dd.stage.take().unwrap_or_default();
-        let mut order = full_order(dd, &st);
-        let mut at = order.iter().position(|k| *k == after_key).map_or(order.len(), |i| i + 1);
-        for (c, clipped) in clip.cards.iter().enumerate() {
-            for (n, shot) in clipped.shots.iter().enumerate() {
-                let taken = |x: &str| order.iter().any(|o| o == x) || st.shots.as_ref().is_some_and(|m| m.contains_key(x));
-                let key = new_shot_key(&taken, seed.wrapping_add(made.len() as u64));
-                let mut o = shot.clone();
-                if !here && o.base.as_ref().is_none_or(|b| !known.contains(b)) {
-                    o.base = Some("$empty".into());
+        dd.edit_stage_data(|dd, st| {
+            let mut order = full_order(dd, st);
+            let mut at = order.iter().position(|k| *k == after_key).map_or(order.len(), |i| i + 1);
+            for (c, clipped) in clip.cards.iter().enumerate() {
+                for (n, shot) in clipped.shots.iter().enumerate() {
+                    let taken = |x: &str| order.iter().any(|o| o == x) || st.shots.as_ref().is_some_and(|m| m.contains_key(x));
+                    let key = new_shot_key(&taken, seed.wrapping_add(made.len() as u64));
+                    let mut o = shot.clone();
+                    if !here && o.base.as_ref().is_none_or(|b| !known.contains(b)) {
+                        o.base = Some("$empty".into());
+                    }
+                    let same = n > 0 && o.same.unwrap_or(true);
+                    o.same = Some(same);
+                    st.shots.get_or_insert_with(Default::default).insert(key.clone(), o);
+                    order.insert(at, key.clone());
+                    at += 1;
+                    made.push((key, same, card + 1 + c));
                 }
-                let same = n > 0 && o.same.unwrap_or(true);
-                o.same = Some(same);
-                st.shots.get_or_insert_with(Default::default).insert(key.clone(), o);
-                order.insert(at, key.clone());
-                at += 1;
-                made.push((key, same, card + 1 + c));
             }
-        }
-        st.order = Some(order);
-        dd.stage = Some(st);
-        dd.touch_stage();
+            st.order = Some(order);
+            Ok(())
+        })?;
         for (c, clipped) in clip.cards.iter().enumerate() {
             let mut slide = clipped.slide.clone();
             let seed = dd.uid ^ (dd.revision << 20) ^ (c as u64) << 8;
@@ -1095,10 +1099,10 @@ fn shot_join(s: &mut Session, p: &Value) -> Result<Value> {
     let first = d.live.shots[group[0]].key.clone();
     s.edit("Join slide", |dd| {
         ensure_scene(dd)?;
-        let mut st = dd.stage.take().unwrap_or_default();
-        st.shots.get_or_insert_with(Default::default).entry(first.clone()).or_default().same = Some(true);
-        dd.stage = Some(st);
-        dd.touch_stage();
+        dd.edit_stage_data(|_, st| {
+            st.shots.get_or_insert_with(Default::default).entry(first.clone()).or_default().same = Some(true);
+            Ok(())
+        })?;
         let t = dd.text_mut()?;
         if card < t.slides.len() {
             t.slides.remove(card);
@@ -1123,19 +1127,19 @@ fn shot_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let keys = keys_of(d, &picks);
     s.edit("Delete shot", |dd| {
         ensure_scene(dd)?;
-        let mut st = dd.stage.take().unwrap_or_default();
-        let mut order = full_order(dd, &st);
-        order.retain(|k| !keys.contains(k));
-        st.order = Some(order);
-        if let Some(m) = st.shots.as_mut() {
-            for k in &keys {
-                if m.get(k).is_some_and(|o| o.base.is_some()) {
-                    m.shift_remove(k);
+        dd.edit_stage_data(|dd, st| {
+            let mut order = full_order(dd, st);
+            order.retain(|k| !keys.contains(k));
+            st.order = Some(order);
+            if let Some(m) = st.shots.as_mut() {
+                for k in &keys {
+                    if m.get(k).is_some_and(|o| o.base.is_some()) {
+                        m.shift_remove(k);
+                    }
                 }
             }
-        }
-        dd.stage = Some(st);
-        dd.touch_stage();
+            Ok(())
+        })?;
         let t = dd.text_mut()?;
         for &card in cards.iter().rev() {
             if card < t.slides.len() {
@@ -1180,18 +1184,18 @@ fn shot_move(s: &mut Session, p: &Value) -> Result<Value> {
     let end = staying.last().and_then(|&g| gs[g].last()).map(|&i| all[i].clone());
     s.edit("Move shot", |dd| {
         ensure_scene(dd)?;
-        let mut st = dd.stage.take().unwrap_or_default();
-        let mut order: Vec<String> = full_order(dd, &st).into_iter().filter(|k| !moved.contains(k)).collect();
-        let pos = match &before {
-            Some((key, _)) => order.iter().position(|k| k == key).unwrap_or(0),
-            None => end.as_ref().and_then(|e| order.iter().position(|k| k == e)).map_or(order.len(), |i| i + 1),
-        };
-        for (n, k) in moved.iter().enumerate() {
-            order.insert(pos + n, k.clone());
-        }
-        st.order = Some(order);
-        dd.stage = Some(st);
-        dd.touch_stage();
+        dd.edit_stage_data(|dd, st| {
+            let mut order: Vec<String> = full_order(dd, st).into_iter().filter(|k| !moved.contains(k)).collect();
+            let pos = match &before {
+                Some((key, _)) => order.iter().position(|k| k == key).unwrap_or(0),
+                None => end.as_ref().and_then(|e| order.iter().position(|k| k == e)).map_or(order.len(), |i| i + 1),
+            };
+            for (n, k) in moved.iter().enumerate() {
+                order.insert(pos + n, k.clone());
+            }
+            st.order = Some(order);
+            Ok(())
+        })?;
         let t = dd.text_mut()?;
         let mut taken = Vec::new();
         for &card in cards.iter().rev() {
@@ -1231,6 +1235,7 @@ fn design_camera(s: &mut Session, p: &Value) -> Result<Value> {
         Some("fly") => false,
         _ => return Err(bad("design.camera", "`move` is \"fly\" or \"cut\"")),
     };
+    s.doc()?.check_stage()?;
     if s.doc()?.stage.as_ref().is_some_and(|st| st.camera.as_deref() == Some("cut")) == cut {
         return Ok(Value::Null);
     }
@@ -1238,10 +1243,10 @@ fn design_camera(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Camera movement", |d| {
         ensure_scene(d)?;
         d.refresh_runtime()?;
-        let mut st = d.stage.take().unwrap_or_default();
-        st.camera = cut.then(|| "cut".to_owned());
-        d.stage = Some(st);
-        d.touch_stage();
+        d.edit_stage_data(|_, st| {
+            st.camera = cut.then(|| "cut".to_owned());
+            Ok(())
+        })?;
         Ok(())
     })?;
     s.push_request(Request::Reload);

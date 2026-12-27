@@ -266,7 +266,7 @@ fn text_ctx(app: &LythosApp) -> TextCtx {
     let style = sel.as_ref().and_then(|t| app.session.active()?.text.as_ref()?.slides[t.slide].blocks[t.block].style.clone()).unwrap_or_default();
     let px = sel.as_ref().and_then(|t| {
         let d = app.session.active()?;
-        let dm_w = d.stage.as_ref().and_then(|s| s.stage).map_or(1600.0, |s| s.w);
+        let dm_w = d.stage.as_ref().and_then(|s| s.stage.as_ref()).map_or(1600.0, |s| s.w);
         let stored = style.get("fontSize").and_then(|v| v.strip_suffix("vw")?.parse::<f64>().ok()).map(|vw| vw / 100.0 * dm_w);
         stored.or_else(|| d.live.rects.blocks.iter().find(|b| b.index == t.block).and_then(|b| b.font_px))
     });

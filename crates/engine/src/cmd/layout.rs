@@ -435,7 +435,7 @@ fn block_place(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some(_) => return Err(bad("block.place", "`box` is {x, y, w} or null")),
     };
-    let patch = super::SetUnset::from_params(p);
+    let patch = super::SetUnset::decode(p, "block.place")?;
     if placement.is_none() && patch.is_empty() {
         return Err(bad("block.place", "give `box`, `set` or `unset`"));
     }

@@ -3,18 +3,29 @@
 //! read, and the pages are written when the last one is in.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use lythos_engine::ShotInfo;
 use lythos_export::pdf;
 use serde_json::json;
 
 use crate::app::LythosApp;
-use crate::bridge::TextRun;
+use crate::bridge::{StageCommand, TextRun};
 use crate::stage::{PageId, PageRole, StageSize};
 
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(20);
 
-enum Pending {
+/// A live job has exactly one outstanding operation. Only Ready can start the next shot.
+enum Phase {
+    Loading {
+        expected: Vec<(String, usize)>,
+    },
+    Ready,
+    Encoding {
+        since: Instant,
+        handle: Worker,
+    },
     Settling {
         id: u64,
         shot: usize,
@@ -34,39 +45,106 @@ enum Pending {
     },
 }
 
-struct Captured {
+#[derive(Clone)]
+struct ShotPlan {
     shot: usize,
-    w: u32,
-    h: u32,
-    rgb: Vec<u8>,
-    runs: Vec<TextRun>,
+    moment: f64,
+    held: bool,
+    title: Option<String>,
 }
 
+type Worker = std::thread::JoinHandle<Result<Option<pdf::EncodedPage>, String>>;
+
 pub struct ExportJob {
-    /// The deck being exported, which may not be the one in front by the time it finishes.
-    uid: u64,
     page: PageId,
-    ready: bool,
+    phase: Phase,
     dest: PathBuf,
-    kind: usize,
     opts: crate::backstage::ExportOpts,
-    shots: Vec<usize>,
-    next: usize,
-    next_id: u64,
-    pending: Option<Pending>,
-    done: Vec<Captured>,
-    /// Shots that did not settle and are missing from the file.
-    skipped: Vec<usize>,
-    /// What the Export page says while it works and after.
+    shots: Vec<ShotPlan>,
+    pages: Vec<pdf::EncodedPage>,
+    staging: Option<Arc<tempfile::TempDir>>,
+    encoded_bytes: usize,
+    peak_rgb: usize,
+    completed: usize,
     pub status: String,
-    pub finished: bool,
     scale: f64,
     started: Instant,
 }
 
+impl ExportJob {
+    fn poll_worker(&mut self) -> Result<(), String> {
+        let Phase::Encoding { since, handle } = &self.phase else { return Ok(()) };
+        if !handle.is_finished() {
+            return if since.elapsed() > Duration::from_secs(120) { Err("Encoding timed out".into()) } else { Ok(()) };
+        }
+        let Phase::Encoding { handle, .. } = std::mem::replace(&mut self.phase, Phase::Ready) else { return Ok(()) };
+        let shot = self.shots[self.completed].shot + 1;
+        let encoded = handle
+            .join()
+            .map_err(|_| format!("Shot {shot} worker stopped unexpectedly"))?
+            .map_err(|e| format!("Shot {shot} could not be encoded. {e}"))?;
+        if let Some(page) = encoded {
+            self.encoded_bytes += page.image_bytes();
+            if self.encoded_bytes > pdf::IMAGE_BUDGET {
+                return Err("PDF images exceed 512 MiB. Reduce the resolution or quality.".into());
+            }
+            self.pages.push(page);
+        }
+        self.completed += 1;
+        self.status = format!("Encoded {} of {} shots…", self.completed, self.shots.len());
+        Ok(())
+    }
+
+    fn encode(&mut self, w: u32, h: u32, rgb: Vec<u8>, runs: Vec<TextRun>) -> Result<(), String> {
+        if !matches!(self.phase, Phase::Ready) {
+            return Err("Export worker is busy".into());
+        }
+        let plan = self.shots.get(self.completed).ok_or("No more shots to encode")?.clone();
+        let stage = self.staging.clone();
+        let scale = self.scale;
+        let quality = options(&self.opts).quality;
+        self.peak_rgb = self.peak_rgb.max(rgb.len());
+        let worker = std::thread::Builder::new()
+            .name("lythos-export".into())
+            .spawn(move || {
+                if let Some(stage) = stage {
+                    let file = std::fs::File::create_new(stage.path().join(plan.shot.to_string())).map_err(|e| e.to_string())?;
+                    let mut enc = png::Encoder::new(file, w, h);
+                    enc.set_color(png::ColorType::Rgb);
+                    enc.set_depth(png::BitDepth::Eight);
+                    let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+                    writer.write_image_data(&rgb).map_err(|e| e.to_string())?;
+                    writer.finish().map_err(|e| e.to_string())?;
+                    Ok(None)
+                } else {
+                    let runs =
+                        runs.into_iter().map(|r| pdf::Run { text: r.text, x: r.x * scale, y: r.y * scale, w: r.w * scale, h: r.h * scale }).collect();
+                    pdf::encode(&pdf::Page { width: w, height: h, rgb, runs, title: plan.title }, quality).map(Some)
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        self.phase = Phase::Encoding { since: Instant::now(), handle: worker };
+        Ok(())
+    }
+
+    fn publish(&mut self) -> Result<(), String> {
+        if self.completed != self.shots.len() || self.completed == 0 {
+            return Err("Incomplete export".into());
+        }
+        if let Some(stage) = self.staging.take() {
+            let stage = Arc::try_unwrap(stage).map_err(|_| "PNG worker is still active")?;
+            publish_pngs(stage, &self.dest, &self.shots)
+        } else {
+            let bytes = pdf::assemble(&self.pages, &options(&self.opts))?;
+            log::debug!("export: {} compressed bytes, {} PDF bytes", self.encoded_bytes, bytes.len());
+            lythos_engine::io::write_file(&self.dest.to_string_lossy(), &bytes)
+        }
+    }
+}
+
 impl LythosApp {
     pub fn export_busy(&self) -> bool {
-        self.export.as_ref().is_some_and(|j| !j.finished)
+        self.export.is_some()
     }
 
     pub fn export_status(&self) -> Option<String> {
@@ -87,8 +165,18 @@ impl LythosApp {
     /// Start exporting to `dest` with the options on the Export page.
     pub fn start_export_to(&mut self, dest: PathBuf) {
         // The page is built from the archive, so it must hold the newest text and stage edits.
-        if let Some(d) = self.session.active_mut() {
-            let _ = d.sync_models();
+        if self.export_busy() {
+            return;
+        }
+        self.export_note = None;
+        if !self.commit_burst() {
+            return;
+        }
+        if let Some(d) = self.session.active_mut()
+            && let Err(e) = d.sync_models()
+        {
+            self.toast = Some(crate::toast::Toast::error(format!("Cannot export: {e}")));
+            return;
         }
         let Some(d) = self.session.active() else { return };
         let o = self.ui.export.clone();
@@ -96,7 +184,8 @@ impl LythosApp {
         // A hidden slide is as good as deleted: it is left out unless it is the one asked for.
         let shown: Vec<usize> = (0..cards.len()).filter(|i| !crate::export_job::shot_hidden(d, *i)).collect();
         let shots: Vec<usize> = match o.range {
-            2 => vec![d.live.cur],
+            2 if d.live.cur < cards.len() => vec![d.live.cur],
+            2 => vec![],
             1 => {
                 let mut last = None;
                 shown
@@ -115,6 +204,21 @@ impl LythosApp {
             self.toast = Some(crate::toast::Toast::error("Every slide is hidden, so there is nothing to export."));
             return;
         }
+        let shots = shots
+            .into_iter()
+            .map(|shot| ShotPlan { shot, moment: moment(d, shot, o.moment), held: shot_held(d, shot), title: card_title(d, shot) })
+            .collect();
+        let staging = if o.kind == 0 {
+            None
+        } else {
+            match tempfile::Builder::new().prefix(".lythos-export-").tempdir_in(parent_dir(&dest)) {
+                Ok(dir) => Some(Arc::new(dir)),
+                Err(e) => {
+                    self.toast = Some(crate::toast::Toast::error(format!("Cannot stage images: {e}")));
+                    return;
+                }
+            }
+        };
         let own = crate::app::stage_size(d);
         let (res_w, _) = crate::backstage::resolution(o.resolution);
         let scale = f64::from(res_w) / f64::from(own.w.max(1));
@@ -128,84 +232,113 @@ impl LythosApp {
             }
         };
         self.export = Some(ExportJob {
-            uid,
             page,
-            ready: false,
+            phase: Phase::Loading { expected: d.live.shots.iter().map(|s| (s.key.clone(), s.card)).collect() },
             dest,
-            kind: o.kind,
+
             opts: o,
             shots,
-            next: 0,
-            next_id: 0,
-            pending: None,
-            done: Vec::new(),
-            skipped: Vec::new(),
+            pages: Vec::new(),
+            staging,
+            completed: 0,
+            encoded_bytes: 0,
+            peak_rgb: 0,
             status: "Starting the export page…".into(),
-            finished: false,
+
             scale,
             started: Instant::now(),
         });
     }
 
-    pub(crate) fn export_ready(&mut self, page: PageId) {
-        if let Some(j) = self.export.as_mut().filter(|j| j.page == page) {
-            j.ready = true;
-            let (controls, progress) = (j.opts.deck_controls, j.opts.deck_controls);
-            self.stage.send(page, &json!({ "op": "deck.ui", "controls": controls, "progress": progress, "click": true }));
+    pub(crate) fn export_ready(&mut self, page: PageId, shots: &[ShotInfo]) {
+        let Some(j) = self.export.as_mut().filter(|j| j.page == page) else { return };
+        let Phase::Loading { expected } = &j.phase else { return };
+        // Validate the full order, including hidden and shared cards. A missing shot
+        // would otherwise let the player clamp a settle request to a different frame.
+        if !expected.iter().map(|(key, card)| (key, *card)).eq(shots.iter().map(|s| (&s.key, s.card))) {
+            self.stop_export("Export failed. The page loaded a different shot list. Reload the deck and try again.".into());
+            return;
         }
+        j.phase = Phase::Ready;
+        let controls = j.opts.deck_controls;
+        self.stage.send(page, &json!({ "op": "deck.ui", "controls": controls, "progress": controls, "click": true }));
     }
 
     pub(crate) fn export_settled(&mut self, page: PageId, id: u64, texts: Vec<TextRun>) {
         let Some(j) = self.export.as_mut().filter(|j| j.page == page) else { return };
-        let Some(Pending::Settling { id: want, shot, .. }) = &j.pending else { return };
+        let Phase::Settling { id: want, shot, .. } = &j.phase else { return };
         if *want != id {
             return;
         }
         let shot = *shot;
         let mut generation = 0;
         self.stage.with_frame(page, &mut |f| generation = f.generation);
-        if let Some(j) = self.export.as_mut() {
-            let (uid, shot_now) = (j.uid, shot);
-            let held = self.session.document(uid).is_some_and(|d| shot_held(d, shot_now));
-            if let Some(j) = self.export.as_mut() {
-                j.pending =
-                    Some(Pending::Capturing { id, shot, min_generation: generation + 2, runs: texts, since: Instant::now(), held, last: None });
-            }
+        let held = j.shots[j.completed].held;
+        j.phase = Phase::Capturing { id, shot, min_generation: generation.saturating_add(2), runs: texts, since: Instant::now(), held, last: None };
+    }
+
+    pub fn cancel_export(&mut self) {
+        self.stop_export("Export canceled.".into());
+    }
+
+    pub(crate) fn export_error(&mut self, page: PageId, message: &str) {
+        if self.export.as_ref().is_some_and(|job| job.page == page) {
+            self.stop_export(format!("Export failed: {message}"));
+        }
+    }
+
+    fn stop_export(&mut self, why: String) {
+        if let Some(job) = self.export.take() {
+            self.stage.close(job.page);
+            self.export_note = Some(why.clone());
+            self.toast = Some(crate::toast::Toast::error(why));
         }
     }
 
     /// Move the export along: settle the next shot, or read a finished frame.
     pub fn export_pump(&mut self, ctx: &egui::Context) {
         let Some(job) = self.export.as_mut() else { return };
-        if job.finished {
+        ctx.request_repaint_after(Duration::from_millis(30));
+        if matches!(job.phase, Phase::Loading { .. }) {
+            if job.started.elapsed() > SETTLE_TIMEOUT {
+                self.stop_export("Export page did not load in time.".into());
+            }
             return;
         }
-        ctx.request_repaint_after(Duration::from_millis(30));
-        if !job.ready {
+        if let Err(e) = job.poll_worker() {
+            self.stop_export(format!("Export failed: {e}"));
+            return;
+        }
+        if matches!(job.phase, Phase::Encoding { .. }) {
             return;
         }
         let page = job.page;
-        match &job.pending {
-            Some(Pending::Settling { since, shot, .. }) if since.elapsed() > SETTLE_TIMEOUT => {
-                job.status = format!("Shot {} did not settle in time and was left out.", shot + 1);
-                job.skipped.push(*shot + 1);
-                job.pending = None;
+        match &job.phase {
+            Phase::Settling { since, shot, .. } | Phase::Capturing { since, shot, .. } if since.elapsed() > SETTLE_TIMEOUT => {
+                let why = format!("Export failed. Shot {} did not deliver a fresh frame in time.", shot + 1);
+                self.stop_export(why);
+                return;
             }
-            Some(Pending::Capturing { id, shot, min_generation, runs, since, held, last }) => {
+            Phase::Capturing { id, shot, min_generation, runs, since, held, last } => {
                 let (id, shot, min, runs, since, held, last) = (*id, *shot, *min_generation, runs.clone(), *since, *held, *last);
                 let mut grabbed = None;
                 let mut seen = None;
                 let delay = std::env::var("LYTHOS_EXPORT_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
                 let waited = since.elapsed();
                 self.stage.with_frame(page, &mut |f| {
-                    if f.generation >= min && waited >= Duration::from_millis(delay) && (shows_mark(f.bgra, f.w, id) || waited > MARK_CAP) {
+                    if f.generation >= min
+                        && waited >= Duration::from_millis(delay)
+                        && shows_mark(f.bgra, f.w, id)
+                        && u64::from(f.w) * u64::from(f.h) == (f.bgra.len() / 4) as u64
+                        && f.bgra.len().is_multiple_of(4)
+                    {
                         let h = frame_hash(f.bgra);
                         seen = Some(h);
                         let steady = last.is_some_and(|(l, at)| l == h && at.elapsed() >= STABLE);
-                        if held && !steady && waited < HELD_CAP {
+                        if held && !steady {
                             return;
                         }
-                        let mut rgb = Vec::with_capacity((f.w * f.h * 3) as usize);
+                        let mut rgb = Vec::with_capacity(f.bgra.len() / 4 * 3);
                         for px in f.bgra.as_chunks::<4>().0 {
                             rgb.extend_from_slice(&[px[2], px[1], px[0]]);
                         }
@@ -215,8 +348,8 @@ impl LythosApp {
                 });
                 if grabbed.is_none() {
                     // Keep the first time this exact picture was seen; a different one starts over.
-                    let slot = self.export.as_mut().and_then(|j| match j.pending.as_mut() {
-                        Some(Pending::Capturing { last, .. }) => Some(last),
+                    let slot = self.export.as_mut().and_then(|j| match &mut j.phase {
+                        Phase::Capturing { last, .. } => Some(last),
                         _ => None,
                     });
                     if let (Some(h), Some(last)) = (seen, slot)
@@ -227,26 +360,21 @@ impl LythosApp {
                 }
                 if let (Some((w, h, rgb)), Some(job)) = (grabbed, self.export.as_mut()) {
                     log::debug!("export: shot {shot} captured {:.2} s into the export", job.started.elapsed().as_secs_f32());
-                    job.done.push(Captured { shot, w, h, rgb, runs });
-                    job.pending = None;
-                    job.status = format!("Exported {} of {} shots…", job.done.len(), job.shots.len());
+                    job.phase = Phase::Ready;
+                    if let Err(e) = job.encode(w, h, rgb, runs) {
+                        self.stop_export(format!("Could not encode shot {}: {e}", shot + 1));
+                    }
+                    return;
                 }
             }
             _ => {}
         }
         let Some(job) = self.export.as_mut() else { return };
-        if job.pending.is_none() {
-            if let Some(&shot) = job.shots.get(job.next) {
-                job.next += 1;
-                job.next_id += 1;
-                let id = job.next_id;
-                let uid = job.uid;
-                let mode = job.opts.moment;
-                let t = self.session.document(uid).map_or(7.0, |d| moment(d, shot, mode));
-                self.stage.send(page, &json!({ "op": "settle", "id": id, "shot": shot, "t": t }));
-                if let Some(job) = self.export.as_mut() {
-                    job.pending = Some(Pending::Settling { id, shot, since: Instant::now() });
-                }
+        if matches!(job.phase, Phase::Ready) {
+            if let Some(plan) = job.shots.get(job.completed) {
+                let id = job.completed as u64 + 1;
+                self.stage.send(page, &StageCommand::Settle { id, shot: plan.shot, t: plan.moment }.wire());
+                job.phase = Phase::Settling { id, shot: plan.shot, since: Instant::now() };
             } else {
                 self.finish_export();
             }
@@ -256,34 +384,18 @@ impl LythosApp {
     fn finish_export(&mut self) {
         let Some(mut job) = self.export.take() else { return };
         self.stage.close(job.page);
-        let doc = self.session.document(job.uid);
-        let titles: Vec<Option<String>> = job.done.iter().map(|c| doc.and_then(|d| card_title(d, c.shot))).collect();
-        let t_build = Instant::now();
-        let result = if job.done.is_empty() {
-            Err("no slide could be drawn, so nothing was written".to_owned())
-        } else if job.kind == 0 {
-            write_pdf(&mut job, &titles)
-        } else {
-            write_pngs(&job)
-        };
+        let result = job.publish();
         let took = job.started.elapsed().as_secs_f32();
-        log::debug!("export: total {took:.1} s (the file took {:.1} s to build)", t_build.elapsed().as_secs_f32());
+        log::debug!("export: total {took:.1} s, peak {} owned RGB bytes", job.peak_rgb);
+        let failed = result.is_err();
         let status = match result {
-            Ok(n) => {
-                let left_out = if job.skipped.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " Left out because they did not draw: slide {}.",
-                        job.skipped.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
-                    )
-                };
-                format!("Wrote {n} {} to {} in {took:.1} s.{left_out}", if job.kind == 0 { "pages" } else { "images" }, job.dest.display())
+            Ok(()) => {
+                format!("Wrote {} {} to {} in {took:.1} s.", job.completed, if job.opts.kind == 0 { "pages" } else { "images" }, job.dest.display())
             }
             Err(e) => format!("The export failed: {e}"),
         };
-        self.toast = Some(crate::toast::Toast::info(status.clone()));
-        self.export = Some(ExportJob { status, finished: true, done: Vec::new(), ..job });
+        self.toast = Some(if failed { crate::toast::Toast::error(status.clone()) } else { crate::toast::Toast::info(status.clone()) });
+        self.export_note = Some(status);
     }
 }
 
@@ -300,12 +412,8 @@ pub(crate) fn nearest_visible(d: &lythos_engine::DocState, from: usize) -> usize
     (from..n).chain((0..from.min(n)).rev()).find(|i| !shot_hidden(d, *i)).unwrap_or(from)
 }
 
-/// How long a held shot's picture must stay the same before it is taken, and the longest wait.
+/// How long a held shot's picture must stay the same before it is taken.
 const STABLE: Duration = Duration::from_millis(150);
-const HELD_CAP: Duration = Duration::from_millis(2500);
-
-/// Longest to wait for the frame that shows the page's settle mark before taking what there is.
-const MARK_CAP: Duration = Duration::from_millis(3000);
 
 /// The colour the page paints in the corner for settle `id`.
 fn mark_colour(id: u64) -> [u8; 3] {
@@ -376,7 +484,7 @@ fn moment(d: &lythos_engine::DocState, shot: usize, mode: usize) -> f64 {
     let ov = d.stage.as_ref().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(&key));
     let poster = ov.and_then(|o| o.poster).or_else(|| d.live.shots.get(shot).map(|s| s.poster)).unwrap_or(7.0);
     match mode {
-        1 => ov.and_then(|o| o.t_max.flatten()).or_else(|| d.live.shots.get(shot).and_then(|s| s.t_max)).unwrap_or(poster.max(12.0)),
+        1 => ov.and_then(|o| o.t_max).unwrap_or_else(|| d.live.shots.get(shot).and_then(|s| s.t_max)).unwrap_or(poster.max(12.0)),
         2 => 5.0,
         _ => poster,
     }
@@ -399,46 +507,58 @@ fn card_title(d: &lythos_engine::DocState, shot: usize) -> Option<String> {
     Some(out.replace("&amp;", "&"))
 }
 
-fn write_pdf(job: &mut ExportJob, titles: &[Option<String>]) -> Result<usize, String> {
-    let o = &job.opts;
-    let scale = job.scale;
-    let pages: Vec<pdf::Page> = job
-        .done
-        .iter_mut()
-        .zip(titles)
-        .map(|(c, title)| pdf::Page {
-            width: c.w,
-            height: c.h,
-            rgb: std::mem::take(&mut c.rgb),
-            runs: c.runs.iter().map(|r| pdf::Run { text: r.text.clone(), x: r.x * scale, y: r.y * scale, w: r.w * scale, h: r.h * scale }).collect(),
-            title: title.clone(),
-        })
-        .collect();
-    let opts = pdf::Options {
+fn options(o: &crate::backstage::ExportOpts) -> pdf::Options {
+    pdf::Options {
         quality: [pdf::Quality::Jpeg(80), pdf::Quality::Jpeg(90), pdf::Quality::Jpeg(95), pdf::Quality::Lossless][o.quality.min(3)],
         page_size: [pdf::PageSize::Stage, pdf::PageSize::A4, pdf::PageSize::Letter][o.page_size.min(2)],
         text_layer: o.text_layer,
         bookmarks: o.bookmarks,
         page_numbers: o.page_numbers,
-    };
-    let bytes = pdf::build(&pages, &opts);
-    lythos_engine::io::write_file(&job.dest.to_string_lossy(), &bytes)?;
-    Ok(pages.len())
+    }
 }
 
-fn write_pngs(job: &ExportJob) -> Result<usize, String> {
-    let stem = job.dest.file_stem().map_or_else(|| "shot".to_owned(), |s| s.to_string_lossy().into_owned());
-    let dir = job.dest.parent().map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
-    for c in &job.done {
-        let path = dir.join(format!("{stem}-{:03}.png", c.shot + 1));
-        let mut bytes = Vec::new();
-        let mut enc = png::Encoder::new(&mut bytes, c.w, c.h);
-        enc.set_color(png::ColorType::Rgb);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header().and_then(|mut w| w.write_image_data(&c.rgb)).map_err(|e| e.to_string())?;
-        lythos_engine::io::write_file(&path.to_string_lossy(), &bytes)?;
+fn parent_dir(dest: &Path) -> &Path {
+    dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
+}
+
+/// Publish only after all PNGs are complete. Existing images are moved to the
+/// same-filesystem staging directory until the entire batch has succeeded.
+fn publish_pngs(stage: tempfile::TempDir, dest: &Path, shots: &[ShotPlan]) -> Result<(), String> {
+    let stem = dest.file_stem().unwrap_or_default().to_string_lossy();
+    let mut changes = Vec::new();
+    let publish = (|| -> std::io::Result<()> {
+        for plan in shots {
+            let path = parent_dir(dest).join(format!("{stem}-{:03}.png", plan.shot + 1));
+            let backup = if path.try_exists()? {
+                if !path.symlink_metadata()?.is_file() {
+                    return Err(std::io::Error::other(format!("{} is not a regular file", path.display())));
+                }
+                let old = stage.path().join(format!("original-{}", plan.shot));
+                std::fs::rename(&path, &old)?;
+                Some(old)
+            } else {
+                None
+            };
+            changes.push((path.clone(), backup));
+            std::fs::rename(stage.path().join(plan.shot.to_string()), path)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = publish {
+        let mut failed = false;
+        for (path, backup) in changes.into_iter().rev() {
+            if let Some(old) = backup {
+                failed |= std::fs::rename(old, path).is_err();
+            } else if path.exists() {
+                failed |= std::fs::remove_file(path).is_err();
+            }
+        }
+        if failed {
+            return Err(format!("{e}. Some originals could not be restored. Check {}", stage.keep().display()));
+        }
+        return Err(e.to_string());
     }
-    Ok(job.done.len())
+    Ok(())
 }
 
 impl LythosApp {
@@ -485,6 +605,179 @@ impl LythosApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn exporting(dest: &Path) -> LythosApp {
+        let mut app = LythosApp::new(Box::new(crate::NullStage::default()), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("block.text", json!({"slide":0,"block":0,"html":"Original title"})).unwrap();
+        let uid = app.session.doc().unwrap().uid;
+        app.session.stage_ready(uid, vec![lythos_engine::ShotInfo { key: "intro".into(), poster: 7.0, ..Default::default() }], 3, vec![]);
+        app.ui.export.resolution = 0;
+        app.start_export_to(dest.into());
+        assert!(app.export_busy());
+        app
+    }
+
+    #[test]
+    fn export_rejects_missing_changed_or_regrouped_shots_before_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("deck.pdf");
+        std::fs::write(&dest, b"original").unwrap();
+        for shots in [
+            vec![],
+            vec![ShotInfo { key: "other".into(), ..Default::default() }],
+            vec![ShotInfo { key: "intro".into(), card: 1, ..Default::default() }],
+        ] {
+            let mut app = exporting(&dest);
+            let page = app.export.as_ref().unwrap().page;
+            app.export_ready(page, &shots);
+            assert!(!app.export_busy());
+            assert!(app.export_status().unwrap().contains("different shot list"));
+            assert_eq!(std::fs::read(&dest).unwrap(), b"original");
+        }
+    }
+
+    #[test]
+    fn only_the_matching_page_and_first_settle_can_advance_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = exporting(&dir.path().join("deck.pdf"));
+        let page = app.export.as_ref().unwrap().page;
+        app.export_settled(page, 1, vec![]);
+        assert!(matches!(app.export.as_ref().unwrap().phase, Phase::Loading { .. }));
+        app.export_ready(page, &[ShotInfo { key: "intro".into(), ..Default::default() }]);
+        app.export_pump(&egui::Context::default());
+        app.export_settled(page, 2, vec![]);
+        app.export_ready(page, &[ShotInfo { key: "intro".into(), ..Default::default() }]);
+        assert!(matches!(app.export.as_ref().unwrap().phase, Phase::Settling { id: 1, .. }));
+        app.export_settled(page, 1, words("first"));
+        app.export_settled(page, 1, words("late"));
+        app.export_ready(page, &[ShotInfo { key: "intro".into(), ..Default::default() }]);
+        assert!(matches!(&app.export.as_ref().unwrap().phase, Phase::Capturing { runs,.. } if runs[0].text == "first"));
+        app.cancel_export();
+        app.export_settled(page, 1, vec![]);
+        assert!(!app.export_busy());
+    }
+
+    fn drain_worker(job: &mut ExportJob) {
+        while matches!(job.phase, Phase::Encoding { .. }) {
+            job.poll_worker().unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn words(text: &str) -> Vec<TextRun> {
+        vec![TextRun { text: text.into(), x: 1., y: 2., w: 8., h: 4. }]
+    }
+
+    #[test]
+    fn export_stays_on_the_original_revision_through_edits_and_tab_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("deck.pdf");
+        let mut app = exporting(&dest);
+        app.run("block.text", json!({"slide":0,"block":0,"html":"Changed title"})).unwrap();
+        app.run("file.new", json!({})).unwrap();
+        app.ui.export.bookmarks = false;
+        let job = app.export.as_mut().unwrap();
+        job.phase = Phase::Ready;
+        job.encode(16, 9, vec![23; 16 * 9 * 3], words("Searchable")).unwrap();
+        assert!(job.encode(16, 9, vec![], vec![]).is_err());
+        drain_worker(job);
+        app.finish_export();
+        let bytes = std::fs::read(&dest).unwrap();
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert!(pdf.contains("/Count 1") && pdf.contains("/Outlines") && pdf.contains("(Searchable)"));
+        assert!(pdf.contains("(Original title)") && !pdf.contains("Changed title"));
+    }
+
+    #[test]
+    fn a_failed_or_canceled_job_never_replaces_existing_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("deck.pdf");
+        std::fs::write(&dest, b"original").unwrap();
+        let mut app = exporting(&dest);
+        let ctx = egui::Context::default();
+        let expired = Instant::now() - SETTLE_TIMEOUT;
+        let mut old = None;
+        for case in ["load", "settle", "capture", "encoder", "panic", "cancel", "renderer"] {
+            if !app.export_busy() {
+                app.start_export_to(dest.clone());
+            }
+            if let Some(page) = old {
+                app.export_ready(page, &[ShotInfo { key: "intro".into(), ..Default::default() }]);
+                app.export_settled(page, 1, vec![]);
+                app.export_error(page, "late");
+            }
+            let job = app.export.as_mut().unwrap();
+            assert!(matches!(job.phase, Phase::Loading { .. }));
+            old = Some(job.page);
+            if case != "load" {
+                job.phase = Phase::Ready;
+            }
+            match case {
+                "load" => job.started = expired,
+                "settle" => job.phase = Phase::Settling { id: 1, shot: 0, since: expired },
+                "capture" => job.phase = Phase::Capturing { id: 1, shot: 0, min_generation: 2, runs: vec![], since: expired, held: true, last: None },
+                "encoder" => job.encode(16, 9, vec![], vec![]).unwrap(),
+                "panic" => job.phase = Phase::Encoding { since: Instant::now(), handle: std::thread::spawn(|| panic!("worker fault")) },
+                "cancel" => {
+                    job.encode(16, 9, vec![0; 16 * 9 * 3], vec![]).unwrap();
+                    app.cancel_export();
+                }
+                _ => app.export_error(old.unwrap(), "renderer stopped"),
+            }
+            let start = Instant::now();
+            while app.export_busy() && start.elapsed() < Duration::from_secs(3) {
+                app.export_pump(&ctx);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(!app.export_busy(), "{case}");
+            let status = app.export_status().unwrap();
+            assert!(!status.contains("Wrote"), "{case}");
+            if matches!(case, "encoder" | "panic") {
+                assert!(status.contains("Shot 1"), "{status}");
+            }
+            assert_eq!(std::fs::read(&dest).unwrap(), b"original", "{case}");
+        }
+    }
+
+    #[test]
+    fn failure_publishing_a_later_png_restores_earlier_destinations() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("deck.png");
+        let first = dir.path().join("deck-001.png");
+        std::fs::write(&first, b"original").unwrap();
+        let stage = tempfile::tempdir_in(dir.path()).unwrap();
+        std::fs::write(stage.path().join("0"), b"new").unwrap();
+        let shots = [0, 1].map(|shot| ShotPlan { shot, moment: 1., held: false, title: None });
+        assert!(publish_pngs(stage, &dest, &shots).is_err());
+        assert_eq!(std::fs::read(first).unwrap(), b"original");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    #[ignore = "4K encoder and PDF memory benchmark, run alone with --nocapture"]
+    fn four_k_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = exporting(&dir.path().join("deck.pdf"));
+        let job = app.export.as_mut().unwrap();
+        job.phase = Phase::Ready;
+        let n = std::env::var("LYTHOS_BENCH_SHOTS").unwrap_or_else(|_| "100".into()).parse::<usize>().unwrap();
+        job.shots = (0..n).map(|shot| ShotPlan { shot, moment: 1., held: false, title: Some(format!("Page {shot}")) }).collect();
+        let start = Instant::now();
+        for i in 0..n {
+            job.encode(3840, 2160, vec![i as u8; 3840 * 2160 * 3], words(&format!("Line {i}"))).unwrap();
+            drain_worker(job);
+        }
+        assert_eq!(job.peak_rgb, 24_883_200);
+        let bytes = pdf::assemble(&job.pages, &options(&job.opts)).unwrap();
+        eprintln!("{n} shots, {} RGB, {} compressed, {} final bytes in {:?}", job.peak_rgb, job.encoded_bytes, bytes.len(), start.elapsed());
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert!(pdf.contains(&format!("/Count {n}")));
+        let mut rest = pdf.as_ref();
+        for i in 0..n {
+            rest = rest.split_once(&format!("(Line {i})")).unwrap().1;
+        }
+    }
 
     #[test]
     fn the_settle_mark_is_recognised_and_wiped_from_the_picture() {

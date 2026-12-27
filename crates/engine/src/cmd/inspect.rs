@@ -53,6 +53,7 @@ fn deck(s: &mut Session, _: &Value) -> Result<Value> {
     d.sync_models()?;
     Ok(json!({
         "title": d.title(),
+        "stageError": d.stage_error,
         "path": d.path,
         "imported": d.imported,
         "level": d.level as u8,

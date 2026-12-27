@@ -65,7 +65,15 @@ pub fn standalone(archive: &Archive) -> Result<Vec<u8>, String> {
         let name = serde_json::to_string(path).map_err(|e| e.to_string())?.replace('<', "\\u003c");
         head.push_str(&format!("{name}:{{\"t\":\"{}\",\"b\":\"", mime(path)));
         STANDARD.encode_string(bytes, &mut head);
-        head.push_str("\"}");
+        head.push('"');
+        if path == "app.js"
+            && let Ok(js) = std::str::from_utf8(bytes)
+            && let Some(hooks) = lythos_model::engine_hooks(js)
+        {
+            head.push_str(r#","hooks":"#);
+            head.push_str(&serde_json::to_string(&hooks).map_err(|e| e.to_string())?.replace('<', "\\u003c"));
+        }
+        head.push('}');
     }
     head.push_str("}</script><script>");
     head.push_str(SHIM);

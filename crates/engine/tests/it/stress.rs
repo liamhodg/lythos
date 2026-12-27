@@ -539,3 +539,67 @@ fn a_batch_of_file_changes_is_one_undo_step_and_all_or_nothing() {
     assert_eq!(state_of(&s), mid, "a failing batch changes nothing");
     assert!(s.execute("archive.apply", &json!({ "files": [{ "member": "index.html", "remove": true }] })).is_err());
 }
+
+/// A tiny independent text/history model. The seed and step identify the failing
+/// prefix, and the short trace makes it easy to turn that prefix into a fixture.
+#[test]
+fn seeded_text_history_matches_the_reference_model() {
+    let steps = std::env::var("LYTHOS_SEQUENCE_STEPS").ok().and_then(|n| n.parse::<usize>().ok()).unwrap_or(80).min(10_000);
+    for seed in [0x739f, 0xf16e, 0xace1] {
+        let mut rng = Rng(seed);
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let mut text = s.block(0, 0).unwrap().title.clone().unwrap();
+        let (mut undo, mut redo) = (Vec::new(), Vec::new());
+        let mut trace = std::collections::VecDeque::new();
+        for i in 0..steps {
+            let op = rng.below(6);
+            if trace.len() == 10 {
+                trace.pop_front();
+            }
+            trace.push_back(op);
+            let context = format!("seed {seed:#x}, step {i}, recent {trace:?}");
+            match op {
+                0 if !undo.is_empty() => {
+                    s.execute("edit.undo", &json!({})).unwrap();
+                    redo.push(text);
+                    text = undo.pop().unwrap();
+                }
+                1 if !redo.is_empty() => {
+                    s.execute("edit.redo", &json!({})).unwrap();
+                    undo.push(text);
+                    text = redo.pop().unwrap();
+                }
+                2 | 3 => {
+                    let before = super::observe(&s);
+                    let result = if op == 2 {
+                        s.execute("block.text", &json!({"target":{"slide":0,"block":777},"html":text}))
+                    } else {
+                        s.execute("archive.apply", &json!({"files":[{"member":"temporary"},{"member":"index.html","remove":true}]}))
+                    };
+                    assert!(result.is_err(), "{context}");
+                    assert_eq!(super::observe(&s), before, "{context}");
+                }
+                _ => {
+                    undo.push(text);
+                    if undo.len() > lythos_engine::UNDO_LIMIT {
+                        undo.remove(0);
+                    }
+                    redo.clear();
+                    text = format!("Édit {i} – {}", rng.next());
+                    s.execute("block.text", &json!({"slide":0,"block":0,"html":text})).unwrap();
+                }
+            }
+            let h = &s.doc().unwrap().history;
+            assert_eq!(s.block(0, 0).unwrap().title.as_ref(), Some(&text), "{context}");
+            assert_eq!((h.undo.len(), h.redo.len()), (undo.len(), redo.len()), "{context}");
+            s.take_requests();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sequence.lys");
+        s.execute("file.save_as", &json!({"path":path})).unwrap();
+        let mut again = Session::new();
+        again.execute("file.open", &json!({"path":path})).unwrap();
+        assert_eq!(again.block(0, 0).unwrap().title.as_ref(), Some(&text), "seed {seed:#x}");
+    }
+}

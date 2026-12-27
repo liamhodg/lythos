@@ -7,14 +7,15 @@
 //! build and run their full test suites headlessly).
 //!
 //! Every user-visible mutation — whether triggered by the egui ribbon, keyboard shortcuts, macOS
-//! native menus, CLI subcommands, or either MCP server — flows through [`Session::execute`]:
+//! native menus, CLI subcommands, or either MCP server — uses the same registry through [`Session::execute`] or [`Session::execute_typed`].
 //!
 //! ```text
 //! Caller (UI / CLI / MCP)
-//!   └─▶ Session::execute(id, params)
+//!   └─▶ Session::dispatch (JSON or typed input)
 //!         ├─ Validate CommandSpec::enabled
-//!         ├─ Snapshot DocState onto undo stack (O(1) via Archive Bytes)
+//!         ├─ Snapshot the archive map and paths, sharing member payloads via Bytes
 //!         ├─ Mutate Archive / DeckText / StageData via cmd::*
+//!         ├─ Synchronize dirty models and publish history for accepted edits
 //!         └─ Queue Vec<Request> for stage synchronization
 //! ```
 //!
@@ -29,6 +30,8 @@
 #![forbid(unsafe_code)]
 
 pub mod camera;
+mod identity;
+pub use identity::{BlockId, BlockIndex, DocumentId, Revision, ShotId, ShotIndex, SlideId, SlideIndex};
 pub mod cmd;
 pub mod file_access;
 pub mod guard;
@@ -61,17 +64,36 @@ pub enum EngineError {
     Other(String),
     #[error("internal error in `{0}` (the deck was kept as it was): {1}")]
     Internal(String, String),
+    #[error(transparent)]
+    Archive(#[from] lythos_archive::ArchiveError),
+    #[error(transparent)]
+    Model(#[from] lythos_model::ModelError),
+    #[error("{0}. Repair or replace stage.json before editing the scene.")]
+    InvalidStage(String),
+    #[error("The document or revision changed. Review the new contents and retry.")]
+    Stale,
+    #[error("This file was changed by another program since it was opened here")]
+    DiskConflict,
+    #[error("the proposed text failed the editability checks")]
+    Refused(Vec<String>),
 }
 
-impl From<lythos_archive::ArchiveError> for EngineError {
-    fn from(e: lythos_archive::ArchiveError) -> Self {
-        EngineError::Other(e.to_string())
-    }
-}
-
-impl From<lythos_model::ModelError> for EngineError {
-    fn from(e: lythos_model::ModelError) -> Self {
-        EngineError::Other(e.to_string())
+impl EngineError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownCommand(_) => "unknown_command",
+            Self::Disabled(..) => "disabled",
+            Self::BadParams { .. } => "bad_input",
+            Self::NoDocument => "no_document",
+            Self::Archive(archive::ArchiveError::Io { .. }) => "io",
+            Self::Archive(_) => "archive",
+            Self::Model(_) | Self::InvalidStage(_) => "malformed_member",
+            Self::Stale => "stale_revision",
+            Self::DiskConflict => "disk_conflict",
+            Self::Refused(_) => "edit_refused",
+            Self::Internal(..) => "internal",
+            Self::Other(_) => "other",
+        }
     }
 }
 
@@ -265,14 +287,8 @@ pub struct Snapshot {
 /// Bytes of `a` that `b` does not share: members that are absent from `b` or whose buffer is not
 /// the same allocation. This is what keeping `a` alongside `b` actually costs.
 pub fn unshared_bytes(a: &Archive, b: &Archive) -> u64 {
-    retained_bytes(a, b, |_| false)
-}
-
-// Pending model writes still share the old bytes until the next sync.
-fn retained_bytes(before: &Archive, after: &Archive, pending: impl Fn(&str) -> bool) -> u64 {
-    before
-        .iter()
-        .filter(|(path, entry)| pending(path) || after.get(path).is_none_or(|other| !std::ptr::eq(entry.bytes.as_ref(), other.bytes.as_ref())))
+    a.iter()
+        .filter(|(path, entry)| b.get(path).is_none_or(|other| !std::ptr::eq(entry.bytes.as_ref(), other.bytes.as_ref())))
         .map(|(_, entry)| entry.bytes.len() as u64)
         .sum()
 }
@@ -330,6 +346,8 @@ pub struct DocState {
     pub text: Option<DeckText>,
     /// The parsed `stage.json`, if the deck has overrides.
     pub stage: Option<StageData>,
+    /// A missing stage has neither data nor a diagnostic. Invalid bytes stay in the archive.
+    pub stage_error: Option<String>,
     /// Why `text.json` could not be used, with line and column.
     pub text_error: Option<String>,
     pub level: Level,
@@ -401,6 +419,7 @@ impl DocState {
             archive,
             text: None,
             stage: None,
+            stage_error: None,
             text_error: None,
             level: Level::PlayOnly,
             level_note: None,
@@ -443,7 +462,16 @@ impl DocState {
             Some(Err(e)) => (None, Some(e.to_string())),
             None => (None, None),
         };
-        self.stage = self.member_str("stage.json").and_then(|s| StageData::parse(s).ok());
+        (self.stage, self.stage_error) = match self.archive.get("stage.json") {
+            None => (None, None),
+            Some(entry) => match std::str::from_utf8(&entry.bytes) {
+                Err(e) => (None, Some(format!("stage.json is not UTF-8: {e}"))),
+                Ok(src) => match StageData::parse(src) {
+                    Ok(stage) => (Some(stage), None),
+                    Err(e) => (None, Some(e.to_string())),
+                },
+            },
+        };
         self.level = self.archive_level();
         self.level_note = None;
         self.text_dirty = false;
@@ -563,16 +591,32 @@ impl DocState {
 
     /// Give the page and the editor's stage one of [`PAGE_SIZES`].
     pub(crate) fn set_page_size(&mut self, i: usize) -> Result<()> {
+        self.check_stage()?;
         let mut html = self.member_str("index.html").ok_or_else(|| EngineError::Other("the deck has no index.html".into()))?.to_owned();
         let (from, to) = size_span(&html).ok_or_else(|| EngineError::Other("this deck's page size is set by its own files".into()))?;
         let (_, w, h, stage_w) = PAGE_SIZES[i];
         html.replace_range(from..to, &format!("{w}x{h}"));
         self.archive.set("index.html", html.into_bytes(), now_secs())?;
-        let mut st = self.stage.take().unwrap_or_default();
-        // The first shape is the stage's own default, so it is not written down.
-        st.stage = (i != 0).then_some(lythos_model::StageSize { w: stage_w, h: 900.0 });
-        self.stage = Some(st);
-        self.touch_stage();
+        self.edit_stage_data(|_, st| {
+            let extra = st.stage.take().map(|size| size.extra).unwrap_or_default();
+            st.stage = (i != 0 || !extra.is_empty()).then_some(lythos_model::StageSize { w: stage_w, h: 900.0, extra });
+            Ok(())
+        })
+    }
+
+    fn check_stage(&self) -> Result<()> {
+        if let Some(error) = &self.stage_error {
+            return Err(EngineError::InvalidStage(error.clone()));
+        }
+        Ok(())
+    }
+
+    fn edit_stage_data(&mut self, edit: impl FnOnce(&Self, &mut StageData) -> Result<()>) -> Result<()> {
+        self.check_stage()?;
+        let mut stage = self.stage.clone().unwrap_or_default();
+        edit(self, &mut stage)?;
+        self.stage = Some(stage);
+        self.stage_dirty = true;
         Ok(())
     }
 
@@ -592,33 +636,37 @@ impl DocState {
         self.text_dirty = true;
     }
 
-    pub fn touch_stage(&mut self) {
-        self.stage_dirty = true;
-    }
-
-    /// Write the parsed models back into the archive (lazily: on save, for File > Info and when the
-    /// stage requests the file). An empty `stage.json` is removed.
+    /// Write the parsed models back into the archive.
+    /// An empty `stage.json` is removed.
     pub fn sync_models(&mut self) -> Result<()> {
+        if !self.text_dirty && !self.stage_dirty {
+            return Ok(());
+        }
+        // Publish together, including when a size limit or encoding error rejects the second model.
         let now = now_secs();
-        if self.text_dirty {
-            if let Some(t) = &self.text {
-                self.archive.set("text.json", t.to_json().into_bytes(), now)?;
-            }
-            self.text_dirty = false;
+        let mut archive = self.archive.clone();
+        if self.text_dirty
+            && let Some(t) = &self.text
+        {
+            archive.set("text.json", t.to_json()?.into_bytes(), now)?;
         }
         if self.stage_dirty {
-            match &mut self.stage {
-                Some(s) if !s.is_empty() => {
-                    s.prune();
-                    self.archive.set("stage.json", s.to_json().into_bytes(), now)?;
-                }
-                _ => {
-                    self.archive.remove("stage.json");
-                    self.stage = None;
-                }
+            self.check_stage()?;
+            let mut stage = self.stage.clone();
+            if let Some(st) = &mut stage {
+                st.prune();
             }
-            self.stage_dirty = false;
+            if let Some(st) = stage.as_ref().filter(|st| !st.is_empty()) {
+                archive.set("stage.json", st.to_json()?.into_bytes(), now)?;
+                self.stage = stage;
+            } else {
+                archive.remove("stage.json");
+                self.stage = None;
+            }
         }
+        self.archive = archive;
+        self.text_dirty = false;
+        self.stage_dirty = false;
         Ok(())
     }
 
@@ -710,11 +758,59 @@ impl SlideClip {
     }
 }
 
-/// A command that ran, for replay and the control channel.
+/// A positional edit is only valid against the document revision that resolved it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditContext {
+    pub document: DocumentId,
+    pub revision: Revision,
+}
+
+impl DocState {
+    pub fn context(&self) -> EditContext {
+        EditContext { document: DocumentId::new(self.uid), revision: Revision::new(self.revision) }
+    }
+}
+
+/// Typed edit operations use the same command IDs and policies as automation.
+pub enum Command {
+    SetBlockText(cmd::block::SetBlockText),
+    CameraEdit(cmd::scene::CameraEdit),
+}
+
+impl Session {
+    pub fn execute_typed(&mut self, context: EditContext, command: Command) -> Result<Value> {
+        match command {
+            Command::SetBlockText(edit) => edit.execute(self, context),
+            Command::CameraEdit(edit) => edit.execute(self, context),
+        }
+    }
+}
+
+/// Diagnostics contain no text, provider data, paths or assets. For full replay install
+/// a sink with [Session::set_replay_sink] before recording.
+pub const JOURNAL_LIMIT: usize = 512;
 #[derive(Clone, Debug, Serialize)]
 pub struct JournalEntry {
-    pub id: String,
-    pub params: Value,
+    pub id: &'static str,
+    pub context: Option<EditContext>,
+    pub payload_bytes: usize,
+    pub outcome: &'static str,
+}
+
+// Entries contain only scalars and static registry strings. Keep the retained
+// record payload within 64 KiB even if a future field increases its size.
+const _: () = assert!(std::mem::size_of::<JournalEntry>() * (JOURNAL_LIMIT + 1) <= 64 * 1024);
+
+#[derive(Default)]
+struct Size(usize);
+impl std::io::Write for Size {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Why KaTeX refused a formula.
@@ -749,7 +845,12 @@ pub struct Session {
     pub thumbs: std::collections::HashMap<u64, thumbs::ThumbCache>,
     docs: Vec<DocState>,
     active: Option<usize>,
-    pub journal: Vec<JournalEntry>,
+    pub journal: std::collections::VecDeque<JournalEntry>,
+    /// Number of successful diagnostic records evicted from the beginning.
+    pub journal_dropped: u64,
+    pub last_rejection: Option<JournalEntry>,
+    replay: Option<Box<dyn FnMut(&str, &Value)>>,
+    check_text: bool,
     /// Stage requests commands made; the interface takes them with [`Session::take_requests`].
     requests: Vec<Request>,
     untitled: usize,
@@ -837,6 +938,10 @@ impl Session {
         self.requests.push(r);
     }
 
+    pub fn pending_requests(&self) -> &[Request] {
+        &self.requests
+    }
+
     pub fn take_requests(&mut self) -> Vec<Request> {
         std::mem::take(&mut self.requests)
     }
@@ -909,16 +1014,72 @@ impl Session {
     /// Run a command by id. The deck is never left half-changed: a failed
     /// mutating command restores what it started from.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        let params = if params.is_null() { &Value::Object(Default::default()) } else { params };
+        self.dispatch(id, params, |s, spec| (spec.run)(s, params))
+    }
+
+    // Both the compatibility adapter and typed operations enter here. Typed
+    // payloads need a JSON tree only when a replay consumer explicitly asks.
+    fn dispatch(&mut self, id: &str, params: &impl Serialize, run: impl FnOnce(&mut Self, &CommandSpec) -> Result<Value>) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_owned()))?;
         if let Err(why) = (spec.enabled)(self) {
             return Err(EngineError::Disabled(id.to_owned(), why));
         }
-        let params = if params.is_null() { &Value::Object(Default::default()) } else { params };
-        let out = (spec.run)(self, params)?;
-        if spec.journal {
-            self.journal.push(JournalEntry { id: id.to_owned(), params: params.clone() });
+        let before = self.active().map(DocState::context);
+        if !spec.journal {
+            return run(self, spec);
         }
-        Ok(out)
+        let encode_error = |e: serde_json::Error| EngineError::Internal(id.into(), e.to_string());
+        let mut size = Size::default();
+        serde_json::to_writer(&mut size, params).map_err(encode_error)?;
+        let recording = self.replay.is_some().then(|| serde_json::to_value(params)).transpose().map_err(encode_error)?;
+        let out = run(self, spec);
+        let entry = JournalEntry {
+            id: spec.id,
+            context: if id == "file.close" { before } else { self.active().map(DocState::context) },
+            payload_bytes: size.0,
+            outcome: out.as_ref().err().map_or("ok", EngineError::code),
+        };
+        if out.is_ok() {
+            if self.journal.len() >= JOURNAL_LIMIT {
+                self.journal.pop_front();
+                self.journal_dropped = self.journal_dropped.saturating_add(1);
+            }
+            self.journal.push_back(entry);
+            if let (Some(sink), Some(recorded)) = (&mut self.replay, recording) {
+                sink(spec.id, &recorded);
+            }
+        } else {
+            self.last_rejection = Some(entry);
+        }
+        out
+    }
+
+    /// The sidebar restricts which commands are allowed before dispatch.
+    /// Validate text changes inside the transaction so refusal cannot create
+    /// a redo step, evict an existing step, or send a renderer update.
+    pub fn execute_checked_text(&mut self, id: &str, params: &Value) -> Result<Value> {
+        let previous = std::mem::replace(&mut self.check_text, true);
+        let result = self.execute(id, params);
+        self.check_text = previous;
+        result
+    }
+
+    /// Receive full successful command parameters synchronously. The caller controls retention.
+    pub fn set_replay_sink(&mut self, sink: Option<Box<dyn FnMut(&str, &Value)>>) {
+        self.replay = sink;
+    }
+
+    fn require_context(&self, expected: EditContext) -> Result<()> {
+        if self.doc()?.context() != expected {
+            return Err(EngineError::Stale);
+        }
+        Ok(())
+    }
+
+    pub fn execute_at(&mut self, expected: EditContext, id: &str, params: &Value) -> Result<Value> {
+        self.require_context(expected)?;
+        self.execute(id, params)
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {
@@ -928,18 +1089,28 @@ impl Session {
     /// One undoable change to the active deck. `f` mutates the deck; on error everything it did
     /// is rolled back, on success the previous state becomes one undo step and redo is cleared.
     pub fn edit<T>(&mut self, label: &str, f: impl FnOnce(&mut DocState) -> Result<T>) -> Result<T> {
+        let check_text = self.check_text;
         let d = self.doc_mut()?;
         d.sync_models()?;
+        let before_text = check_text.then(|| d.text.clone().unwrap_or_default());
         let before = d.snapshot();
         let selection = d.selection.clone();
         let card_mismatch = d.level_note.is_some();
-        match f(d) {
+        // Serialization and archive limits are part of this edit. Reject before
+        // publishing a revision, trimming history or emitting renderer requests.
+        let candidate = f(d).and_then(|v| {
+            if let (Some(old), Some(next)) = (&before_text, &d.text) {
+                let wrong = guard::deck_problems(old, next);
+                if !wrong.is_empty() {
+                    return Err(EngineError::Refused(wrong));
+                }
+            }
+            d.sync_models()?;
+            Ok(v)
+        });
+        match candidate {
             Ok(v) => {
-                let cost = retained_bytes(&before.archive, &d.archive, |path| match path {
-                    "text.json" => d.text_dirty,
-                    "stage.json" => d.stage_dirty,
-                    _ => false,
-                });
+                let cost = unshared_bytes(&before.archive, &d.archive);
                 d.history.undo.push(HistoryEntry { label: label.to_owned(), snapshot: before, selection, cost });
                 d.history.redo.clear();
                 d.history.trim();

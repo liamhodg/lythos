@@ -136,3 +136,66 @@ fn recovering_needs_the_authority_to_delete_and_takes_only_recovery_copies() {
     assert_eq!(recovery::list(dir.path()), vec![entry], "ignore a note for another file");
     assert!(plain.exists() && plain.with_extension("json").exists());
 }
+
+fn recover(dir: &std::path::Path, entry: &recovery::Entry) -> Session {
+    let mut s = Session::new();
+    s.recovery.dir = Some(dir.to_owned());
+    s.execute("file.recover", &json!({"file":entry.file, "original":entry.original})).unwrap();
+    s
+}
+
+#[test]
+fn recovery_survives_a_second_crash_before_the_next_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = opened(dir.path());
+    edit(&mut first, "twice");
+    let entry = copy_of(&mut first, 0);
+    drop(first);
+    drop(recover(dir.path(), &entry));
+
+    let pending = recovery::list(dir.path());
+    assert_eq!(pending.len(), 1);
+    let mut third = recover(dir.path(), &pending[0]);
+    assert!(third.doc().unwrap().archive.contains("notes/twice.txt"));
+    assert!(third.doc().unwrap().is_dirty());
+    let save = dir.path().join("saved.lys");
+    third.execute("file.save_as", &json!({"path":save})).unwrap();
+    assert!(recovery::list(dir.path()).is_empty());
+    let mut reopened = Session::new();
+    reopened.execute("file.open", &json!({"path":save})).unwrap();
+    assert!(reopened.doc().unwrap().archive.contains("notes/twice.txt"));
+}
+
+#[test]
+fn failed_save_and_backup_preserve_the_adopted_copy_and_retry_is_delayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = opened(dir.path());
+    edit(&mut first, "a");
+    let entry = copy_of(&mut first, 0);
+    drop(first);
+    let mut s = recover(dir.path(), &entry);
+    assert!(s.execute("file.save_as", &json!({"path":entry.file})).is_err());
+    assert_eq!(recovery::list(dir.path()), vec![entry.clone()]);
+    let blocked = dir.path().join("folder.lys");
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(s.execute("file.save_as", &json!({"path":blocked})).is_err());
+    assert!(s.doc().unwrap().is_dirty());
+    edit(&mut s, "b");
+    let uid = s.doc().unwrap().uid;
+    let t = Instant::now();
+    s.recovery.dir = Some(entry.file.clone());
+    s.recovery_tick(t);
+    assert_eq!(s.recovery_tick(t + Duration::from_secs(11)), 0);
+    assert!(s.recovery.status(uid).unwrap().error.is_some());
+    assert_eq!(s.recovery.status(uid).unwrap().last_success, Some(entry.written));
+    assert_eq!(recovery::list(dir.path()), vec![entry.clone()]);
+    s.recovery.dir = Some(dir.path().to_owned());
+    assert_eq!(s.recovery_tick(t + Duration::from_secs(12)), 0);
+    assert_eq!(s.recovery_tick(t + Duration::from_secs(27)), 1);
+    assert!(s.recovery.status(uid).unwrap().error.is_none());
+    assert!(!entry.file.exists());
+    let latest = recovery::list(dir.path()).remove(0);
+    assert!(recover(dir.path(), &latest).doc().unwrap().archive.contains("notes/b.txt"));
+    s.discard_recovery();
+    assert!(recovery::list(dir.path()).is_empty());
+}

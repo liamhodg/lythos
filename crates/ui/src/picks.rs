@@ -92,6 +92,9 @@ impl LythosApp {
     /// A click on shot `i` in a list: alone, with Shift for a range, with Cmd or Ctrl to add or
     /// take away one.
     pub(crate) fn pick_click(&mut self, i: usize, m: Modifiers, travel: bool) {
+        if !self.commit_burst() {
+            return;
+        }
         self.end_edit();
         let (shots, _) = self.listed();
         let heads = heads(&shots);
@@ -145,6 +148,9 @@ impl LythosApp {
         if keys.is_empty() {
             return;
         }
+        if !self.commit_burst() {
+            return;
+        }
         self.end_edit();
         let params = if id == "shot.join" { json!({ "key": keys[0] }) } else { json!({ "keys": keys }) };
         let out = self.run(id, params);
@@ -168,6 +174,9 @@ impl LythosApp {
         if keys.is_empty() {
             return;
         }
+        if !self.commit_burst() {
+            return;
+        }
         self.end_edit();
         let id = if cut { "shot.cut" } else { "shot.copy" };
         let out = self.run(id, json!({ "keys": keys }));
@@ -188,6 +197,9 @@ impl LythosApp {
             return;
         }
         let Some(after) = self.picked_slide_keys().pop() else { return };
+        if !self.commit_burst() {
+            return;
+        }
         self.end_edit();
         let params = match text.filter(|_| ours) {
             Some(t) => json!({ "text": t, "after": after }),
@@ -202,6 +214,9 @@ impl LythosApp {
         let cards = self.picked_cards();
         let to = before - cards.iter().filter(|&&c| c < before).count();
         let keys = self.picked_slide_keys();
+        if !self.commit_burst() {
+            return;
+        }
         self.end_edit();
         self.run("shot.move", json!({ "keys": keys, "to": to }));
         self.ui.picks = keys;

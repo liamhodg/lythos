@@ -67,11 +67,15 @@ impl Default for StageData {
 
 impl StageData {
     pub fn parse(s: &str) -> Result<Self, ModelError> {
-        parse("stage.json", s)
+        let stage: Self = parse("stage.json", s)?;
+        if stage.lythos != 1 {
+            return Err(ModelError::StageVersion(stage.lythos));
+        }
+        Ok(stage)
     }
 
-    pub fn to_json(&self) -> String {
-        to_pretty(self)
+    pub fn to_json(&self) -> Result<String, ModelError> {
+        to_pretty("stage.json", self)
     }
 
     /// An override object left empty is removed, and a `stage.json` left
@@ -105,14 +109,18 @@ impl StageData {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StageSize {
+    #[serde(flatten)]
+    pub extra: Extra,
     pub w: f64,
     pub h: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CamKey {
+    #[serde(flatten)]
+    pub extra: Extra,
     pub t: f64,
     pub pos: Vec3,
     pub target: Vec3,
@@ -123,6 +131,8 @@ pub struct CamKey {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CamOverride {
+    #[serde(flatten)]
+    pub extra: Extra,
     /// `authored` or `keys`.
     pub mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -137,6 +147,8 @@ pub struct CamOverride {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Travel {
+    #[serde(flatten)]
+    pub extra: Extra,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dur: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

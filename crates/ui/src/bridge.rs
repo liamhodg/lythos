@@ -5,6 +5,31 @@ use lythos_engine::{Rects, ShotInfo, Target};
 use serde::Deserialize;
 use serde_json::Value;
 
+/// Commands whose replies or temporary effects belong to a particular page.
+/// Keep the shim's field names in one place for editor and background pages.
+pub(crate) enum StageCommand<'a> {
+    Sample { id: u64, shot: usize, poster: f64 },
+    Frame { id: u64, show: &'a [String] },
+    ReadCamera { id: u64 },
+    Preview { pos: [f64; 3], target: [f64; 3], fov: f64 },
+    ClearPreview,
+    Settle { id: u64, shot: usize, t: f64 },
+}
+
+impl StageCommand<'_> {
+    pub(crate) fn wire(self) -> Value {
+        use serde_json::json;
+        match self {
+            Self::Sample { id, shot, poster } => json!({"op":"cam.sample","id":id,"shot":shot,"poster":poster,"ts":[0.0]}),
+            Self::Frame { id, show } => json!({"op":"cam.frame","id":id,"show":show}),
+            Self::ReadCamera { id } => json!({"op":"cam.get","id":id}),
+            Self::Preview { pos, target, fov } => json!({"op":"cam.preview","pos":pos,"target":target,"fov":fov}),
+            Self::ClearPreview => json!({"op":"cam.preview"}),
+            Self::Settle { id, shot, t } => json!({"op":"settle","id":id,"shot":shot,"t":t}),
+        }
+    }
+}
+
 /// A message a page posted to the host.
 #[derive(Debug, PartialEq)]
 pub enum PageMsg {
@@ -28,7 +53,10 @@ pub enum PageMsg {
         fov: f64,
     },
     /// World bounding spheres of the visible groups (answer to `cam.frame`).
-    CamFramed(Vec<([f64; 3], f64)>),
+    CamFramed {
+        id: u64,
+        spheres: Vec<([f64; 3], f64)>,
+    },
     /// Where a click landed in a group's space (answer to `label.pick`); `None` if it missed.
     LabelPicked(Option<[f64; 3]>),
     Rects(Rects),
@@ -51,6 +79,11 @@ pub enum PageMsg {
         slide: usize,
         block: usize,
         html: String,
+    },
+    /// The page retained a draft that exceeds the engine's byte limit.
+    TextLimit {
+        slide: usize,
+        block: usize,
     },
     /// The text selection changed in the block being edited.
     SelState(SelState),
@@ -97,6 +130,7 @@ pub struct TextRun {
 /// The authored camera path of one shot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CamSampled {
+    pub id: u64,
     /// Position and target at each requested time, then at the settle time and the poster time.
     pub samples: Vec<(f64, [f64; 3], [f64; 3])>,
     pub settle: f64,
@@ -159,8 +193,9 @@ pub fn parse(v: &Value) -> Option<PageMsg> {
             id: v.get("id").and_then(Value::as_u64)?,
             texts: v.get("texts").and_then(Value::as_array).into_iter().flatten().filter_map(|t| TextRun::deserialize(t).ok()).collect(),
         },
+        "text.limit" => PageMsg::TextLimit { slide: n("slide")?, block: n("block")? },
         "text.input" => {
-            let html = v.get("html").and_then(Value::as_str).filter(|h| h.len() <= 256 * 1024)?;
+            let html = v.get("html").and_then(Value::as_str)?;
             PageMsg::TextInput { slide: n("slide")?, block: n("block")?, html: html.to_owned() }
         }
         "sel.state" => PageMsg::SelState(SelState {
@@ -181,18 +216,24 @@ pub fn parse(v: &Value) -> Option<PageMsg> {
                 .get("samples")?
                 .as_array()?
                 .iter()
-                .filter_map(|c| Some((c.get("t")?.as_f64()?, vec3(c.get("pos")?)?, vec3(c.get("target")?)?)))
-                .collect();
-            PageMsg::CamSampled(CamSampled { samples, settle: f("settle").unwrap_or(2.5), drift: v.get("drift").and_then(vec3).unwrap_or([0.0; 3]) })
+                .map(|c| Some((c.get("t")?.as_f64()?, vec3(c.get("pos")?)?, vec3(c.get("target")?)?)))
+                .collect::<Option<Vec<_>>>()?;
+            PageMsg::CamSampled(CamSampled {
+                id: v.get("id")?.as_u64()?,
+                samples,
+                settle: f("settle").unwrap_or(2.5),
+                drift: v.get("drift").and_then(vec3).unwrap_or([0.0; 3]),
+            })
         }
         "cam.state" => PageMsg::CamState {
             pos: vec3(v.get("pos")?)?,
             target: vec3(v.get("target")?)?,
             fov: f("fov").unwrap_or(lythos_engine::camera::DEFAULT_FOV),
         },
-        "cam.framed" => {
-            PageMsg::CamFramed(v.get("spheres")?.as_array()?.iter().filter_map(|s| Some((vec3(s.get("c")?)?, s.get("r")?.as_f64()?))).collect())
-        }
+        "cam.framed" => PageMsg::CamFramed {
+            id: v.get("id")?.as_u64()?,
+            spheres: v.get("spheres")?.as_array()?.iter().map(|s| Some((vec3(s.get("c")?)?, s.get("r")?.as_f64()?))).collect::<Option<_>>()?,
+        },
         "label.picked" => PageMsg::LabelPicked(if b("ok") { v.get("local").and_then(vec3) } else { None }),
         "fullscreen" => PageMsg::Fullscreen { on: b("on") },
         "tex.result" => {
@@ -347,6 +388,18 @@ mod tests {
         assert_eq!(rect_of(&rs, &Target::Block { slide: 5, block: 1 }), None);
         assert_eq!(rect_of(&rs, &Target::Block { slide: 6, block: 9 }), None);
         assert_eq!(rect_of(&rs, &Target::Scene), None);
+    }
+
+    #[test]
+    fn camera_and_settle_wire_messages_preserve_request_identity() {
+        let ask = StageCommand::Frame { id: 7, show: &["studio".into()] }.wire();
+        assert_eq!(ask, json!({"op":"cam.frame","id":7,"show":["studio"]}));
+        let reply = json!({"op":"cam.framed","id":ask["id"],"spheres":[{"c":[1,2,3],"r":1}]});
+        assert_eq!(parse(&reply), Some(PageMsg::CamFramed { id: 7, spheres: vec![([1., 2., 3.], 1.)] }));
+        assert_eq!(parse(&json!({"op":"cam.framed","spheres":[]})), None);
+        let settle = StageCommand::Settle { id: 8, shot: 3, t: 2.5 }.wire();
+        assert_eq!(settle, json!({"op":"settle","id":8,"shot":3,"t":2.5}));
+        assert_eq!(parse(&json!({"op":"settled","id":settle["id"]})), Some(PageMsg::Settled { id: 8, texts: vec![] }));
     }
 
     #[test]

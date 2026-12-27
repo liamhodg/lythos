@@ -7,9 +7,7 @@ use crate::app::LythosApp;
 use crate::theme::{self, Tokens};
 use egui::RichText;
 use serde_json::{Value, json};
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -76,7 +74,8 @@ pub struct Chat {
     /// The deck the conversation belongs to.
     uid: Option<u64>,
     dir: Option<PathBuf>,
-    baseline: HashMap<String, u64>,
+    baseline: HashMap<String, (u64, lythos_engine::archive::Entry)>,
+    conflict: Option<String>,
     pub(crate) workspace: Option<tempfile::TempDir>,
     pub(crate) shared: HashSet<PathBuf>,
     picker: crate::gemini::Picker,
@@ -117,10 +116,11 @@ pub(crate) struct Embed {
     height: u32,
 }
 
-fn hash(b: &[u8]) -> u64 {
-    let mut h = DefaultHasher::new();
-    b.hash(&mut h);
-    h.finish()
+struct Proposal {
+    expected: lythos_engine::EditContext,
+    files: Vec<Value>,
+    accepted: Vec<String>,
+    refused: Vec<(String, Vec<String>)>,
 }
 
 fn safe(member: &str) -> bool {
@@ -213,7 +213,7 @@ impl Chat {
                 std::fs::create_dir_all(p)?;
             }
             std::fs::write(&path, &e.bytes[..])?;
-            self.baseline.insert(member.to_owned(), hash(&e.bytes));
+            self.baseline.insert(member.to_owned(), (d.revision, e.clone()));
         }
         if self.agent != Agent::Gemini && !d.archive.contains("AGENTS.md") {
             std::fs::write(dir.join("AGENTS.md"), GUIDE)?;
@@ -226,7 +226,7 @@ impl Chat {
         let dir = self.dir.as_deref().ok_or("No deck folder.")?;
         if op == "list_deck_files" {
             let mut files = Vec::new();
-            walk(dir, dir, &mut files);
+            walk(dir, dir, &mut files).map_err(|e| e.to_string())?;
             files.retain(|m| wanted(m, 0) && m != "AGENTS.md");
             files.sort();
             return Ok(files.join("\n"));
@@ -264,40 +264,91 @@ impl Chat {
         Ok("Staged. Check the result with a slide tool.".into())
     }
 
-    /// The files that differ from what was unpacked: `(member, bytes)` to replace or add, and
-    /// the members that were deleted.
-    fn changes(&self) -> (Vec<(String, Vec<u8>, bool)>, Vec<String>) {
-        let Some(dir) = &self.dir else { return (Vec::new(), Vec::new()) };
-        let mut found: Vec<String> = Vec::new();
-        walk(dir, dir, &mut found);
-        let mut out = Vec::new();
-        for rel in &found {
-            let Ok(bytes) = std::fs::read(dir.join(rel)) else { continue };
-            match self.baseline.get(rel) {
-                Some(h) if *h == hash(&bytes) => {}
-                Some(_) => out.push((rel.clone(), bytes, false)),
-                None if rel != "AGENTS.md" && wanted(rel, bytes.len()) => out.push((rel.clone(), bytes, true)),
-                None => {}
+    /// Read each staged member once. A failed scan must never imply deletion.
+    fn proposal(&self, d: &lythos_engine::DocState) -> Result<Proposal, String> {
+        let dir = self.dir.as_deref().ok_or("No staged files.")?;
+        if Some(d.uid) != self.uid {
+            return Err("Switch back to the deck being edited.".into());
+        }
+        let mut found = Vec::new();
+        walk(dir, dir, &mut found).map_err(|e| format!("Cannot scan staged files: {e}"))?;
+        let mut names: std::collections::BTreeSet<_> = found.into_iter().filter(|m| wanted(m, 0) && !m.eq_ignore_ascii_case("AGENTS.md")).collect();
+        let mut changes = Vec::new();
+        for name in &names {
+            let path = dir.join(name);
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .and_then(|file| file.take(MAX_FILE as u64 + 1).read_to_end(&mut bytes))
+                .map_err(|e| format!("Cannot read {name}: {e}"))?;
+            if bytes.len() > MAX_FILE || std::str::from_utf8(&bytes).is_err() {
+                return Err(format!("{name} must be UTF-8 text of at most 1.5 MB."));
+            }
+            changes.push((name.clone(), Some(bytes)));
+        }
+        for name in self.baseline.keys() {
+            if !names.remove(name) && !name.eq_ignore_ascii_case("AGENTS.md") {
+                changes.push((name.clone(), None));
             }
         }
-        let gone = self.baseline.keys().filter(|k| !found.contains(k) && k.as_str() != "index.html").cloned().collect();
-        (out, gone)
+        let mut batch = Proposal { expected: d.context(), files: vec![], accepted: vec![], refused: vec![] };
+        for (name, bytes) in changes {
+            let base = self.baseline.get(&name).map(|(_, e)| e.bytes.as_ref());
+            let live = d.archive.get(&name).map(|e| e.bytes.as_ref());
+            let proposed = bytes.as_deref();
+            if proposed == base {
+                continue;
+            }
+            if live != base && live != proposed {
+                return Err(format!(
+                    "Conflict in {name}. Both versions were kept. Compare the deck with {} and retry or discard.",
+                    dir.join(&name).display()
+                ));
+            }
+            if proposed != live {
+                let change = if let Some(body) = proposed {
+                    if name == "stage.json" {
+                        lythos_model::StageData::parse(std::str::from_utf8(body).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                    }
+                    let wrong = lythos_engine::guard::file_problems(&name, live.unwrap_or_default(), body);
+                    if !wrong.is_empty() {
+                        batch.refused.push((name, wrong));
+                        continue;
+                    }
+                    json!({"member":name,"base64":lythos_engine::cmd::base64_encode(body)})
+                } else {
+                    if name == "index.html" {
+                        return Err("The staged deck is missing index.html.".into());
+                    }
+                    json!({"member":name,"remove":true})
+                };
+                batch.files.push(change);
+            }
+            batch.accepted.push(name);
+        }
+        Ok(batch)
     }
 }
 
-fn walk(root: &Path, at: &Path, out: &mut Vec<String>) {
-    let Ok(rd) = std::fs::read_dir(at) else { return };
-    for e in rd.flatten() {
+fn walk(root: &Path, at: &Path, out: &mut Vec<String>) -> std::io::Result<()> {
+    if at.is_symlink() {
+        return Err(std::io::Error::other("The staged directory cannot be a link."));
+    }
+    for e in std::fs::read_dir(at)? {
+        let e = e?;
         let p = e.path();
-        let Ok(ft) = e.file_type() else { continue };
+        let ft = e.file_type()?;
         if ft.is_dir() {
-            walk(root, &p, out);
-        } else if ft.is_file()
-            && let Ok(rel) = p.strip_prefix(root)
-        {
-            out.push(rel.to_string_lossy().replace('\\', "/"));
+            walk(root, &p, out)?;
+        } else if ft.is_file() {
+            let rel = p.strip_prefix(root).map_err(std::io::Error::other)?;
+            let name = rel.to_str().ok_or_else(|| std::io::Error::other("Invalid staged filename"))?;
+            out.push(name.replace(std::path::MAIN_SEPARATOR, "/"));
+        } else {
+            return Err(std::io::Error::other(format!("Cannot use staged link or special file {}", p.display())));
         }
     }
+    Ok(())
 }
 
 impl LythosApp {
@@ -420,7 +471,14 @@ impl LythosApp {
 
     /// `again` carries on in the same folder, with what was just written still in it.
     fn chat_run(&mut self, text: &str, attached: &[Attachment], shown: Option<&str>, again: bool) -> bool {
-        let Some(d) = self.session.active() else { return false };
+        if self.chat.conflict.is_some() || !self.commit_burst() {
+            return false;
+        }
+        let Some(d) = self.session.active_mut() else { return false };
+        if let Err(e) = d.sync_models() {
+            self.chat.log.push(Line::Error(e.to_string()));
+            return false;
+        }
         let uid = d.uid;
         if self.chat.uid.get_or_insert(uid) != &uid {
             self.chat.reset_for(uid);
@@ -669,26 +727,27 @@ impl LythosApp {
             }
             return;
         }
-        self.chat_import();
-        self.chat_next(ok);
+        if ok {
+            self.chat_import();
+        }
+        self.chat_next(ok && self.chat.conflict.is_none());
     }
 
-    /// What the agent's changed files hold that is not allowed, with the file each is in.
-    fn chat_problems(&mut self) -> Vec<(String, Vec<String>)> {
-        let (changed, _) = self.chat.changes();
-        let uid = self.chat.uid;
-        let Some(d) = self.session.active_mut().filter(|d| Some(d.uid) == uid) else { return Vec::new() };
-        if d.sync_models().is_err() {
-            return Vec::new();
+    fn chat_proposal(&mut self) -> Result<Proposal, String> {
+        if self.session.active().map(|d| d.uid) != self.chat.uid {
+            return Err("The open deck changed.".into());
         }
-        changed
-            .into_iter()
-            .filter_map(|(member, bytes, _)| {
-                let before = d.archive.get(&member).map(|e| e.bytes.to_vec()).unwrap_or_default();
-                let wrong = lythos_engine::guard::file_problems(&member, &before, &bytes);
-                (!wrong.is_empty()).then_some((member, wrong))
-            })
-            .collect()
+        if !self.commit_burst() {
+            return Err("Resolve the unsaved text before applying file changes.".into());
+        }
+        let d = self.session.doc_mut().map_err(|e| e.to_string())?;
+        d.sync_models().map_err(|e| e.to_string())?;
+        self.chat.proposal(d)
+    }
+
+    #[cfg(test)]
+    fn chat_problems(&mut self) -> Vec<(String, Vec<String>)> {
+        self.chat_proposal().map(|p| p.refused).unwrap_or_else(|e| vec![("deck".to_owned(), vec![e])])
     }
 
     /// Audit imported pages once, then give any agent a chance to correct rejected changes.
@@ -696,7 +755,7 @@ impl LythosApp {
         if let Some(audit) = self.chat.audit.take() {
             return Some(audit);
         }
-        let wrong: Vec<String> = self.chat_problems().into_iter().flat_map(|(_, w)| w).collect();
+        let wrong: Vec<String> = self.chat_proposal().ok()?.refused.into_iter().flat_map(|(_, w)| w).collect();
         if wrong.is_empty() || self.chat.sent_back >= 3 {
             return None;
         }
@@ -707,66 +766,113 @@ impl LythosApp {
         ))
     }
 
-    /// Put the changed files that are allowed into the deck now. Returns how many there were, and
-    /// whether the deck took them.
-    fn chat_take_files(&mut self) -> (usize, bool) {
-        let refused: Vec<String> = self.chat_problems().into_iter().map(|(member, _)| member).collect();
-        let (mut changed, gone) = self.chat.changes();
-        changed.retain(|(member, _, _)| !refused.contains(member));
-        let mut files: Vec<serde_json::Value> =
-            changed.iter().map(|(member, bytes, _)| json!({ "member": member, "base64": lythos_engine::cmd::base64_encode(bytes) })).collect();
-        files.extend(gone.iter().map(|member| json!({ "member": member, "remove": true })));
-        let count = files.len();
-        let ok = count == 0 || self.run("archive.apply", json!({ "files": files })).is_some();
-        if ok {
-            for (member, bytes, _) in &changed {
-                self.chat.baseline.insert(member.clone(), hash(bytes));
-            }
-            for member in &gone {
-                self.chat.baseline.remove(member);
-            }
-            self.chat.applied += count;
+    /// Pre-tool flush, explicit sync and turn completion commit the same checked bytes.
+    fn apply_proposal(&mut self) -> Result<(usize, Vec<String>), String> {
+        let batch = self.chat_proposal()?;
+        let count = batch.files.len();
+        if count != 0 {
+            self.end_edit();
+            self.finish_edit();
+            self.session
+                .execute_at(batch.expected, "archive.apply", &json!({"files": batch.files,"expected":batch.expected}))
+                .map_err(|e| e.to_string())?;
         }
-        (count, ok)
+        let d = self.session.doc().map_err(|e| e.to_string())?;
+        for name in batch.accepted {
+            if let Some(e) = d.archive.get(&name) {
+                self.chat.baseline.insert(name, (d.revision, e.clone()));
+            } else {
+                self.chat.baseline.remove(&name);
+            }
+        }
+        self.chat.applied += count;
+        Ok((count, batch.refused.into_iter().flat_map(|(_, reasons)| reasons).collect()))
     }
 
-    /// Before a tool looks at the deck, what was edited as files goes in. Returns how many
-    /// files went in, and what is wrong with those that did not.
     pub(crate) fn chat_sync(&mut self) -> (usize, Vec<String>) {
-        let wrong = self.chat_problems().into_iter().flat_map(|(_, w)| w).collect();
-        let (count, ok) = self.chat_take_files();
-        (if ok { count } else { 0 }, wrong)
+        match self.apply_proposal() {
+            Ok((count, mut refused)) => {
+                self.chat.conflict = self.refresh_files().err();
+                if let Some(e) = &self.chat.conflict {
+                    refused.push(e.clone());
+                }
+                (count, refused)
+            }
+            Err(e) => {
+                self.chat.conflict = Some(e.clone());
+                (0, vec![e])
+            }
+        }
     }
 
-    /// Before a tool changes the deck, what was edited as files goes in, so that neither undoes
-    /// the other.
-    pub(crate) fn chat_flush(&mut self) {
-        if self.session.active().map(|d| d.uid) == self.chat.uid {
-            self.chat_take_files();
+    pub(crate) fn chat_flush(&mut self) -> Result<(), String> {
+        if self.chat.dir.is_some() {
+            self.chat_sync();
+            if let Some(e) = self.chat.conflict.clone() {
+                return Err(e);
+            }
         }
+        if !self.commit_burst() {
+            return Err("Resolve the pending text edit first.".into());
+        }
+        self.end_edit();
+        self.finish_edit();
+        Ok(())
     }
 
     /// After a tool has changed the deck, the files the agent has not touched follow it.
     pub(crate) fn chat_refresh(&mut self) {
-        let uid = self.chat.uid;
-        let Some(dir) = self.chat.dir.clone() else { return };
-        let Some(d) = self.session.active_mut().filter(|d| Some(d.uid) == uid) else { return };
-        if d.sync_models().is_err() {
-            return;
+        if let Err(e) = self.refresh_files() {
+            self.chat.conflict = Some(e);
         }
-        for (member, e) in d.archive.iter() {
-            if !wanted(member, e.bytes.len()) {
+    }
+
+    fn refresh_files(&mut self) -> Result<(), String> {
+        let uid = self.chat.uid;
+        let Some(dir) = self.chat.dir.clone() else { return Ok(()) };
+        let Some(d) = self.session.active_mut().filter(|d| Some(d.uid) == uid) else { return Ok(()) };
+        d.sync_models().map_err(|e| e.to_string())?;
+        let mut members: std::collections::BTreeSet<String> = self.chat.baseline.keys().cloned().collect();
+        members.extend(d.archive.iter().filter(|(name, e)| wanted(name, e.bytes.len())).map(|(name, _)| name.to_owned()));
+        for member in members {
+            let live = d.archive.get(&member);
+            if member.eq_ignore_ascii_case("AGENTS.md") || live.is_some_and(|e| !wanted(&member, e.bytes.len())) {
                 continue;
             }
-            let (now, path) = (hash(&e.bytes), dir.join(member));
-            let untouched = match self.chat.baseline.get(member) {
-                Some(&was) => was != now && std::fs::read(&path).is_ok_and(|b| hash(&b) == was),
-                None => !path.exists(),
-            };
-            if untouched && path.parent().is_none_or(|p| std::fs::create_dir_all(p).is_ok()) && std::fs::write(&path, &e.bytes[..]).is_ok() {
-                self.chat.baseline.insert(member.to_owned(), now);
+            let base = self.chat.baseline.get(&member).map(|(_, e)| &e.bytes);
+            if base == live.map(|e| &e.bytes) {
+                continue;
+            }
+            let path = dir.join(&member);
+            if path.ancestors().take_while(|p| *p != dir).any(Path::is_symlink) || dir.is_symlink() {
+                return Err(format!("Cannot refresh {member} through a link."));
+            }
+            let err = |e: std::io::Error| format!("Cannot refresh {member}. {e}");
+            // A deletion or an independent write in scratch belongs to the agent.
+            match (base, path.try_exists().map_err(err)?) {
+                (Some(old), true)
+                    if std::fs::metadata(&path).map_err(err)?.len() == old.len() as u64 && std::fs::read(&path).map_err(err)? == *old => {}
+                (None, false) => {}
+                _ => continue,
+            }
+            if let Some(e) = live {
+                let parent = path.parent().ok_or("Missing staging directory")?;
+                std::fs::create_dir_all(parent).map_err(err)?;
+                // Never truncate a staged file through a hard link.
+                let mut next = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
+                std::io::Write::write_all(&mut next, &e.bytes).map_err(err)?;
+                if base.is_none() {
+                    next.persist_noclobber(&path).map_err(|e| err(e.error))?;
+                } else {
+                    next.persist(&path).map_err(|e| err(e.error))?;
+                }
+                self.chat.baseline.insert(member, (d.revision, e.clone()));
+            } else {
+                std::fs::remove_file(&path).map_err(err)?;
+                self.chat.baseline.remove(&member);
             }
         }
+        Ok(())
     }
 
     /// `embed_page`: nothing is added yet; the user is asked in the chat.
@@ -817,9 +923,12 @@ impl LythosApp {
         if i >= self.chat.embeds.len() || self.session.active().map(|d| d.uid) != self.chat.uid {
             return;
         }
+        if yes && let Err(why) = self.chat_flush() {
+            self.chat.log.push(Line::Error(why));
+            return;
+        }
         let e = self.chat.embeds.remove(i);
         let note = if yes {
-            self.chat_flush();
             match lythos_engine::cmd::layout::embed_page(&mut self.session, e.slide, &e.name, e.page, e.height) {
                 Ok(member) => {
                     self.chat_refresh();
@@ -842,12 +951,12 @@ impl LythosApp {
             self.chat.log.push(Line::Error("The open deck changed during the reply, so its file changes were not applied.".into()));
             return;
         }
-        let refused: Vec<String> = self.chat_problems().into_iter().map(|(member, _)| member).collect();
+        let (_, refused) = self.chat_sync();
         if !refused.is_empty() {
-            self.chat.log.push(Line::Note(format!("Left out of the deck, as it would not be editable: {}.", refused.join(", "))));
+            self.chat.log.push(Line::Error(refused.join("\n")));
             self.chat.stick = true;
         }
-        let (_, ok) = self.chat_take_files();
+        let ok = self.chat.conflict.is_none();
         // Changes made through the deck tools are not file changes, so there is nothing to say.
         let applied = std::mem::take(&mut self.chat.applied);
         let note = match (applied, ok) {
@@ -1093,6 +1202,19 @@ fn composer(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     use lythos_chrome::icons::Icon;
     use lythos_chrome::widgets::icon_toggle;
     ui.add_space(4.0);
+    if let Some(why) = app.chat.conflict.clone() {
+        ui.label(why);
+        ui.horizontal(|ui| {
+            if ui.button("Retry sync").clicked() {
+                app.chat_import();
+            }
+            if ui.button("Discard staged edits").clicked() {
+                app.chat.conflict = None;
+                app.chat.dir = None;
+                app.chat.baseline.clear();
+            }
+        });
+    }
     let mut answer: Option<(usize, bool)> = None;
     for (i, e) in app.chat.embeds.iter().enumerate() {
         egui::Frame::new()
@@ -1222,9 +1344,7 @@ fn composer(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
                         app.chat.stop();
                         app.chat.embeds.clear();
                         app.chat.log.push(Line::Note("Stopped.".into()));
-                        if app.chat.agent != Agent::Gemini {
-                            app.chat_import();
-                        }
+                        // Stopping cancels unapplied work. Previously accepted batches remain undoable.
                         app.chat_unqueue();
                     }
                 });
@@ -1441,5 +1561,157 @@ mod tests {
         chat.reset_for(2);
         assert!(chat.audit.is_none() && chat.session_id.is_none() && chat.shared.is_empty());
         assert_eq!(chat.picker.selected, "gemini-example");
+    }
+}
+
+#[cfg(test)]
+mod synchronization {
+    use super::*;
+    use crate::{NullStage, Services};
+
+    fn staged() -> (LythosApp, PathBuf) {
+        let mut app = LythosApp::new(Box::new(NullStage::default()), Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let d = app.session.doc().unwrap();
+        app.chat.uid = Some(d.uid);
+        let dir = app.chat.unpack(d).unwrap();
+        (app, dir)
+    }
+
+    #[test]
+    fn refusing_sidebar_markup_preserves_the_authors_redo_and_pending_effects() {
+        let (mut app, _) = staged();
+        app.run("block.text", json!({"slide":0,"block":0,"html":"Author"})).unwrap();
+        app.run("edit.undo", json!({})).unwrap();
+        let before = app.session.doc().unwrap().clone();
+        let journal = app.session.journal.len();
+        let requests = app.session.pending_requests().to_vec();
+        let response = app.mcp_call(&json!({"name":"run_command","arguments":{"command":"block.text",
+            "params":{"slide":0,"block":0,"html":"<span style='color:red'>Agent</span>"}}}));
+        assert_eq!(response["isError"], true, "{response}");
+        let d = app.session.doc().unwrap();
+        assert_eq!(d.text, before.text);
+        assert_eq!(d.selection, before.selection);
+        assert_eq!(d.context(), before.context());
+        assert_eq!(d.history.undo.len(), before.history.undo.len());
+        assert_eq!(d.history.redo.len(), 1);
+        assert_eq!(app.session.journal.len(), journal);
+        assert_eq!(app.session.pending_requests(), requests);
+        app.run("edit.redo", json!({})).unwrap();
+        assert_eq!(app.session.block(0, 0).unwrap().title.as_deref(), Some("Author"));
+    }
+
+    #[test]
+    fn untouched_scratch_follows_manual_add_remove_and_undo() {
+        let (mut app, dir) = staged();
+        app.run("archive.add", json!({"member":"manual.txt","base64":"YWJj"})).unwrap();
+        assert_eq!(app.chat_sync(), (0, vec![]));
+        let path = dir.join("manual.txt");
+        assert_eq!(std::fs::read(&path).unwrap(), b"abc");
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(app.chat_sync(), (0, vec![]));
+        assert!(!path.exists());
+        assert!(!app.chat.baseline.contains_key("manual.txt"));
+        app.run("edit.redo", json!({})).unwrap();
+        assert_eq!(app.chat_sync(), (0, vec![]));
+        assert_eq!(std::fs::read(&path).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn conflicting_changes_never_partially_apply_and_retry_is_one_step() {
+        let (mut app, dir) = staged();
+        let path = dir.join("text.json");
+        let base = std::fs::read_to_string(&path).unwrap();
+        let proposal = base.replace("Untitled", "Agent");
+        std::fs::write(&path, &proposal).unwrap();
+        std::fs::write(dir.join("added.txt"), "independent").unwrap();
+        app.run("block.text", json!({"slide":0,"block":0,"html":"Manual"})).unwrap();
+        assert!(app.chat_flush().unwrap_err().contains("Conflict in text.json"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), proposal);
+        let d = app.session.doc().unwrap();
+        assert_eq!(d.block(0, 0).unwrap().title.as_deref(), Some("Manual"));
+        assert!(!d.archive.contains("added.txt"));
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(app.chat_sync(), (2, vec![]));
+        assert_eq!(app.chat_sync(), (0, vec![]));
+        app.run("edit.undo", json!({})).unwrap();
+        let d = app.session.doc().unwrap();
+        assert!(!d.archive.contains("added.txt"));
+        assert_eq!(d.block(0, 0).unwrap().title.as_deref(), Some("Untitled"));
+    }
+
+    #[test]
+    fn deletes_creations_wrong_tab_and_failed_scans_do_not_overwrite_the_deck() {
+        for member in ["text.json", "new.txt"] {
+            let (mut app, dir) = staged();
+            if member == "text.json" {
+                std::fs::remove_file(dir.join(member)).unwrap();
+                app.run("block.text", json!({"slide":0,"block":0,"html":"Manual"})).unwrap();
+            } else {
+                std::fs::write(dir.join(member), "Agent").unwrap();
+                app.run("archive.add", json!({"member":member})).unwrap();
+            }
+            let before = app.session.doc().unwrap().context();
+            assert!(app.chat_flush().is_err());
+            std::fs::rename(&dir, dir.with_file_name("away")).unwrap();
+            assert!(app.chat_flush().unwrap_err().contains("scan"));
+            assert_eq!(app.session.doc().unwrap().context(), before);
+            app.run("file.new", json!({})).unwrap();
+            assert!(app.chat_flush().is_err());
+            assert!(!app.session.doc().unwrap().is_dirty());
+        }
+    }
+
+    #[test]
+    fn independent_files_and_identical_changes_converge_without_extra_history() {
+        let (mut app, dir) = staged();
+        app.run("block.text", json!({"slide":0,"block":0,"html":"Manual"})).unwrap();
+        std::fs::write(dir.join("new.txt"), "a").unwrap();
+        assert_eq!(app.chat_sync(), (1, vec![]));
+        assert!(std::fs::read_to_string(dir.join("text.json")).unwrap().contains("Manual"));
+        app.run("archive.replace", json!({"member":"new.txt","base64":"Yg=="})).unwrap();
+        std::fs::write(dir.join("new.txt"), "b").unwrap();
+        let before = app.session.doc().unwrap().context();
+        assert_eq!(app.chat_sync(), (0, vec![]));
+        assert_eq!(app.session.doc().unwrap().context(), before);
+    }
+
+    #[test]
+    fn framing_matches_origin_lens_request_and_page() {
+        let (mut app, _) = staged();
+        let ctx = egui::Context::default();
+        app.logic(&ctx);
+        let uid = app.session.doc().unwrap().uid;
+        app.session.stage_ready(
+            uid,
+            vec![lythos_engine::ShotInfo { key: "intro".into(), show: vec!["studio".into()], ..Default::default() }],
+            3,
+            vec![],
+        );
+        app.run("camera.path", json!({"keys":[{"t":0,"pos":[0,0,50],"target":[0,0,0]}],"fov":20,"shiftY":0.2})).unwrap();
+        app.frame_subject();
+        let old = app.scene.next;
+        let ask = app.mcp_call(&json!({"name":"_frame_ask","arguments":{}}));
+        let id = ask["frameId"].as_u64().unwrap();
+        let apply = json!({"name":"_frame_apply","arguments":{"frameId":id,"shift":0,"push":0,"dir":[0,0,1]}});
+        let revision = app.session.doc().unwrap().revision;
+        app.on_cam_framed(id, vec![([0.0; 3], 1.0)]);
+        app.on_cam_framed(old, vec![([42.0; 3], 1.0)]);
+        assert_eq!(app.mcp_call(&apply)["isError"], false);
+        assert_eq!(app.mcp_call(&apply)["isError"], true);
+        let d = app.session.doc().unwrap();
+        assert_eq!(d.revision, revision + 1);
+        let shot = &d.stage.as_ref().unwrap().shots.as_ref().unwrap()["intro"];
+        let cam = shot.cam.as_ref().unwrap();
+        assert_eq!(cam.fov, Some(20.0));
+        assert_eq!(shot.shift_y, Some(0.0));
+        let z = cam.keys.as_ref().unwrap()[0].pos[2];
+        assert!((1.0 / (z * 10.0_f64.to_radians().tan()) - 0.818).abs() < 0.001);
+        app.frame_subject();
+        let late = app.scene.next;
+        app.run("file.new", json!({})).unwrap();
+        app.logic(&ctx);
+        app.on_cam_framed(late, vec![([1.0; 3], 1.0)]);
+        assert!(!app.session.doc().unwrap().is_dirty());
     }
 }

@@ -115,12 +115,14 @@ fn an_export_leaves_hidden_slides_out() {
     app.start_export_to(dir.path().join("out.pdf"));
     assert!(log.borrow().opened.iter().any(|(_, r, _)| matches!(r, lythos_ui::PageRole::Export)), "the export page opened");
     let id = log.borrow().opened.len() as u64;
-    say(&log, id, json!({ "op": "ready", "level": 2, "shots": [], "groups": [] }));
+    // An export page reports the same ordered shots as the live page. The
+    // export plan selects visible shots before sending any settle request.
+    say(&log, id, ready(8));
     for _ in 0..6 {
         app.logic(&ctx);
     }
     let asked: Vec<u64> = log.borrow().sent.iter().filter(|m| m["op"] == "settle").map(|m| m["shot"].as_u64().unwrap()).collect();
-    assert!(!asked.is_empty(), "the export asked for shots");
+    assert_eq!(asked.first(), Some(&2), "the first request must target the first visible shot");
     assert!(!asked.contains(&0) && !asked.contains(&1), "hidden slides were exported: {asked:?}");
 }
 

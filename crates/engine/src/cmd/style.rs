@@ -68,7 +68,7 @@ struct Change {
 
 impl Change {
     fn read(p: &Value, cmd: &str, dims: super::block::Dims) -> Result<Change> {
-        let patch = super::SetUnset::from_params(p);
+        let patch = super::SetUnset::decode(p, cmd)?;
         if patch.is_empty() {
             return Err(bad(cmd, "give `set` or `unset`"));
         }

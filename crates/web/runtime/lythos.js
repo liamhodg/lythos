@@ -557,7 +557,7 @@
       shots.splice.apply(shots, [0, shots.length].concat(out));
     }
     shots.forEach(function (sh) { applyShot(sh, ov[sh.key]); });
-    if (window.__lysResolve) dropHidden(shots);
+    if (window.__lysResolve) return dropHidden(shots);
   };
 
   /* A standalone file leaves hidden slides out altogether: their shots and cards are removed before
@@ -565,7 +565,15 @@
      never meet them. The deck inside the file is untouched; this happens as the page loads. */
   function dropHidden(shots) {
     var hid = shots.map(function (sh) { return !!(LYS.stage.shots && LYS.stage.shots[sh.key] && LYS.stage.shots[sh.key].hidden); });
-    if (!hid.some(Boolean) || hid.every(Boolean)) return;
+    if (hid.every(Boolean)) {
+      // Older engines ignore the hook's return value. Give those a blank scene
+      // and suppress their controls too. Never let them start a hidden shot.
+      shots.splice(0, shots.length, emptyShot('$blank', LYS.V));
+      document.querySelectorAll('.card, .abovein').forEach(function (el) { el.remove(); });
+      message('No visible slides');
+      return false;
+    }
+    if (!hid.some(Boolean)) return;
     var group = [], g = -1;
     shots.forEach(function (sh, i) { if (i === 0 || !sh.same) g++; group.push(g); });
     var live = {};
@@ -576,7 +584,7 @@
     /* A card whose first shot was dropped but which still has others starts again at its first one. */
     var seen = {};
     group = group.filter(function (n, i) { return !hid[i]; });
-    shots.forEach(function (sh, i) { if (!seen[group[i]]) { seen[group[i]] = true; if (i > 0) sh.same = false; } });
+    shots.forEach(function (sh, i) { if (!seen[group[i]]) { seen[group[i]] = true; sh.same = false; } });
     Array.prototype.slice.call(document.querySelectorAll('.card')).forEach(function (c) {
       var n = +c.dataset.s;
       if (live[n]) c.dataset.s = String(renum[n]);
@@ -707,19 +715,40 @@
 
   // ---------------------------------------------------------------- load
 
-  function failure(e) {
-    var load = document.getElementById('load');
-    if (load) load.textContent = 'Could not load text.json (' + e + '). Open this folder through a local web server.';
+  function message(text) {
+    var box = document.createElement('div');
+    box.id = 'lys-message';
+    box.setAttribute('role', 'status');
+    box.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:white;color:#222;display:grid;place-items:center;font:24px sans-serif';
+    box.textContent = text;
+    var stage = document.getElementById('stage');
+    if (stage) stage.style.display = 'none';
+    document.body.appendChild(box);
+    ['keydown', 'click', 'touchstart', 'touchend', 'hashchange'].forEach(function (type) {
+      window.addEventListener(type, function (e) { e.stopImmediatePropagation(); }, true);
+    });
   }
 
-  function getJson(path, optional) {
-    return fetch(path).then(function (r) {
-      if (!r.ok) {
-        if (optional && r.status === 404) return null;
-        throw new Error(path + ' ' + r.status);
+  function failure(e) {
+    message('Could not load ' + e.message);
+  }
+
+  async function getJson(path, optional) {
+    try {
+      if (window.__lysHasMember && !window.__lysHasMember(path)) {
+        if (optional) return null;
+        throw new Error('required file missing from the export');
       }
-      return r.json();
-    });
+      var r = await fetch(path);
+      if (optional && r.status === 404) return null;
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      var data = await r.json();
+      if (path === 'text.json' && (!data || !Array.isArray(data.slides))) throw new Error('missing slides');
+      if (path === 'stage.json' && (!data || data.lythos !== 1)) throw new Error('unsupported stage format');
+      return data;
+    } catch (e) {
+      throw new Error(path + ': ' + e.message);
+    }
   }
 
   getJson('text.json')

@@ -20,7 +20,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("deck.page_size", "Page Size", ["Design"], None, "{size: \"16:9\" | \"16:10\" | \"4:3\"}", has_doc, page_size),
         cmd!("archive.replace", "Replace member", ["File", "Info"], None, "{member, from: path | base64}", has_doc, replace),
         cmd!("archive.add", "Add file", ["File", "Info"], None, "{member, from?: path | base64}", has_doc, add),
-        cmd!("archive.apply", "Apply file changes", ["File", "Info"], None, "{files: [{member, base64?, remove?: bool}]}", has_doc, apply),
+        cmd!(
+            "archive.apply",
+            "Apply file changes",
+            ["File", "Info"],
+            None,
+            "{files: [{member, base64?, remove?: bool}], expected?: {document, revision}}",
+            has_doc,
+            apply
+        ),
         cmd!("archive.remove", "Remove member", ["File", "Info"], None, "{member}", has_doc, remove),
         cmd!(query "archive.extract", "Extract member", ["File", "Info"], None, "{member, to: path}", has_doc, extract),
     ]
@@ -79,6 +87,7 @@ fn summary(s: &Session, index: usize) -> Value {
         "bytes": d.archive.total_bytes(),
         "slides": d.text.as_ref().map(|t| t.slides.len()),
         "textError": d.text_error,
+        "stageError": d.stage_error,
         "skipped": d.report.skipped.iter().map(|k| json!({"path": k.path, "reason": format!("{:?}", k.reason)})).collect::<Vec<_>>(),
         "strippedWrapper": d.report.stripped_wrapper,
     })
@@ -150,6 +159,9 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("file.save", "the path must end in .lys"));
     }
     file_access::check_write(&target).map_err(EngineError::Other)?;
+    if s.recovery.owns_path(&target) {
+        return Err(bad("file.save", "choose a destination outside the active recovery copies"));
+    }
     // Someone else (a second window, a script, a sync tool) changed this very file since it was
     // read or last written here: say so rather than overwrite their work.
     let same_file = d.path.as_deref().is_some_and(|p| io::canonical(p) == io::canonical(&target));
@@ -158,7 +170,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
         && let (Some(was), Some(now)) = (d.disk_stamp, io::file_stamp(&target))
         && was != now
     {
-        return Err(bad("file.save", "this file was changed by another program since it was opened here"));
+        return Err(EngineError::DiskConflict);
     }
     let now = now_secs();
     let uid = d.uid;
@@ -167,8 +179,11 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     // Save-only changes must not leak back into the open deck when the write fails.
     let before = d.archive.clone();
     let mut write = || -> Result<()> {
-        super::equation::prune_katex(d)?;
-        d.refresh_runtime()?;
+        // Runtime upgrades belong to edits that require them. A routine save
+        // must also leave a deck's own equation assets alone.
+        if d.is_dirty() {
+            super::equation::prune_katex(d)?;
+        }
         if let Some(cache) = cache {
             crate::thumbs::store(d, cache, now)?;
         }
@@ -278,14 +293,37 @@ fn change<'a>(s: &mut Session, cmd: &str, label: &str, changes: impl IntoIterato
     Ok(Value::Null)
 }
 
+#[derive(serde::Deserialize)]
+struct FileChange<'a> {
+    member: &'a str,
+    #[serde(default)]
+    remove: bool,
+    from: Option<&'a str>,
+    base64: Option<&'a str>,
+}
+
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
+    let expected = p
+        .get("expected")
+        .map(<crate::EditContext as serde::Deserialize>::deserialize)
+        .transpose()
+        .map_err(|e| bad("archive.apply", format!("expected: {e}")))?;
     let files = p.get("files").and_then(Value::as_array).ok_or_else(|| bad("archive.apply", "give `files`"))?;
     let mut changes = Vec::with_capacity(files.len());
-    for f in files {
-        let member = str_of(f, "member", "archive.apply")?;
-        let bytes = payload(f, "archive.apply")?.unwrap_or_default();
-        let remove = f.get("remove").and_then(Value::as_bool).unwrap_or(false);
-        changes.push((member, (!remove).then_some(bytes)));
+    for (i, f) in files.iter().enumerate() {
+        let FileChange { member, remove, from, base64 } =
+            <FileChange as serde::Deserialize>::deserialize(f).map_err(|e| bad("archive.apply", format!("files[{i}]: {e}")))?;
+        let data = match (remove, from, base64) {
+            (true, None, None) => None,
+            (false, None, None) if f.get("from").is_none() && f.get("base64").is_none() => Some(Vec::new()),
+            (false, Some(path), None) => Some(io::read_file(path).map_err(EngineError::Other)?),
+            (false, None, Some(body)) => Some(base64_decode(body).ok_or_else(|| bad("archive.apply", format!("files[{i}].base64 is invalid")))?),
+            _ => return Err(bad("archive.apply", format!("files[{i}] must specify one of remove, from or base64"))),
+        };
+        changes.push((member, data));
+    }
+    if expected.is_some_and(|e| s.active().map(DocState::context) != Some(e)) {
+        return Err(EngineError::Stale);
     }
     let label = match changes.as_slice() {
         [] => return Ok(json!({ "applied": 0 })),
@@ -307,7 +345,7 @@ fn extract(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Open an AutoRecover copy as an unsaved deck: Save goes back to where the deck was saved from,
-/// or asks for a path when it never was. The copy is removed once it is open, so this needs the
+/// or asks for a path when it never was. The copy is adopted until save or discard, so this needs the
 /// authority to delete it and its note, and takes nothing that is not a recovery copy.
 fn recover(s: &mut Session, p: &Value) -> Result<Value> {
     let file = str_of(p, "file", "file.recover")?;
@@ -319,8 +357,8 @@ fn recover(s: &mut Session, p: &Value) -> Result<Value> {
     doc.title = entry.title.trim_end_matches(" (imported)").to_owned();
     doc.disk_stamp = doc.path.as_deref().and_then(|path| original_stamp(&entry, path));
     doc.archive.source = doc.path.as_ref().map(std::path::PathBuf::from);
+    s.recovery.adopt(doc.uid, entry);
     let i = s.add_document(doc);
-    crate::recovery::remove_copy(Path::new(file));
     Ok(summary(s, i))
 }
 
@@ -335,7 +373,12 @@ fn recovery_entry(s: &Session, file: &str) -> Result<crate::recovery::Entry> {
     let entry: crate::recovery::Entry = serde_json::from_slice(&bytes).map_err(|_| refuse())?;
     let real = |p: &Path| io::canonical(&p.to_string_lossy());
     let in_folder = s.recovery.dir.as_deref().is_none_or(|dir| lys.parent().is_some_and(|p| real(p) == real(dir)));
-    if !file.ends_with(".lys") || real(&entry.file) != real(lys) || !in_folder {
+    if !file.ends_with(".lys")
+        || real(&entry.file) != real(lys)
+        || !in_folder
+        || real(&entry.file.with_extension("json")) != real(&note)
+        || entry.bytes.is_some_and(|len| io::file_stamp(file).is_none_or(|(n, _)| n != len))
+    {
         return Err(refuse());
     }
     Ok(entry)

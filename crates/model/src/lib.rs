@@ -36,7 +36,7 @@ pub use boxes::{BoxKind, ItemOp, Part, Split, edit_items, items as box_items, pa
 pub use html::{normalise_inline, strip_active};
 pub use level::{Anchors, Level, classify, find_anchor_lines};
 pub use media::{image_ext, image_size, media_path};
-pub use patch::{HOOK_MARK, KATEX_LINK, LoaderPatch, Patched, RUNTIME_TAG, patch_engine, patch_katex_link, patch_loader};
+pub use patch::{HOOK_MARK, KATEX_LINK, LoaderPatch, Patched, RUNTIME_TAG, engine_hooks, patch_engine, patch_katex_link, patch_loader};
 pub use stage::{CamKey, CamOverride, LabelOverride, ShotOverride, StageData, StageSize, Travel};
 pub use tex::{
     Inline, LegacyInline, data_tex, display_html, inline_equations, inline_html, is_legacy_equation, legacy_inlines, legacy_to_tex, replace_inline,
@@ -49,6 +49,12 @@ use serde::Serialize;
 /// Errors from reading or writing the JSON members.
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
+    #[error("stage.json uses unsupported schema version {0} (expected 1)")]
+    StageVersion(u32),
+    #[error("Cannot encode {member}: {source}")]
+    Encode { member: &'static str, source: serde_json::Error },
+    #[error("Invalid UTF-8 in encoded JSON: {0}")]
+    Encoding(#[from] std::string::FromUtf8Error),
     #[error("{member} is not valid JSON at line {line}, column {column}: {message}")]
     Json { member: &'static str, line: usize, column: usize, message: String },
 }
@@ -60,13 +66,11 @@ pub(crate) fn parse<T: serde::de::DeserializeOwned>(member: &'static str, s: &st
 /// `text.json` and `stage.json` are written with a one-space indent, keys in insertion order, a
 /// trailing newline, and UTF-8 without escaping non-ASCII. This matches the reference file, so
 /// diffs stay small.
-pub(crate) fn to_pretty<T: Serialize>(v: &T) -> String {
+pub(crate) fn to_pretty<T: Serialize>(member: &'static str, v: &T) -> Result<String, ModelError> {
     let mut buf = Vec::new();
     let fmt = serde_json::ser::PrettyFormatter::with_indent(b" ");
     let mut ser = serde_json::Serializer::with_formatter(&mut buf, fmt);
-    if v.serialize(&mut ser).is_err() {
-        return String::new();
-    }
+    v.serialize(&mut ser).map_err(|source| ModelError::Encode { member, source })?;
     buf.push(b'\n');
-    String::from_utf8(buf).unwrap_or_default()
+    Ok(String::from_utf8(buf)?)
 }

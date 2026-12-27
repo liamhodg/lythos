@@ -61,6 +61,12 @@ fn shot_fields_are_validated_and_reset_by_unset() {
     let o = stage(&s).shots.unwrap()["k11"].clone();
     assert_eq!((o.rate, o.t_max, o.still), (Some(2.0), Some(Some(5.0)), Some(true)));
     assert_eq!(o.travel.unwrap().dur, Some(1.2));
+    s.execute("shot.set", &json!({"key":"k11","set":{"rate":1.5}})).unwrap();
+    assert_eq!(stage(&s).shots.unwrap()["k11"].t_max, Some(Some(5.0)), "omission preserves the stop time");
+    let before = super::observe(&s);
+    let e = s.execute("shot.set", &json!({"strict":true,"key":"k11","set":{"rate":1.25},"unset":["tMax",3]})).unwrap_err();
+    assert!(e.to_string().contains("unset[1]"));
+    assert_eq!(super::observe(&s), before);
     assert!(s.execute("shot.set", &json!({ "key": "k11", "set": { "rate": 50.0 } })).is_err());
     s.execute("shot.set", &json!({ "key": "k11", "set": { "tMax": null } })).unwrap();
     assert_eq!(stage(&s).shots.unwrap()["k11"].t_max, Some(None), "null clears the stop time and is kept");
@@ -433,4 +439,37 @@ fn slides_can_be_copied_cut_pasted_and_handled_several_at_once() {
     let st = stage(&other);
     assert!(st.order.unwrap()[1..].iter().all(|k| st.shots.as_ref().unwrap()[k].base.as_deref() == Some("$empty")));
     assert!(other.execute("shot.paste", &json!({ "text": "hello" })).is_err());
+}
+
+#[test]
+fn typed_camera_previews_and_json_commits_share_one_plan() {
+    use lythos_engine::cmd::scene::CameraEdit;
+    use lythos_engine::{Command, EngineError};
+    let mut typed = opened();
+    let mut legacy = Session::new();
+    legacy.add_document(typed.doc().unwrap().clone());
+    let p = json!({"op":"orbit","key":"k6","authored":authored(),"playhead":2.5,"dx":52.0,"dy":12.0});
+    let edit = CameraEdit::decode(&p).unwrap();
+    let context = typed.doc().unwrap().context();
+    let before = super::observe(&typed);
+    let expected = edit.preview(&typed).unwrap();
+    for _ in 0..8 {
+        assert_eq!(edit.preview(&typed).unwrap(), expected);
+    }
+    assert_eq!(super::observe(&typed), before);
+    let result = typed.execute_typed(context, Command::CameraEdit(edit.clone())).unwrap();
+    assert_eq!(legacy.execute("camera.edit", &p).unwrap(), result);
+    let cam = stage(&typed).shots.unwrap()["k6"].cam.clone().unwrap();
+    let keys = cam.keys.unwrap();
+    let k = &keys[result["index"].as_u64().unwrap() as usize];
+    assert_eq!((k.pos, k.target, cam.fov.unwrap_or(38.0)), expected);
+    assert_eq!(typed.doc().unwrap().history.undo.len(), 1);
+    assert_eq!(typed.doc().unwrap().history.undo.last().unwrap().label, "Edit camera");
+    assert_eq!(typed.doc().unwrap().stage, legacy.doc().unwrap().stage);
+    assert_eq!(typed.doc().unwrap().selection, legacy.doc().unwrap().selection);
+    assert_eq!(typed.pending_requests(), legacy.pending_requests());
+    let after = super::observe(&typed);
+    assert!(matches!(edit.execute(&mut typed, context), Err(EngineError::Stale)));
+    assert!(typed.execute("camera.edit", &json!({"op":"set","key":"k6","index":999,"pos":[1,2,3]})).is_err());
+    assert_eq!(super::observe(&typed), after);
 }

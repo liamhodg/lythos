@@ -26,6 +26,11 @@ pub enum Dialog {
 /// the engine gets it once, as one undo step, when the edit ends.
 #[derive(Clone, Debug)]
 pub struct Editing {
+    target: lythos_engine::BlockId,
+    id: u64,
+    pub(crate) rejected: bool,
+    pub(crate) browser_only: bool,
+    sequence: u64,
     pub slide: usize,
     pub block: usize,
     pub kind: Kind,
@@ -40,6 +45,32 @@ pub struct Editing {
     next: Option<usize>,
     /// Set once `edit.end` is sent: the edit is finished when the page confirms, or after a wait.
     ending: Option<std::time::Instant>,
+}
+
+impl Editing {
+    /// Advance the acknowledged text and revision together, only once the edit is accepted.
+    fn commit(&mut self, session: &mut Session, live_uid: Option<u64>) -> lythos_engine::Result<()> {
+        if self.browser_only {
+            Err(lythos_engine::EngineError::Other("This block exceeds 256 KiB. Shorten it or copy the text in sections.".into()))
+        } else if live_uid != Some(self.target.context().document.get()) {
+            Err(lythos_engine::EngineError::Stale)
+        } else if self.kind == Kind::Html {
+            session.execute_at(self.target.context(), "block.html", &json!({"slide":self.slide, "block":self.block, "html":self.html}))
+        } else {
+            let op = lythos_engine::cmd::block::SetBlockText::for_block(self.target, self.html.clone());
+            session.execute_typed(self.target.context(), lythos_engine::Command::SetBlockText(op))
+        }?;
+        let (slide, block) = self.target.position();
+        if let Some(d) = session.active()
+            && let Some(target) = d.slide_id(slide).and_then(|sl| d.block_id(sl, block))
+        {
+            self.target = target;
+        }
+        self.committed.clone_from(&self.html);
+        self.dirty = false;
+        self.rejected = false;
+        Ok(())
+    }
 }
 
 /// Where a click on the stage landed and when, to tell single, double and triple clicks apart.
@@ -80,6 +111,7 @@ pub struct LythosApp {
     seed_thumbs: Option<(u64, usize)>,
     /// Why the last save failed, shown until it is dismissed.
     pub save_error: Option<String>,
+    save_conflict: Option<u64>,
     crashes: Vec<std::time::Instant>,
     /// Three crashes in a minute: no more automatic recovery.
     pub crash_stopped: bool,
@@ -108,6 +140,7 @@ pub struct LythosApp {
     /// What a click that ended a text edit landed on: selected when the edit is over.
     after_edit: Option<lythos_engine::Target>,
     pub editing: Option<Editing>,
+    edit_id: u64,
     /// An edit to begin when the page has redrawn its block.
     edit_when_drawn: Option<(usize, usize, Option<(i32, i32)>)>,
     /// Text the page was asked to copy; handed to the system clipboard on the next frame.
@@ -166,6 +199,7 @@ impl LythosApp {
             thumbs: Thumbs::default(),
             seed_thumbs: None,
             save_error: None,
+            save_conflict: None,
             crashes: Vec::new(),
             crash_stopped: false,
             no_webgl: false,
@@ -182,6 +216,7 @@ impl LythosApp {
             pending_save: None,
             after_edit: None,
             editing: None,
+            edit_id: 0,
             edit_when_drawn: None,
             pending_clip: None,
             last_click: None,
@@ -215,11 +250,27 @@ impl LythosApp {
             return None;
         }
         let saving = id == "file.save" || id == "file.save_as";
-        if saving || matches!(id, "file.new" | "file.open" | "file.recover") {
-            self.commit_burst();
+        if saving {
+            self.save_error = None;
+            self.save_conflict = None;
+        }
+        let switching = matches!(id, "file.new" | "file.open" | "file.recover" | "file.close");
+        let history = matches!(id, "edit.undo" | "edit.redo");
+        if (saving || switching || history || id.starts_with("nav.") || id.starts_with("export.")) && !self.commit_burst() {
+            if saving {
+                self.save_error = self.errors.last().cloned();
+            }
+            return None;
+        }
+        if history && self.editing.is_some() {
+            self.end_edit();
+            self.finish_edit();
         }
         if saving {
             self.stash_thumbs();
+        }
+        if id.starts_with("nav.") {
+            self.scene.cancel_frame();
         }
         match self.session.execute(id, &params) {
             Ok(v) => Some(v),
@@ -227,6 +278,9 @@ impl LythosApp {
                 let msg = e.to_string();
                 self.errors.push(msg.clone());
                 if saving {
+                    if matches!(e, lythos_engine::EngineError::DiskConflict) {
+                        self.save_conflict = self.session.active().map(|d| d.uid);
+                    }
                     self.save_error = Some(msg);
                 } else {
                     self.toast = Some(Toast::error(msg));
@@ -416,7 +470,11 @@ impl LythosApp {
         self.open_dropped(ctx);
         self.audience_window(ctx);
         // A typing burst ends after a second without input.
-        if self.editing.as_ref().is_some_and(|e| e.ending.is_none() && e.dirty && e.last_input.elapsed() > std::time::Duration::from_secs(1)) {
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.ending.is_none() && e.dirty && !e.rejected && e.last_input.elapsed() > std::time::Duration::from_secs(1))
+        {
             self.commit_burst();
         }
         // An edit the page never confirmed is finished anyway after a short wait.
@@ -434,11 +492,16 @@ impl LythosApp {
         }
         // Finish an edit already under way first, so this block's content is the committed one.
         if self.editing.is_some() {
+            if !self.commit_burst() {
+                return;
+            }
             self.end_edit();
             self.finish_edit();
         }
         let Some(d) = self.session.active() else { return };
-        let Some(b) = d.block(slide, block) else { return };
+        let Some(slide_id) = d.slide_id(lythos_engine::SlideIndex::new(slide)) else { return };
+        let Some(target) = d.block_id(slide_id, lythos_engine::BlockIndex::new(block)) else { return };
+        let Ok(b) = d.read_block(target) else { return };
         let kind = b.kind();
         // A diagram's SVG words cannot be typed into: they are made into ordinary ones first, and
         // the edit starts once the page has them.
@@ -468,7 +531,8 @@ impl LythosApp {
         }
         // The caret only shows in a page that has the browser's focus.
         self.stage.input(page, StageInput::Focus(true));
-        let mut msg = json!({ "op": "edit.begin", "slide": slide, "block": block, "kind": name });
+        self.edit_id += 1;
+        let mut msg = json!({ "op": "edit.begin", "editId": self.edit_id, "slide": slide, "block": block, "kind": name });
         if let Some((x, y)) = point {
             msg["x"] = json!(x);
             msg["y"] = json!(y);
@@ -476,6 +540,11 @@ impl LythosApp {
         self.stage.send(page, &msg);
         self.run("select.set", json!({ "targets": [{ "kind": "block", "slide": slide, "block": block }] }));
         self.editing = Some(Editing {
+            target,
+            id: self.edit_id,
+            rejected: false,
+            browser_only: false,
+            sequence: 0,
             slide,
             block,
             kind,
@@ -493,33 +562,53 @@ impl LythosApp {
     /// engine as one undoable `block.text`.
     pub fn end_edit(&mut self) {
         let Some((_, page)) = self.live else {
-            self.editing = None;
+            self.finish_edit();
             return;
         };
+        if self.editing.as_ref().is_some_and(|e| e.rejected) && !self.commit_burst() {
+            return;
+        }
         let Some(e) = self.editing.as_mut() else { return };
         if e.ending.is_some() {
             return;
         }
         e.ending = Some(std::time::Instant::now());
-        self.stage.send(page, &json!({ "op": "edit.end" }));
+        self.stage.send(page, &json!({ "op": "edit.end", "editId":e.id }));
     }
 
     /// Give the engine what was typed since the last burst, as one undo step. The page already
     /// shows it, so the block being edited is not redrawn.
-    pub fn commit_burst(&mut self) {
-        let Some(e) = self.editing.as_mut() else { return };
-        if !e.dirty || self.live.map(|(uid, _)| uid) != self.session.active().map(|d| d.uid) {
-            return;
+    pub fn commit_burst(&mut self) -> bool {
+        let Some(e) = self.editing.as_mut().filter(|e| e.dirty) else { return true };
+        let result = e.commit(&mut self.session, self.live.map(|(uid, _)| uid));
+        if let Err(err) = result {
+            let message = format!("Text is still unsaved. {err}");
+            if !e.rejected || self.errors.last() != Some(&message) {
+                self.errors.push(message.clone());
+            }
+            self.toast = Some(Toast::error(message));
+            e.ending = None;
+            e.rejected = true;
+            return false;
         }
-        let (slide, block, html, kind) = (e.slide, e.block, e.html.clone(), e.kind);
-        e.committed = html.clone();
-        e.dirty = false;
-        let cmd = if kind == Kind::Html { "block.html" } else { "block.text" };
-        self.run(cmd, json!({ "target": { "slide": slide, "block": block }, "html": html }));
+        true
     }
 
-    fn finish_edit(&mut self) {
-        self.commit_burst();
+    /// Explicitly abandon a rejected edit, rebuilding the page from the current document.
+    pub fn discard_rejected_draft(&mut self) {
+        if self.editing.as_ref().is_some_and(|e| e.rejected) {
+            self.editing = None;
+            self.after_edit = None;
+            self.auto_release();
+            self.ime_rect = None;
+            self.reload_stage();
+        }
+    }
+
+    pub(crate) fn finish_edit(&mut self) {
+        if !self.commit_burst() {
+            return;
+        }
         self.auto_release();
         self.ime_rect = None;
         let Some(e) = self.editing.take() else { return };
@@ -546,11 +635,6 @@ impl LythosApp {
     /// Undo or redo while editing: what was typed is committed first, the edit ends, and the
     /// engine's step is applied (the page redraws the card).
     fn edit_history(&mut self, redo: bool) {
-        self.commit_burst();
-        if let Some((_, page)) = self.live {
-            self.stage.send(page, &json!({ "op": "edit.end" }));
-        }
-        self.editing = None;
         self.run(if redo { "edit.redo" } else { "edit.undo" }, json!({}));
     }
 
@@ -662,14 +746,18 @@ impl LythosApp {
     pub fn edit_exec(&mut self, cmd: &str) {
         let (Some((_, page)), Some(_)) = (self.live, self.editing.as_ref()) else { return };
         // A formatting command ends the typing burst before it.
-        self.commit_burst();
+        if !self.commit_burst() {
+            return;
+        }
         self.stage.send(page, &json!({ "op": "exec", "cmd": cmd }));
     }
 
     /// Colour the selection of the block being edited; "" gives it back its own colour.
     pub fn edit_colour(&mut self, value: &str) {
         let (Some((_, page)), Some(_)) = (self.live, self.editing.as_ref()) else { return };
-        self.commit_burst();
+        if !self.commit_burst() {
+            return;
+        }
         self.stage.send(page, &json!({ "op": "exec", "cmd": "colour", "value": value }));
     }
 
@@ -694,16 +782,28 @@ impl LythosApp {
             let Some(uid) = live else {
                 match msg {
                     PageMsg::Ready { .. } if thumb => self.thumbs.page_ready = true,
-                    PageMsg::Ready { .. } => self.export_ready(page),
+                    PageMsg::Ready { shots, .. } => self.export_ready(page, &shots),
                     PageMsg::Settled { id, .. } if thumb => self.thumbs.on_settled(id, self.stage.as_ref()),
                     PageMsg::Settled { id, texts } => self.export_settled(page, id, texts),
-                    PageMsg::Error(message) => self.errors.push(message),
+                    PageMsg::Error(message) => {
+                        self.export_error(page, &message);
+                        self.errors.push(message);
+                    }
+                    PageMsg::NoGl => self.export_error(page, "WebGL is unavailable"),
                     _ => {}
                 }
                 continue;
             };
+            // Browser input/acknowledgments belong to one edit, even when a new
+            // edit has already started on the same block.
+            if let Some(id) = raw.get("editId").and_then(Value::as_u64)
+                && !self.editing.as_ref().is_some_and(|e| e.id == id)
+            {
+                continue;
+            }
             match msg {
                 PageMsg::Ready { shots, level, groups, labels, fonts } => {
+                    self.scene.cancel_frame();
                     self.page_fonts = fonts;
                     let count = shots.len();
                     self.session.stage_ready(uid, shots, level, groups);
@@ -723,14 +823,46 @@ impl LythosApp {
                 PageMsg::Rects(r) => self.session.stage_rects(uid, r),
                 PageMsg::Time { shot, t, phase, travelling } => self.session.stage_time(uid, shot, t, phase, travelling),
                 PageMsg::Nav { shot } => {
-                    self.session.stage_nav(uid, shot);
-                    self.end_edit();
+                    self.scene.cancel_frame();
+                    if self.commit_burst() {
+                        self.session.stage_nav(uid, shot);
+                        self.end_edit();
+                    } else if let Some(d) = self.session.document(uid) {
+                        self.stage.send(page, &json!({"op":"goto","shot":d.selection.shot,"travel":false}));
+                    }
+                }
+                PageMsg::TextLimit { slide, block } => {
+                    if let Some(e) = self.editing.as_mut().filter(|e| e.slide == slide && e.block == block) {
+                        if let Some(seq) = raw["sequence"].as_u64() {
+                            if seq <= e.sequence {
+                                continue;
+                            }
+                            e.sequence = seq;
+                        }
+                        e.browser_only = true;
+                        e.dirty = true;
+                        e.ending = None;
+                        self.commit_burst();
+                    }
                 }
                 PageMsg::TextInput { slide, block, html } => {
                     if let Some(e) = self.editing.as_mut().filter(|e| e.slide == slide && e.block == block) {
+                        if let Some(seq) = raw["sequence"].as_u64() {
+                            if seq <= e.sequence {
+                                continue;
+                            }
+                            e.sequence = seq;
+                        }
+                        e.browser_only = false;
                         e.html = html;
                         e.dirty = e.html != e.committed;
                         e.last_input = std::time::Instant::now();
+                        e.rejected = false;
+                        if e.html.len() > lythos_engine::cmd::block::MAX_BLOCK_HTML {
+                            e.ending = None;
+                            e.rejected = true;
+                            self.toast = Some(Toast::error("This block exceeds 256 KiB. Shorten or copy the text before leaving."));
+                        }
                     }
                 }
                 PageMsg::SelState(st) => {
@@ -743,14 +875,16 @@ impl LythosApp {
                 PageMsg::TexResult(r) => self.on_tex_result(r),
                 PageMsg::CamSampled(s) => self.on_cam_sampled(s),
                 PageMsg::CamState { pos, target, fov } => self.on_cam_state(pos, target, fov),
-                PageMsg::CamFramed(s) => self.on_cam_framed(s),
+                PageMsg::CamFramed { id, spheres } => self.on_cam_framed(id, spheres),
                 PageMsg::LabelPicked(l) => self.on_label_picked(l),
                 PageMsg::EditDollar { tex, back } => self.on_dollar(tex, back),
                 PageMsg::EditCommit => self.end_edit(),
-                PageMsg::EditEnded => self.finish_edit(),
+                PageMsg::EditEnded if self.editing.as_ref().is_some_and(|e| e.ending.is_some()) => self.finish_edit(),
                 PageMsg::EditNeighbour { forward } => self.edit_neighbour(forward),
                 PageMsg::EditFail(why) => {
-                    self.editing = None;
+                    if self.commit_burst() {
+                        self.editing = None;
+                    }
                     self.toast = Some(Toast::error(format!("This block cannot be edited in place: {why}")));
                 }
                 PageMsg::Error(m) => {
@@ -802,6 +936,9 @@ impl LythosApp {
 
     /// Add a slide after the current one, laid out as `layout` (see `shot.new`).
     pub(crate) fn new_slide(&mut self, layout: &str) {
+        if !self.commit_burst() {
+            return;
+        }
         self.end_edit();
         self.run("shot.new", serde_json::json!({ "base": "$empty", "layout": layout }));
         self.thumbs_follow();
@@ -884,7 +1021,8 @@ impl LythosApp {
     /// once edits pause.
     fn block_changed(&mut self, slide: usize, block: Option<usize>) {
         let Some(d) = self.session.active_mut() else { return };
-        if d.sync_models().is_err() {
+        if let Err(e) = d.sync_models() {
+            self.toast = Some(Toast::error(format!("Cannot reload the stage. {e}")));
             return;
         }
         let uid = d.uid;
@@ -927,7 +1065,8 @@ impl LythosApp {
     /// it to the running deck.
     fn stage_changed(&mut self) {
         let Some(d) = self.session.active_mut() else { return };
-        if d.sync_models().is_err() {
+        if let Err(e) = d.sync_models() {
+            self.toast = Some(Toast::error(format!("Cannot reload the stage. {e}")));
             return;
         }
         let (uid, archive, cur) = (d.uid, d.archive.clone(), d.live.cur);
@@ -950,8 +1089,10 @@ impl LythosApp {
 
     /// Publish the archive again and reload every page of the active deck.
     fn reload_pages(&mut self) {
+        self.scene.cancel_frame();
         let Some(d) = self.session.active_mut() else { return };
-        if d.sync_models().is_err() {
+        if let Err(e) = d.sync_models() {
+            self.toast = Some(Toast::error(format!("Cannot reload the stage. {e}")));
             return;
         }
         let (uid, archive) = (d.uid, d.archive.clone());
@@ -1172,7 +1313,9 @@ impl LythosApp {
     /// A deck from File > Recent. One that is gone is taken off the list, with the reason.
     pub fn open_recent(&mut self, path: &str) -> bool {
         if let Some(d) = self.session.documents().iter().position(|d| d.path.as_deref() == Some(path)) {
-            self.commit_burst();
+            if !self.commit_burst() {
+                return false;
+            }
             self.session.set_active(d);
             return true;
         }
@@ -1407,7 +1550,7 @@ impl LythosApp {
             }
         }
         if let Some(msg) = self.save_error.clone() {
-            let changed_on_disk = msg.contains("changed by another program");
+            let changed_on_disk = self.save_conflict.is_some_and(|uid| self.session.active().is_some_and(|d| d.uid == uid));
             let mut then = 0;
             egui::Window::new("Could not save").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(
                 ctx,
@@ -1469,7 +1612,9 @@ impl LythosApp {
         );
         match choice {
             Some("save") => {
-                self.commit_burst();
+                if !self.commit_burst() {
+                    return;
+                }
                 let n = self.session.documents().len();
                 for i in 0..n {
                     self.session.set_active(i);
@@ -1985,7 +2130,7 @@ pub(crate) fn height_over_width(d: Option<&lythos_engine::DocState>) -> f32 {
 /// The stage size of a deck: `stage.json`'s `stage`, else 1600 × 900, at the default scale.
 pub fn stage_size(d: &lythos_engine::DocState) -> StageSize {
     let base = StageSize::default();
-    match d.stage.as_ref().and_then(|s| s.stage) {
+    match d.stage.as_ref().and_then(|s| s.stage.as_ref()) {
         Some(s) if s.w >= 100.0 && s.h >= 100.0 => StageSize { w: s.w as u32, h: s.h as u32, ..base },
         _ => base,
     }
@@ -2020,8 +2165,9 @@ impl LythosApp {
             });
         if recover {
             let file = entry.file.clone();
-            self.run("file.recover", json!({ "file": file, "original": entry.original }));
-            self.recovery_offer.remove(0);
+            if self.run("file.recover", json!({ "file": file, "original": entry.original })).is_some() {
+                self.recovery_offer.remove(0);
+            }
         } else if discard {
             lythos_engine::recovery::discard(&entry);
             self.recovery_offer.remove(0);

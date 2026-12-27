@@ -139,45 +139,72 @@ fn layout(p: &Page, size: PageSize) -> (f32, f32, f32, f32, f32, f32) {
     (pw, ph, (pw - iw) / 2.0, (ph - ih) / 2.0, iw, ih)
 }
 
-fn encode_image(p: &Page, q: Quality) -> (Filter, Vec<u8>) {
-    match q {
+/// The encoded image and page metadata. No raw pixels survive encoding.
+pub struct EncodedPage {
+    page: Page,
+    filter: Filter,
+    data: Vec<u8>,
+}
+
+impl EncodedPage {
+    pub fn image_bytes(&self) -> usize {
+        self.data.len()
+    }
+}
+
+/// Encode one image, reporting malformed frame sizes and codec failures.
+pub fn encode(p: &Page, quality: Quality) -> Result<EncodedPage, String> {
+    let pixels = u64::from(p.width) * u64::from(p.height);
+    if p.width > i32::MAX as u32 || p.height > i32::MAX as u32 || pixels == 0 || pixels.checked_mul(3) != Some(p.rgb.len() as u64) {
+        return Err("Invalid RGB frame dimensions".into());
+    }
+    let (filter, data) = match quality {
         Quality::Jpeg(quality) => {
             let mut out = Vec::new();
             let enc = jpeg_encoder::Encoder::new(&mut out, quality);
-            if enc.encode(&p.rgb, p.width as u16, p.height as u16, jpeg_encoder::ColorType::Rgb).is_err() {
-                out.clear();
-            }
+            enc.encode(
+                &p.rgb,
+                p.width.try_into().map_err(|_| "JPEG width exceeds 65535")?,
+                p.height.try_into().map_err(|_| "JPEG height exceeds 65535")?,
+                jpeg_encoder::ColorType::Rgb,
+            )
+            .map_err(|e| e.to_string())?;
             (Filter::DctDecode, out)
         }
         Quality::Lossless => {
             let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-            let _ = z.write_all(&p.rgb);
-            (Filter::FlateDecode, z.finish().unwrap_or_default())
+            z.write_all(&p.rgb).map_err(|e| e.to_string())?;
+            (Filter::FlateDecode, z.finish().map_err(|e| e.to_string())?)
         }
+    };
+    let page = Page { width: p.width, height: p.height, rgb: vec![], runs: p.runs.clone(), title: p.title.clone() };
+    Ok(EncodedPage { page, filter, data })
+}
+
+pub fn build(pages: &[Page], opts: &Options) -> Result<Vec<u8>, String> {
+    let mut encoded = Vec::new();
+    let mut remaining = IMAGE_BUDGET;
+    for (index, p) in pages.iter().enumerate() {
+        let page = encode(p, opts.quality).map_err(|e| format!("Page {}. {e}", index + 1))?;
+        remaining = remaining.checked_sub(page.image_bytes()).ok_or("PDF images exceed 512 MiB. Lower the resolution or JPEG quality.")?;
+        encoded.push(page);
     }
+    assemble(&encoded, opts)
 }
 
-/// Every page's image, encoded on as many threads as the computer has cores.
-fn encode_all(pages: &[Page], q: Quality) -> Vec<(Filter, Vec<u8>)> {
-    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(pages.len().max(1));
-    let mut out: Vec<Option<(Filter, Vec<u8>)>> = (0..pages.len()).map(|_| None).collect();
-    std::thread::scope(|s| {
-        let chunk = pages.len().div_ceil(threads).max(1);
-        let handles: Vec<_> = pages
-            .chunks(chunk)
-            .zip(out.chunks_mut(chunk))
-            .map(|(ps, os)| s.spawn(move || ps.iter().zip(os).for_each(|(p, o)| *o = Some(encode_image(p, q)))))
-            .collect();
-        for h in handles {
-            let _ = h.join();
-        }
-    });
-    out.into_iter().map(|o| o.unwrap_or((Filter::DctDecode, Vec::new()))).collect()
-}
-
-/// Build the document.
-pub fn build(pages: &[Page], opts: &Options) -> Vec<u8> {
-    let encoded = encode_all(pages, opts.quality);
+/// Compressed images coexist with the final buffer. Reject an oversized job before allocating it.
+pub const IMAGE_BUDGET: usize = 512 << 20;
+pub fn assemble(encoded: &[EncodedPage], opts: &Options) -> Result<Vec<u8>, String> {
+    if encoded.is_empty() {
+        return Err("The PDF has no pages".into());
+    }
+    if encoded.len() > (i32::MAX as usize - 12) / 6 {
+        return Err("Too many pages for PDF object numbers".into());
+    }
+    if encoded.iter().try_fold(IMAGE_BUDGET, |budget, page| budget.checked_sub(page.image_bytes())).is_none() {
+        return Err("PDF images exceed 512 MiB. Lower the resolution or JPEG quality.".into());
+    }
+    let pages: Vec<_> = encoded.iter().map(|e| &e.page).collect();
     let mut pdf = Pdf::new();
     let (catalog, tree, font, outline) = (Ref::new(1), Ref::new(2), Ref::new(3), Ref::new(4));
     let page_ref = |i: usize| Ref::new(10 + 3 * i as i32);
@@ -243,7 +270,7 @@ pub fn build(pages: &[Page], opts: &Options) -> Vec<u8> {
             content.end_text();
         }
         pdf.stream(content_ref(i), &content.finish());
-        let (filter, data) = &encoded[i];
+        let EncodedPage { filter, data, .. } = &encoded[i];
         let mut image = pdf.image_xobject(image_ref(i), data);
         image.filter(*filter);
         image.width(p.width as i32);
@@ -267,7 +294,7 @@ pub fn build(pages: &[Page], opts: &Options) -> Vec<u8> {
             item.dest().page(page_ref(i)).fit();
         }
     }
-    pdf.finish()
+    Ok(pdf.finish())
 }
 
 #[cfg(test)]
@@ -285,8 +312,16 @@ mod tests {
     }
 
     #[test]
+    fn invalid_pixels_cannot_produce_an_empty_image_stream() {
+        let mut bad = page("Bad", "pixels");
+        bad.rgb.pop();
+        assert!(build(&[bad], &Options::default()).is_err());
+        assert!(build(&[], &Options::default()).is_err());
+    }
+
+    #[test]
     fn one_page_per_shot_with_searchable_text_and_bookmarks() {
-        let pdf = build(&[page("One", "Stieltjes transform"), page("Two", "Plain")], &Options::default());
+        let pdf = build(&[page("One", "Stieltjes transform"), page("Two", "Plain")], &Options::default()).unwrap();
         let s = String::from_utf8_lossy(&pdf);
         assert!(s.starts_with("%PDF-"));
         assert!(s.contains("/Count 2"));
@@ -299,7 +334,7 @@ mod tests {
     #[test]
     fn options_turn_layers_off_and_change_the_image_encoding() {
         let o = Options { text_layer: false, bookmarks: false, quality: Quality::Lossless, ..Options::default() };
-        let pdf = build(&[page("One", "hidden words")], &o);
+        let pdf = build(&[page("One", "hidden words")], &o).unwrap();
         let s = String::from_utf8_lossy(&pdf);
         assert!(!s.contains("hidden words") && !s.contains("/Outlines") && s.contains("/FlateDecode"));
     }
@@ -329,7 +364,7 @@ mod tests {
     #[test]
     fn a_page_of_greek_and_arrows_builds_a_valid_pdf() {
         let p = page("Gradient ∇f → α", "∇f → α ∑ “quoted” – dash");
-        let bytes = build(&[p], &Options::default());
+        let bytes = build(&[p], &Options::default()).unwrap();
         let s = String::from_utf8_lossy(&bytes);
         assert!(s.contains("ToUnicode") && s.contains("03B1"));
         if let Some(dir) = std::env::var_os("LYTHOS_PDF_DUMP") {

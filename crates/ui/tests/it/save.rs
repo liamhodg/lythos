@@ -210,3 +210,78 @@ fn command_search_finds_commands_by_name_and_runs_the_one_chosen() {
     h.run();
     assert!(h.state().palette.is_none(), "Escape closed command search");
 }
+
+#[test]
+fn rejected_multibyte_draft_blocks_save_navigation_and_close_until_corrected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = temp_deck(dir.path());
+    let original = std::fs::read(&path).unwrap();
+    let (mut app, log) = app_on(&path, Services::default());
+    let ctx = egui::Context::default();
+    app.begin_edit(6, 1, None);
+    let limit = "é".repeat(128 * 1024);
+    let too_large = format!("{limit}x");
+    say(&log, 1, json!({"op":"text.input","slide":6,"block":1,"html":too_large}));
+    app.logic(&ctx);
+    assert!(!app.save(false));
+    assert!(app.run("nav.goto", json!({"shot":3})).is_none());
+    assert!(app.run("file.close", json!({})).is_none());
+    say(&log, 1, json!({"op":"edit.ended"}));
+    app.logic(&ctx);
+    let draft = app.editing.as_ref().unwrap();
+    assert!(draft.dirty);
+    assert_eq!(draft.html, too_large);
+    assert_ne!(draft.committed, too_large);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    say(&log, 1, json!({"op":"text.input","slide":6,"block":1,"html":limit}));
+    app.logic(&ctx);
+    assert!(app.save(false));
+    assert_eq!(saved_title(&path), limit);
+    app.end_edit();
+    say(&log, 1, json!({"op":"edit.ended"}));
+    app.logic(&ctx);
+    assert_eq!(app.session.doc().unwrap().history.undo.len(), 1);
+}
+
+#[test]
+fn changed_target_does_not_acknowledge_a_rejected_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = temp_deck(dir.path());
+    let (mut app, log) = app_on(&path, Services::default());
+    let original = std::fs::read(&path).unwrap();
+    app.begin_edit(6, 1, None);
+    say(&log, 1, json!({"op":"text.input","slide":6,"block":1,"html":"draft"}));
+    app.logic(&egui::Context::default());
+    app.session.execute("block.text", &json!({"slide":6,"block":1,"html":"other"})).unwrap();
+    app.end_edit();
+    say(&log, 1, json!({"op":"edit.ended"}));
+    app.logic(&egui::Context::default());
+    assert!(!app.save(false));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(app.editing.as_ref().unwrap().html, "draft");
+    assert!(app.editing.as_ref().unwrap().dirty);
+}
+
+#[test]
+fn browser_only_draft_rejects_late_input_and_recovers_after_correction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = temp_deck(dir.path());
+    let (mut app, log) = app_on(&path, Services::default());
+    let ctx = egui::Context::default();
+    app.begin_edit(6, 1, None);
+    for msg in [
+        json!({"op":"text.limit","slide":6,"block":1,"editId":1,"sequence":2}),
+        json!({"op":"text.input","slide":6,"block":1,"editId":1,"sequence":1,"html":"old"}),
+        json!({"op":"edit.ended","editId":1}),
+    ] {
+        say(&log, 1, msg);
+    }
+    app.logic(&ctx);
+    assert!(!app.save(false));
+    assert!(app.editing.as_ref().unwrap().dirty);
+    say(&log, 1, json!({"op":"text.input","slide":6,"block":1,"editId":1,"sequence":3,"html":"fixed"}));
+    app.logic(&ctx);
+    assert!(app.save(false));
+    assert_eq!(saved_title(&path), "fixed");
+    assert_eq!(app.session.doc().unwrap().history.undo.len(), 1);
+}

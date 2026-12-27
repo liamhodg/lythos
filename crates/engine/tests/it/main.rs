@@ -196,7 +196,7 @@ fn only_mutating_commands_are_journaled() {
     let mut s = opened();
     s.execute("archive.list", &json!({})).unwrap();
     s.execute("archive.add", &json!({ "member": "j.txt" })).unwrap();
-    let ids: Vec<_> = s.journal.iter().map(|j| j.id.as_str()).collect();
+    let ids: Vec<_> = s.journal.iter().map(|j| j.id).collect();
     assert_eq!(ids, ["file.open", "archive.add"]);
 }
 
@@ -938,7 +938,8 @@ fn formatting_a_selection_the_text_no_longer_has_is_refused_not_a_crash() {
     let kept = s.doc().unwrap().selection.clone();
     let mut text = s.doc().unwrap().text.clone().unwrap();
     text.slides[slide].blocks.truncate(1);
-    s.execute("archive.replace", &json!({ "member": "text.json", "base64": lythos_engine::cmd::base64_encode(text.to_json().as_bytes()) })).unwrap();
+    s.execute("archive.replace", &json!({ "member": "text.json", "base64": lythos_engine::cmd::base64_encode(text.to_json().unwrap().as_bytes()) }))
+        .unwrap();
     assert!(s.doc().unwrap().selection.targets.is_empty(), "the selection went with the block");
     assert!(s.execute("format.bold", &json!({})).is_err());
     // However a selection comes to be stale, the command says so.
@@ -981,11 +982,11 @@ fn a_new_deck_has_a_fixed_page_whose_shape_can_be_chosen() {
     s.execute("deck.page_size", &json!({ "size": "4:3" })).unwrap();
     let d = s.active().unwrap();
     assert_eq!(d.page_size(), Some(2));
-    assert_eq!(d.stage.as_ref().and_then(|x| x.stage).map(|x| (x.w, x.h)), Some((1200.0, 900.0)));
+    assert_eq!(d.stage.as_ref().and_then(|x| x.stage.as_ref()).map(|x| (x.w, x.h)), Some((1200.0, 900.0)));
     s.execute("edit.undo", &json!({})).unwrap();
     let d = s.active().unwrap();
     assert_eq!(d.page_size(), Some(0));
-    assert!(d.stage.as_ref().and_then(|x| x.stage).is_none());
+    assert!(d.stage.as_ref().and_then(|x| x.stage.as_ref()).is_none());
     assert!(s.execute("deck.page_size", &json!({ "size": "2:1" })).is_err());
 }
 
@@ -1077,4 +1078,227 @@ fn archive_changes_refresh_editability_and_reload_the_stage() {
     s.execute("archive.remove", &json!({"member":"package.json"})).unwrap();
     assert_eq!(s.doc().unwrap().level, Level::Scene);
     assert_eq!(s.take_requests(), [Request::Reload]);
+}
+
+/// Synchronize a private copy so an observation never flushes the real document.
+#[derive(Debug, PartialEq)]
+struct Observation {
+    members: std::collections::BTreeMap<String, Vec<u8>>,
+    selection: lythos_engine::Selection,
+    history: (usize, usize),
+    revisions: (u64, u64),
+    requests: Vec<lythos_engine::Request>,
+    journal: usize,
+}
+
+fn observe(s: &Session) -> Observation {
+    let mut d = s.doc().unwrap().clone();
+    d.sync_models().unwrap();
+    Observation {
+        members: d.archive.iter().map(|(path, e)| (path.to_owned(), e.bytes.to_vec())).collect(),
+        selection: d.selection,
+        history: (d.history.undo.len(), d.history.redo.len()),
+        revisions: (d.revision, d.saved_revision),
+        requests: s.pending_requests().to_vec(),
+        journal: s.journal.len(),
+    }
+}
+
+#[test]
+fn rejected_edits_preserve_redo_and_queued_effects() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("block.text", &json!({"slide":0,"block":0,"html":"edited"})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    let before = observe(&s);
+    assert!(s.execute("archive.apply", &json!({"files":[{"member":"first"},{"member":"index.html","remove":true}]})).is_err());
+    assert_eq!(observe(&s), before);
+    let result: lythos_engine::Result<()> = s.edit("fail", |d| {
+        d.text_mut()?.slides.clear();
+        d.touch_text();
+        d.selection.shot = 5;
+        Err(EngineError::Other("injected failure".into()))
+    });
+    assert!(result.is_err());
+    assert_eq!(observe(&s), before);
+}
+
+#[test]
+fn damaged_stage_is_preserved_until_an_explicit_undoable_repair() {
+    for (body, why) in [(&b"{broken"[..], "valid JSON"), (b"\xff", "UTF-8"), (br#"{"lythos":2}"#, "unsupported")] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("archive.add", &json!({"member":"stage.json","base64":lythos_engine::cmd::base64_encode(body)})).unwrap();
+        assert!(s.doc().unwrap().stage_error.as_ref().unwrap().contains(why));
+        s.execute("block.text", &json!({"slide":0,"block":0,"html":"Kept"})).unwrap();
+        for (cmd, p) in [("design.camera", json!({"move":"cut"})), ("deck.page_size", json!({"size":"4:3"})), ("deck.macros", json!({"macros":null}))]
+        {
+            let before = observe(&s);
+            assert_eq!(s.execute(cmd, &p).unwrap_err().code(), "malformed_member");
+            assert_eq!(observe(&s), before);
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("kept.lys");
+        s.execute("file.save_as", &json!({"path":path})).unwrap();
+        s.execute("file.open", &json!({"path":path})).unwrap();
+        assert_eq!(&s.doc().unwrap().archive.get("stage.json").unwrap().bytes[..], body);
+        assert_eq!(s.block(0, 0).unwrap().title.as_deref(), Some("Kept"));
+        s.execute("archive.remove", &json!({"member":"stage.json"})).unwrap();
+        s.execute("design.camera", &json!({"move":"cut"})).unwrap();
+        for _ in 0..2 {
+            s.execute("edit.undo", &json!({})).unwrap();
+        }
+        assert_eq!(&s.doc().unwrap().archive.get("stage.json").unwrap().bytes[..], body);
+    }
+}
+
+#[test]
+fn typed_text_and_legacy_targets_share_validation_and_effects() {
+    use lythos_engine::cmd::block::SetBlockText;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let context = s.doc().unwrap().context();
+    let edit = SetBlockText::at(0, 0, "First".into());
+    edit.execute(&mut s, context).unwrap();
+    let id = s.block(0, 0).unwrap().id.clone().unwrap();
+    let before = observe(&s);
+    assert_eq!(edit.execute(&mut s, context).unwrap_err().code(), "stale_revision");
+    for p in [json!({"html":"x"}), json!({"slide":0,"block":1,"html":"x"}), json!({"slide":0,"block":0,"html":"x".repeat(262145)})] {
+        assert!(s.execute("block.text", &p).is_err());
+    }
+    assert_eq!(before, observe(&s));
+    for target in [json!({"slide":0,"block":0}), json!({"slide":0,"block":id})] {
+        for nested in [false, true] {
+            let mut p = if nested { json!({"target":target}) } else { target.clone() };
+            p["html"] = json!("<div>A</div><div>B</div>");
+            s.execute("block.text", &p).unwrap();
+            assert_eq!(s.block(0, 0).unwrap().title.as_deref(), Some("A<br>B"));
+            assert_eq!(s.doc().unwrap().history.undo.last().unwrap().label, "Edit text");
+            assert_eq!(s.pending_requests().last(), Some(&lythos_engine::Request::Block { slide: 0, block: 0 }));
+        }
+    }
+}
+
+#[test]
+fn diagnostic_journal_is_bounded_and_replay_is_explicit() {
+    use std::{cell::Cell, rc::Rc};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let count = Rc::new(Cell::new(0));
+    let recorded = Rc::clone(&count);
+    s.set_replay_sink(Some(Box::new(move |id, p| {
+        if id == "block.text" && p["html"].as_str().unwrap().starts_with("private") {
+            recorded.set(recorded.get() + 1);
+        }
+    })));
+    for i in 0..1000 {
+        s.execute("block.text", &json!({"slide":0,"block":0,"html":format!("private {i}")})).unwrap();
+    }
+    assert_eq!(count.get(), 1000);
+    s.set_replay_sink(None);
+    for _ in 0..4 {
+        s.execute("archive.apply", &json!({"files":[{"member":"asset","base64":"YWFh".repeat(100_000)}]})).unwrap();
+    }
+    let uid = s.doc().unwrap().uid;
+    let asset = s.doc().unwrap().archive.get("asset").unwrap().bytes.clone();
+    assert!(!asset.is_unique());
+    s.thumbs.entry(uid).or_default().jpgs.push(Some(vec![0; 4096]));
+    s.execute("edit.undo", &json!({})).unwrap();
+    let history = &s.doc().unwrap().history;
+    let undo = history.undo.iter().map(|e| e.cost).sum::<u64>();
+    let redo = history.redo.iter().map(|e| e.cost).sum::<u64>();
+    let thumbs = s.thumbs[&uid].jpgs.iter().flatten().map(Vec::len).sum::<usize>();
+    assert_eq!(redo, 300_000);
+    assert!(undo <= lythos_engine::UNDO_BYTE_BUDGET);
+    s.execute("edit.redo", &json!({})).unwrap();
+    s.execute("file.close", &json!({})).unwrap();
+    assert!(asset.is_unique(), "only this test should still own the asset");
+    assert!(s.thumbs.is_empty());
+    let diagnostics = serde_json::to_string(&s.journal).unwrap();
+    eprintln!("undo {undo}, redo {redo}, synthetic thumbnail {thumbs}, serialized journal {} bytes", diagnostics.len());
+    assert_eq!(s.journal.len(), lythos_engine::JOURNAL_LIMIT);
+    assert!(s.journal_dropped >= 1000 - lythos_engine::JOURNAL_LIMIT as u64);
+    assert!(diagnostics.len() < 8 << 20);
+    assert!(!diagnostics.contains("private") && !diagnostics.contains("YWFh"));
+}
+
+#[test]
+fn stable_command_history_policies_and_schemas() {
+    let empty = Session::new();
+    let open = opened();
+    let mut actual = Vec::new();
+    for spec in lythos_engine::command_specs() {
+        let policy = match (spec.journal, spec.undoable) {
+            (true, true) => "undo",
+            (true, false) => "noundo",
+            (false, false) => "query",
+            _ => panic!("{} would silently omit an undoable command from replay", spec.id),
+        };
+        let schema = spec.input_schema();
+        assert_eq!(schema["type"], "object", "{}", spec.id);
+        let input = if schema.get("properties").is_some() {
+            assert!(schema["examples"].as_array().is_some_and(|a| !a.is_empty()), "missing example for {}", spec.id);
+            "schema"
+        } else {
+            assert_eq!(schema["additionalProperties"], true, "{}", spec.id);
+            "legacy"
+        };
+        assert!(!spec.label.is_empty());
+        for session in [&empty, &open] {
+            let info = spec.info(session);
+            assert_eq!(info.enabled, info.disabled_reason.is_none());
+        }
+        actual.push(format!("{} {policy} {input}\n", spec.id));
+    }
+    actual.sort();
+    assert_eq!(actual.concat(), include_str!("command-policy.txt"));
+}
+
+#[test]
+fn model_publication_failure_keeps_the_previous_revision() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let archive = &mut s.doc_mut().unwrap().archive;
+    assert!(!archive.contains("stage.json"));
+    for i in archive.len()..lythos_archive::MAX_MEMBERS {
+        archive.set(&format!("members/{i}"), vec![], 1).unwrap();
+    }
+    let before = observe(&s);
+    let error = s.execute("design.camera", &json!({"move":"cut"})).unwrap_err();
+    assert!(matches!(error, EngineError::Archive(lythos_archive::ArchiveError::TooManyMembers { .. })));
+    assert_eq!(observe(&s), before);
+    assert!(s.doc().unwrap().stage.is_none());
+}
+
+#[test]
+fn a_stale_or_malformed_file_batch_cannot_turn_into_an_empty_replacement() {
+    let mut s = opened();
+    let context = s.doc().unwrap().context();
+    s.execute("deck.title", &json!({"title":"Manual"})).unwrap();
+    let before = observe(&s);
+    let change = json!({"member":"text.json","base64":"e30="});
+    assert!(matches!(s.execute("archive.apply", &json!({"expected":context,"files":[change]})), Err(EngineError::Stale)));
+    for malformed in [
+        json!({"member":"text.json","remove":"true"}),
+        json!({"member":"text.json","base64":false}),
+        json!({"member":"text.json","base64":null}),
+        json!({"member":"text.json","base64":"","remove":true}),
+    ] {
+        assert!(s.execute("archive.apply", &json!({"files":[change,malformed]})).is_err());
+    }
+    assert_eq!(before, observe(&s));
+}
+
+#[test]
+fn scoped_block_handles_expire_on_edit_and_undo() {
+    use lythos_engine::{BlockIndex, SlideIndex};
+    let mut s = opened();
+    let d = s.doc().unwrap();
+    let sl = d.slide_id(SlideIndex::new(6)).unwrap();
+    let id = d.block_id(sl, BlockIndex::new(1)).unwrap();
+    assert!(d.read_block(id).is_ok());
+    s.execute("block.text", &json!({"slide":6,"block":1,"html":"Changed"})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(matches!(s.doc().unwrap().read_block(id), Err(EngineError::Stale)));
+    assert!(s.doc().unwrap().block_id(sl, BlockIndex::new(1)).is_none());
 }

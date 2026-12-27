@@ -452,6 +452,9 @@ fn export_options(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let busy = app.export_busy();
+                if busy && ui.button("Cancel").clicked() {
+                    app.cancel_export();
+                }
                 let label = if busy {
                     "Exporting…"
                 } else if kind == 0 {
@@ -475,6 +478,7 @@ fn export_options(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     } else {
         if kind == 2 {
             title_row(app, ui, t);
+            ui.label("Hidden slides are skipped during playback. Their contents remain embedded in the HTML file.");
         }
         ui.add_space(4.0);
         let label = match kind {

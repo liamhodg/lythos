@@ -17,7 +17,7 @@ pub fn tools() -> Vec<Value> {
             json!({
                 "name": c.id,
                 "description": format!("{} ({}). Parameters: {}", c.label, c.menu.join(" > "), c.params),
-                "inputSchema": { "type": "object", "additionalProperties": true },
+                "inputSchema": c.input_schema(),
             })
         })
         .collect()
@@ -54,7 +54,7 @@ pub fn handle(session: &mut Session, req: &Value) -> Option<Value> {
                     &id,
                     json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() }], "isError": false }),
                 ),
-                Err(e) => reply(&id, json!({ "content": [{ "type": "text", "text": e.to_string() }], "isError": true })),
+                Err(e) => reply(&id, json!({ "content": [{ "type": "text", "text": e.to_string() }], "isError": true, "code":e.code() })),
             }
         }
         _ => error(&id, -32601, &format!("method not found: {method}")),
@@ -117,5 +117,27 @@ mod tests {
         assert_eq!(r["result"]["isError"], true);
         assert_eq!(call(&mut s, "tools/call", json!({ "name": "nope" }))["error"]["code"], -32602);
         assert_eq!(call(&mut s, "bogus", json!({}))["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn text_schema_and_stdio_match_the_typed_operation() {
+        let mut s = Session::new();
+        let schema = tools().into_iter().find(|c| c["name"] == "block.text").unwrap()["inputSchema"].clone();
+        assert_eq!(schema["properties"]["target"]["required"], json!(["slide", "block"]));
+        s.execute("file.new", &json!({})).unwrap();
+        let mut typed = Session::new();
+        typed.add_document(s.doc().unwrap().clone());
+        let ctx = typed.doc().unwrap().context();
+        let op = lythos_engine::cmd::block::SetBlockText::at(0, 0, "<div>A</div><div>B</div>".into());
+        op.execute(&mut typed, ctx).unwrap();
+        let response = call(&mut s, "tools/call", json!({"name":"block.text","arguments":{"slide":0,"block":0,"html":op.html}}));
+        assert_eq!(response["result"]["isError"], false);
+        assert_eq!(typed.doc().unwrap().text, s.doc().unwrap().text);
+        assert_eq!(typed.doc().unwrap().selection, s.doc().unwrap().selection);
+        assert_eq!(typed.pending_requests(), s.pending_requests());
+        assert_eq!(typed.journal.back().unwrap().id, "block.text");
+        let invalid = call(&mut s, "tools/call", json!({"name":"block.text","arguments":{"html":"x"}}));
+        assert_eq!(invalid["result"]["code"], "bad_input");
+        assert_eq!(s.doc().unwrap().history.undo.len(), 1);
     }
 }

@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::bridge::StageCommand;
 use crate::stage::{PageId, StageHost};
 
 /// A shot that does not settle in this long is skipped.
@@ -291,7 +292,7 @@ impl Thumbs {
             let id = self.next_id;
             let (t, fp) = info(shot);
             self.sent_fp.insert(shot, fp);
-            stage.send(page, &serde_json::json!({ "op": "settle", "id": id, "shot": shot, "t": t }));
+            stage.send(page, &StageCommand::Settle { id, shot, t }.wire());
             self.pending = Some(Pending::Settling { id, shot, since: Instant::now() });
         }
         if self.queue.is_empty() && self.pending.is_none() && self.finished_after.is_none() {

@@ -24,8 +24,8 @@ impl DeckText {
         parse("text.json", s)
     }
 
-    pub fn to_json(&self) -> String {
-        to_pretty(self)
+    pub fn to_json(&self) -> Result<String, ModelError> {
+        to_pretty("text.json", self)
     }
 }
 

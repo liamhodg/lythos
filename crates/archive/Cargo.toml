@@ -2,6 +2,7 @@
 name = "lythos-archive"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Reader and writer for .lys decks: an uncompressed POSIX tar held in memory"
 

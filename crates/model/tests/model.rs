@@ -19,7 +19,7 @@ fn text_json_round_trips_byte_for_byte() {
     assert_eq!(d.slides.len(), 30);
     // Serialised JSON ends with a trailing newline; the reference file has none. That one byte
     // is the only difference.
-    assert_eq!(d.to_json(), format!("{}\n", src.trim_end_matches('\n')), "load then save must not change the reference file");
+    assert_eq!(d.to_json().unwrap(), format!("{}\n", src.trim_end_matches('\n')), "load then save must not change the reference file");
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn unknown_keys_survive_at_every_level() {
 }
 "#;
     let d = DeckText::parse(src).unwrap();
-    let out = d.to_json();
+    let out = d.to_json().unwrap();
     assert!(out.contains("\"future\"") && out.contains("\"newthing\"") && out.contains("\"top\""));
     assert_eq!(DeckText::parse(&out).unwrap(), d);
 }
@@ -121,7 +121,7 @@ fn stage_data_round_trips_with_null_tmax_and_unknown_keys() {
 }
 "#;
     let s = StageData::parse(src).unwrap();
-    assert_eq!(s.to_json(), src);
+    assert_eq!(s.to_json().unwrap(), src);
 }
 
 #[test]
@@ -256,4 +256,13 @@ fn the_reference_page_patches_and_only_the_script_element_changes() {
     assert_eq!(out.matches("<script").count(), html.matches("<script").count());
     let head = &html[..html.find("<script>\n// All slide text").unwrap()];
     assert!(out.starts_with(head));
+}
+
+#[test]
+fn supported_stage_extensions_and_explicit_null_survive() {
+    let input = serde_json::json!({"lythos":1,"custom":true,"stage":{"w":1600.0,"h":900.0,"units":"px"},
+        "shots":{"s":{"tMax":null,"extraData":3,"travel":{"x":1},"cam":{"mode":"keys","lens":"a","keys":[{"t":1.0,"pos":[0.0,1.0,2.0],"target":[0.0,0.0,0.0],"x":2}]}}}});
+    let data = lythos_model::StageData::parse(&input.to_string()).unwrap();
+    let output: serde_json::Value = serde_json::from_str(&data.to_json().unwrap()).unwrap();
+    assert_eq!(input, output);
 }

@@ -196,7 +196,10 @@ impl StageHost for NullStage {
         let id = PageId(self.next);
         self.log.borrow_mut().opened.push((doc, role, size));
         let (w, h) = ((size.w as f32 * size.scale) as u32, (size.h as f32 * size.scale) as u32);
-        self.frame = [0xDB, 0xEA, 0xF1, 0xFF].repeat((w * h) as usize);
+        let pixels = (w as usize).checked_mul(h as usize).filter(|n| *n <= 64 * 1024 * 1024).ok_or("Stage too large")?;
+        if self.frame.len() / 4 < pixels {
+            self.frame = [0xDB, 0xEA, 0xF1, 0xFF].repeat(pixels);
+        }
         self.sizes.insert(id, size);
         self.dirty = true;
         Ok(id)
@@ -211,7 +214,9 @@ impl StageHost for NullStage {
     fn with_frame(&self, page: PageId, f: &mut dyn FnMut(Frame<'_>)) {
         if let (Some(s), false) = (self.sizes.get(&page), self.frame.is_empty()) {
             let (w, h) = ((s.w as f32 * s.scale) as u32, (s.h as f32 * s.scale) as u32);
-            f(Frame { w, h, bgra: &self.frame[..(w * h * 4) as usize], generation: 1 + self.log.borrow().paints });
+            if let Some(bgra) = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)).and_then(|n| self.frame.get(..n)) {
+                f(Frame { w, h, bgra, generation: 1 + self.log.borrow().paints });
+            }
         }
     }
     fn take_dirty(&mut self, page: PageId) -> Option<[u32; 4]> {

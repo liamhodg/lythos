@@ -29,6 +29,13 @@
     if (k === null) return null;
     if (!blobs[k]) {
       var body = bytes(table[k].b);
+      // Only the playable Blob gets the scene hooks. Insert in reverse line
+      // order so both offsets refer to the untouched script in the table.
+      if (k === 'app.js' && table[k].hooks) {
+        var lines = new TextDecoder().decode(body).split('\n');
+        table[k].hooks.slice().reverse().forEach(function (hook) { lines.splice(hook[0], 0, hook[1]); });
+        body = lines.join('\n');
+      }
       // An embedded page of the deck's own names its files too.
       if (table[k].t === 'text/html') body = named(new TextDecoder().decode(body), k.slice(0, k.lastIndexOf('/') + 1));
       // The name stays on the end, so code that asks what kind of file this is can still tell.
@@ -48,6 +55,7 @@
       return b ? 'url("' + b + '")' : m;
     });
   }
+  window.__lysHasMember = function (path) { return key(path) !== null; };
   window.__lysResolve = function (u) { return url(u) || u; };
   var f = window.fetch;
   window.fetch = function (u, o) { var b = typeof u === 'string' ? url(u) : null; return f.call(window, b || u, o); };

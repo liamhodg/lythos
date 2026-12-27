@@ -168,6 +168,8 @@ fn handle(mut s: TcpStream, tx: &Sender<Job>, want: &str, files: &HashSet<PathBu
                         if r["isError"] == true {
                             r
                         } else {
+                            let mut args = args.clone();
+                            args["frameId"] = r["frameId"].clone();
                             let mut out = ask(tx, "_frame_apply", args.clone());
                             for _ in 0..6 {
                                 if out["content"][0]["text"].as_str() != Some("pending") {
@@ -355,14 +357,16 @@ impl LythosApp {
             }
             "_sync" => {
                 let (applied, refused) = self.chat_sync();
-                text(&json!({ "applied": applied, "refused": refused }).to_string(), false)
+                text(&json!({ "applied": applied, "refused": refused }).to_string(), !refused.is_empty())
             }
             "embed_page" => match self.chat_ask_embed(&args) {
                 Ok(said) => text(&said, false),
                 Err(why) => text(&why, true),
             },
             "run_command" | "_text_begin" | "_eq_begin" | "add_picture" => {
-                self.chat_flush();
+                if let Err(e) = self.chat_flush() {
+                    return text(&e, true);
+                }
                 self.mcp_change(name, &args)
             }
             "list_slides" => {
@@ -433,7 +437,9 @@ impl LythosApp {
                 text(&format!("Shot {index} at t = {t:.1} s."), false)
             }
             "_frame_ask" => {
-                let Some((_, page)) = self.live else { return text("The stage is not showing.", true) };
+                if args.get("index").and_then(Value::as_u64).is_some_and(|i| self.session.active().is_none_or(|d| d.live.cur != i as usize)) {
+                    return text("The current shot changed.", true);
+                }
                 let show: Vec<String> = match args.get("groups").and_then(Value::as_array) {
                     Some(a) => a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
                     None => self.session.active().and_then(|d| d.live.shots.get(d.live.cur)).map(|s| s.show.clone()).unwrap_or_default(),
@@ -441,15 +447,18 @@ impl LythosApp {
                 if show.is_empty() {
                     return text("This shot shows no 3D group. Name groups, or set shot.set show first.", true);
                 }
-                self.scene.next += 1;
-                let id = self.scene.next;
-                self.scene.mcp_spheres = None;
-                self.scene.mcp_framing = true;
-                self.stage.send(page, &json!({ "op": "cam.frame", "id": id, "show": show }));
-                text("asked", false)
+                let Some(id) = self.request_frame(crate::scene::FrameOrigin::Chat, show) else { return text("The stage is not showing.", true) };
+                let mut reply = text("asked", false);
+                reply["frameId"] = json!(id);
+                reply
             }
             "_frame_apply" => {
-                let Some(spheres) = self.scene.mcp_spheres.clone() else { return text("pending", false) };
+                let Some(id) = args.get("frameId").and_then(Value::as_u64) else { return text("Missing frame request ID.", true) };
+                let spheres = match self.take_chat_frame(id) {
+                    Ok(Some(spheres)) => spheres,
+                    Ok(None) => return text("pending", false),
+                    Err(why) => return text(why, true),
+                };
                 if spheres.is_empty() {
                     return text("Nothing visible to frame at that time: the groups are empty or hidden. Try another t.", true);
                 }
@@ -465,19 +474,29 @@ impl LythosApp {
                     .filter(|a| a.len() == 3)
                     .map(|a| [a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0), a[2].as_f64().unwrap_or(1.0)])
                     .unwrap_or(defaults.dir);
+                let Some(d) = self.session.active() else { return text("No deck is open.", true) };
+                let Some(shot) = d.live.shots.get(d.live.cur) else { return text("No current shot.", true) };
+                let fov = d
+                    .stage
+                    .as_ref()
+                    .and_then(|s| s.shots.as_ref())
+                    .and_then(|m| m.get(&shot.key))
+                    .and_then(|o| o.cam.as_ref())
+                    .and_then(|c| c.fov)
+                    .unwrap_or(defaults.fov_deg);
                 let opts = lythos_engine::camera::FramingOptions {
+                    fov_deg: fov,
                     aspect: f64::from(1.0 / crate::app::height_over_width(self.session.active())),
                     shift,
                     margin,
                     dir,
                     push,
-                    ..defaults
                 };
                 let Some(fit) = lythos_engine::camera::fit_camera(&spheres, opts) else {
                     return text("The bounds are not usable.", true);
                 };
                 let keys = json!([{ "t": 0.0, "pos": fit.start, "target": fit.target }, { "t": length, "pos": fit.end, "target": fit.target }]);
-                let r = self.mcp_run("camera.path", json!({ "keys": keys, "shift": shift }));
+                let r = self.mcp_run("camera.path", json!({ "keys": keys, "shift": shift, "shiftY":0.0, "fov":fov }));
                 if r["isError"] == true {
                     return r;
                 }
@@ -645,19 +664,15 @@ impl LythosApp {
                 return refused(&wrong);
             }
         }
-        let Some((before, revision)) = self.session.active().map(|d| (d.text.clone().unwrap_or_default(), d.revision)) else {
-            return text("No deck is open.", true);
-        };
-        let out = self.mcp_run(id, params);
-        // block.part is how words get a colour or size of their own, so what it writes is its business.
-        let judged = !matches!(id, "edit.undo" | "edit.redo" | "block.part" | "block.style" | "block.convert_labels");
-        let after = self.session.active().filter(|d| d.revision != revision && judged).and_then(|d| d.text.as_ref());
-        let wrong = after.map(|a| guard::deck_problems(&before, a)).unwrap_or_default();
-        if wrong.is_empty() {
-            return out;
+        // These operations either restore an existing state or apply editor-owned styling.
+        if matches!(id, "edit.undo" | "edit.redo" | "block.part" | "block.style" | "block.convert_labels") {
+            return self.mcp_run(id, params);
         }
-        self.mcp_run("edit.undo", json!({}));
-        refused(&wrong)
+        match self.session.execute_checked_text(id, &params) {
+            Ok(v) => text(&v.to_string(), false),
+            Err(lythos_engine::EngineError::Refused(wrong)) => refused(&wrong),
+            Err(e) => text(&e.to_string(), true),
+        }
     }
 
     fn mcp_run(&mut self, id: &str, params: Value) -> Value {

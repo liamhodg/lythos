@@ -219,7 +219,7 @@ pub fn status_bar(app: &mut LythosApp, ui: &mut Ui) {
             None => format!("{n} cards"),
         };
         let kb = d.archive.total_bytes() as f64 / 1_048_576.0;
-        let unsaved = if d.is_dirty() { " · unsaved" } else { "" };
+        let unsaved = if d.is_dirty() || app.editing.as_ref().is_some_and(|e| e.dirty) { " · unsaved" } else { "" };
         let file = format!("{} files · {kb:.1} MB{unsaved}", d.archive.len());
         let level = if d.level < lythos_model::Level::Scene { format!(" · {}", d.level.name()) } else { String::new() };
         let mut l = ui.new_child(
@@ -234,6 +234,15 @@ pub fn status_bar(app: &mut LythosApp, ui: &mut Ui) {
             .on_hover_text("File > Info");
         if file_resp.clicked() {
             app.ui.backstage = true;
+        }
+        if let Some(status) = app.session.recovery.status(d.uid) {
+            let last = status.last_success.map(|time| format!("Backup {}s ago", lythos_engine::now_secs().saturating_sub(time)));
+            if let Some(error) = &status.error {
+                l.colored_label(egui::Color32::from_rgb(0xD6, 0x39, 0x31), "Backup failed")
+                    .on_hover_text(format!("{error}\n{}", last.as_deref().unwrap_or("No backup yet")));
+            } else if let Some(last) = last {
+                l.label(egui::RichText::new(last).font(theme::font(12.0)).color(t.text_dim));
+            }
         }
         let n_errors = app.session.active().map_or(0, |d| d.live.errors.len());
         if n_errors > 0 {

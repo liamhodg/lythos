@@ -192,6 +192,7 @@ pub(super) fn hide(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Conte
         }
         5 if t > run.mark + 4.0 => {
             save(app, &run.dir, "removed.png");
+            app.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             run.step = 6;
         }

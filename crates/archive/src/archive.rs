@@ -57,6 +57,16 @@ pub struct Archive {
 /// Members written first, in this order.
 const PRIORITY: [&str; 5] = ["index.html", "text.json", "stage.json", "lythos.js", "katex.css"];
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SaveStep {
+    Serialize,
+    VerifyMemory,
+    Write,
+    Sync,
+    VerifyDisk,
+    Rename,
+}
+
 impl Archive {
     pub fn new() -> Self {
         Self::default()
@@ -185,10 +195,16 @@ impl Archive {
     /// they replace, and only then renamed over it. On any failure the temporary file is removed
     /// and the original is as it was.
     pub fn save(&self, path: &Path, save_time: u64) -> Result<(), ArchiveError> {
+        self.save_checked(path, save_time, |_| Ok(()))
+    }
+
+    fn save_checked(&self, path: &Path, save_time: u64, check: impl Fn(SaveStep) -> std::io::Result<()>) -> Result<(), ArchiveError> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let fail = |what: &str, e: std::io::Error| ArchiveError::io(format!("{what} {}", path.display()), e);
+        check(SaveStep::Serialize).map_err(|e| fail("Cannot serialize", e))?;
         let bytes = self.to_bytes(save_time);
+        check(SaveStep::VerifyMemory).map_err(|e| fail("Cannot verify", e))?;
         self.verify_bytes(&bytes).map_err(|why| ArchiveError::io(format!("Cannot save {}", path.display()), std::io::Error::other(why)))?;
         // A save through a symlink replaces the file it points at, not the link.
         let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
@@ -208,17 +224,21 @@ impl Archive {
             }
         };
         let result = (|| -> std::io::Result<()> {
+            check(SaveStep::Write)?;
             file.write_all(&bytes)?;
             file.flush()?;
+            check(SaveStep::Sync)?;
             file.sync_all()?;
             if let Some(m) = &existing {
                 file.set_permissions(m.permissions())?;
             }
             drop(file);
             // What reached the disk is what was meant to.
+            check(SaveStep::VerifyDisk)?;
             if std::fs::read(&tmp)? != bytes {
                 return Err(std::io::Error::other("the file written does not match the deck; nothing was replaced"));
             }
+            check(SaveStep::Rename)?;
             std::fs::rename(&tmp, &target)?;
             // Make the rename itself durable (best effort: not every file system allows it).
             if let Ok(d) = std::fs::File::open(dir) {
@@ -278,4 +298,30 @@ fn strip_wrapper(entries: &mut IndexMap<String, Entry>, report: &mut OpenReport)
     let top = top.to_owned();
     *entries = std::mem::take(entries).into_iter().map(|(k, v)| (k[prefix.len()..].to_owned(), v)).collect();
     report.stripped_wrapper = Some(top);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_save_boundary_preserves_the_previous_file() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let dest = dir.path().join("original.lys");
+        let mut deck = Archive::new();
+        deck.set("index.html", "first", 1)?;
+        deck.save(&dest, 1)?;
+        let original = std::fs::read(&dest)?;
+        deck.set("index.html", "second", 2)?;
+        use SaveStep::*;
+        for stop in [Serialize, VerifyMemory, Write, Sync, VerifyDisk, Rename] {
+            let failed = deck.save_checked(&dest, 2, |step| if step == stop { Err(std::io::Error::other("simulated fault")) } else { Ok(()) });
+            assert!(failed.is_err_and(|e| e.to_string().contains("simulated fault")), "{stop:?}");
+            assert_eq!(std::fs::read(&dest)?, original, "{stop:?}");
+            assert_eq!(std::fs::read_dir(dir.path())?.count(), 1, "{stop:?}");
+        }
+        deck.save(&dest, 2)?;
+        assert_eq!(std::fs::read(dest)?, deck.to_bytes(2));
+        Ok(())
+    }
 }

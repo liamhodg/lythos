@@ -9,7 +9,7 @@
 //!   images, and CSS `url()` fonts) into a single double-clickable `.html` file backed by an
 //!   inline JSON member table and `standalone.js` virtual `fetch`/module shim, with lossless
 //!   round-trip extraction back into Lythos.
-//! - [`pdf::build`]: encodes rendered RGB stills in parallel across CPU cores (`Quality::Jpeg` or
+//! - [`pdf::build`]: encodes rendered RGB stills one page at a time (`Quality::Jpeg` or
 //!   `Quality::Lossless`), attaches outline bookmarks, and writes an invisible `/ToUnicode` text
 //!   layer supporting Latin-1 plus up to 60 extra Unicode math/Greek glyphs per page.
 

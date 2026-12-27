@@ -52,6 +52,14 @@ pub struct CommandInfo {
 }
 
 impl CommandSpec {
+    pub fn input_schema(&self) -> Value {
+        match self.id {
+            "block.text" => block::SetBlockText::schema(),
+            "camera.edit" => scene::CameraEdit::schema(),
+            _ => serde_json::json!({"type":"object","additionalProperties":true}),
+        }
+    }
+
     pub fn info(&self, s: &Session) -> CommandInfo {
         let e = (self.enabled)(s);
         CommandInfo {
@@ -288,6 +296,22 @@ pub struct SetUnset {
 }
 
 impl SetUnset {
+    /// Existing clients retain permissive decoding. Strict clients reject the entire patch.
+    pub fn decode(p: &Value, cmd: &str) -> crate::Result<Self> {
+        if p.get("strict") == Some(&Value::Bool(true)) {
+            if p.get("set").is_some_and(|v| !v.is_object()) {
+                return Err(bad(cmd, "set must be an object"));
+            }
+            if let Some(unset) = p.get("unset") {
+                let names = unset.as_array().ok_or_else(|| bad(cmd, "unset must be an array"))?;
+                if let Some(i) = names.iter().position(|v| !v.is_string()) {
+                    return Err(bad(cmd, format!("unset[{i}] must be a string")));
+                }
+            }
+        }
+        Ok(Self::from_params(p))
+    }
+
     /// Extract `set` (JSON object) and `unset` (JSON array of strings) from command parameters.
     pub fn from_params(p: &Value) -> Self {
         let set = p.get("set").and_then(Value::as_object).cloned().unwrap_or_default();

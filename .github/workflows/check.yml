@@ -1,0 +1,99 @@
+name: Rust checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+permissions:
+  contents: read
+jobs:
+  sources:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/check-sources.sh
+  headless:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: tools/check.sh
+        env:
+          RUSTUP_TOOLCHAIN: stable
+      - if: github.event_name == 'schedule'
+        run: cargo +stable test --locked -p lythos-engine seeded_text_history
+        env:
+          LYTHOS_SEQUENCE_STEPS: "2000"
+  minimum:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.95.0 --profile minimal
+      - run: cargo +1.95.0 check --locked --workspace --exclude lythos --exclude lythos-stage --all-targets
+  offline:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --prefix target/browser --no-save playwright@1.62.1
+      - run: target/browser/node_modules/.bin/playwright install chromium --only-shell
+      - run: cargo run --locked -p lythos-engine --example offline -- target/offline
+      - run: NODE_PATH="$PWD/target/browser/node_modules" node tools/offline.cjs target/offline
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-player-failures
+          path: |
+            target/offline/*.log
+            target/offline/*.png
+            target/offline/*.html
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      RUST_TEST_THREADS: "2"
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - if: runner.os == 'macOS'
+        run: command -v ninja || brew install ninja
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libvulkan-dev libgtk-3-dev libnss3 libnspr4 libdrm-dev libgbm-dev libasound2-dev libxcomposite-dev libxdamage-dev libxfixes-dev libxrandr-dev libxss-dev libxtst-dev
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+      - shell: bash
+        run: echo "CEF_PATH=${{ runner.temp }}/cef" >> "$GITHUB_ENV"
+      - run: cargo +stable build --locked --workspace
+      - run: cargo +stable check --workspace --locked --all-targets --all-features
+      - if: runner.os == 'macOS'
+        run: |
+          cargo +stable fmt --all -- --check
+          cargo +stable clippy --workspace --all-targets --all-features --locked -- -D warnings
+          cargo +stable test --workspace --locked
+          cargo +stable test --locked -p lythos --features selftest
+          cargo +stable doc --workspace --no-deps --locked
+      - if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
+        run: |
+          cargo +stable run --locked -p lythos --features selftest --bin lythos-bundle
+          LYTHOS_CPU_FRAMES=1 python3 tools/smoke.py target/debug/lythos.app/Contents/MacOS/lythos
+      - if: always() && runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-smoke
+          path: |
+            target/smoke-*/*/result.json
+            target/smoke-*/*/run.log
+            target/smoke-*/*/*.png

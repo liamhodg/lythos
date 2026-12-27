@@ -390,3 +390,23 @@ mod tests {
         assert!(fit_camera(&[([f64::MAX, 0.0, 0.0], f64::MAX)], opts).is_none());
     }
 }
+
+#[cfg(test)]
+mod projection_tests {
+    use super::{FramingOptions, fit_camera};
+
+    #[test]
+    fn matching_lens_fits_the_subject_and_push_deliberately_moves_closer() {
+        for fov in [20.0, 38.0] {
+            let opts = FramingOptions { fov_deg: fov, shift: 0.0, dir: [0.0, 0.0, 1.0], push: 0.12, ..Default::default() };
+            let fit = fit_camera(&[([0.0; 3], 1.0)], opts).unwrap();
+            let project = |z: f64, lens: f64| 1.0 / (z * (lens.to_radians() / 2.0).tan());
+            let start = project(fit.start[2], fov);
+            assert!((start - 0.9 / 1.1).abs() < 1e-9);
+            assert!((project(fit.end[2], fov) - start / 0.88).abs() < 1e-9);
+            if fov == 38.0 {
+                assert!(project(fit.start[2], 20.0) > 1.5);
+            }
+        }
+    }
+}

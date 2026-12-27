@@ -2,6 +2,7 @@
 name = "lythos-stage"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Lythos stage: off-screen Chromium (CEF) behind the StageHost trait, serving a deck from memory over lys://"
 

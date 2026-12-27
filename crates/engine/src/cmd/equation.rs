@@ -266,6 +266,7 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 fn set_macros(s: &mut Session, p: &Value) -> Result<Value> {
+    s.doc()?.check_stage()?;
     let macros: Option<indexmap::IndexMap<String, String>> = match p.get("macros") {
         Some(Value::Null) => None,
         Some(Value::Object(m)) => {
@@ -306,9 +307,10 @@ fn set_macros(s: &mut Session, p: &Value) -> Result<Value> {
         cache.insert((display, tex), html);
     }
     s.edit("Edit macros", |d| {
-        let st = d.stage.get_or_insert_with(Default::default);
-        st.macros = macros;
-        d.touch_stage();
+        d.edit_stage_data(|_, st| {
+            st.macros = macros;
+            Ok(())
+        })?;
         let t = d.text_mut()?;
         for sl in &mut t.slides {
             for b in &mut sl.blocks {
@@ -397,7 +399,10 @@ pub(crate) fn sync_katex(d: &mut DocState) -> Result<bool> {
 
 /// Remove `katex.css` and its link once the last equation is gone. Called when saving.
 pub(crate) fn prune_katex(d: &mut DocState) -> Result<()> {
-    if has_equations(d) || !d.archive.contains(lythos_web::katex::CSS_PATH) {
+    if d.text.is_none()
+        || has_equations(d)
+        || !d.member_str(lythos_web::katex::CSS_PATH).is_some_and(|css| css.ends_with(".lys-tex .katex{font-size:1em}\n"))
+    {
         return Ok(());
     }
     d.archive.remove(lythos_web::katex::CSS_PATH);

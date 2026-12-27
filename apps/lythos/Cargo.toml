@@ -2,6 +2,7 @@
 name = "lythos"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Lythos desktop app: a native editor for 3D camera decks"
 default-run = "lythos"

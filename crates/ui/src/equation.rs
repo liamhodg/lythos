@@ -341,7 +341,9 @@ impl LythosApp {
         match r.outcome {
             Ok(html) => {
                 // The typed `$tex$` stays a step of its own: undo once restores the literal text.
-                self.commit_burst();
+                if !self.commit_burst() {
+                    return;
+                }
                 let markup = lythos_model::inline_html(tex, &html);
                 self.stage.send(page, &json!({ "op": "edit.insertHtml", "html": markup, "back": back }));
                 self.eq.popover = None;
@@ -360,7 +362,9 @@ impl LythosApp {
             return;
         }
         // The literal text is committed first, so it is its own undo step.
-        self.commit_burst();
+        if !self.commit_burst() {
+            return;
+        }
         self.tex_request(Job::Inline { tex: tex.clone(), back }, &tex, false);
     }
 
@@ -1115,7 +1119,7 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
         .and_then(|(s, b, _)| {
             let d = app.session.active()?;
             let blk = d.block(s, b).cloned()?;
-            let dm_w = d.stage.as_ref().and_then(|x| x.stage).map_or(1600.0, |x| x.w);
+            let dm_w = d.stage.as_ref().and_then(|x| x.stage.as_ref()).map_or(1600.0, |x| x.w);
             let px = blk
                 .style
                 .as_ref()
@@ -1374,7 +1378,7 @@ pub fn pane_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, slide: usiz
     };
     let (src, display) = (blk.tex.clone().unwrap_or_default(), blk.display.unwrap_or(true));
     let style = blk.style.clone().unwrap_or_default();
-    let dm_w = app.session.active().and_then(|d| d.stage.as_ref()).and_then(|s| s.stage).map_or(1600.0, |s| s.w);
+    let dm_w = app.session.active().and_then(|d| d.stage.as_ref()).and_then(|s| s.stage.as_ref()).map_or(1600.0, |s| s.w);
     let px = style
         .get("fontSize")
         .and_then(|v| v.strip_suffix("vw")?.parse::<f64>().ok())

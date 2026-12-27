@@ -89,15 +89,45 @@ pub fn show(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     let red = if t.dark { Color32::from_rgb(0x55, 0x1E, 0x1A) } else { Color32::from_rgb(0xF9, 0xD6, 0xD2) };
     let skipped: Vec<String> = d.report.skipped.iter().map(|k| k.path.clone()).collect();
     let text_error = d.text_error.clone();
+    let stage_error = d.stage_error.clone();
     let not_started = !d.live.ready && app.live.is_some() && app.bars.started.get(&uid).is_some_and(|s| s.elapsed() > NOT_READY);
     let last_error = d.live.errors.last().cloned();
     let changed = app.bars.changed.contains(&uid);
     let level_note = d.level_note.clone();
     let skip_bar = !skipped.is_empty() && !app.bars.dismissed.contains(&uid);
-    if !(skip_bar || text_error.is_some() || not_started || changed || app.crash_stopped || app.no_webgl || level_note.is_some()) {
+    let rejected = app.editing.as_ref().is_some_and(|e| e.rejected);
+    if !(rejected
+        || skip_bar
+        || text_error.is_some()
+        || stage_error.is_some()
+        || not_started
+        || changed
+        || app.crash_stopped
+        || app.no_webgl
+        || level_note.is_some())
+    {
         return;
     }
     egui::Panel::top("lythos-bars").frame(egui::Frame::NONE).show(ui, |ui| {
+        if rejected {
+            let large = app.editing.as_ref().is_some_and(|e| e.browser_only);
+            let message = if large {
+                "Draft exceeds 256 KiB. Shorten it or copy it in sections before leaving."
+            } else {
+                "Draft unsaved. Copy your changes before discarding them."
+            };
+            bar(ui, red, t.text, message, &mut |ui| {
+                if ui.button("Discard draft").clicked() {
+                    app.discard_rejected_draft();
+                }
+                if !large
+                    && ui.button("Copy draft").clicked()
+                    && let Some(e) = &app.editing
+                {
+                    ui.ctx().copy_text(e.html.clone());
+                }
+            });
+        }
         if skip_bar {
             let list = skipped.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
             let more = if skipped.len() > 4 { format!(" and {} more", skipped.len() - 4) } else { String::new() };
@@ -107,6 +137,16 @@ pub fn show(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
                 }
                 if ui.button("Show in File > Info").clicked() {
                     app.ui.backstage = true;
+                }
+            });
+        }
+        if let Some(e) = &stage_error {
+            bar(ui, yellow, t.text, &format!("{e}. Scene editing is disabled. The original bytes will be saved."), &mut |ui| {
+                if ui.button("Extract stage.json…").clicked() {
+                    crate::chrome::extract_member(app, "stage.json");
+                }
+                if ui.button("Reset scene overrides").on_hover_text("Remove the damaged stage.json. Undo restores it.").clicked() {
+                    app.run("archive.remove", serde_json::json!({"member": "stage.json"}));
                 }
             });
         }

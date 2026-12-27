@@ -1,7 +1,7 @@
 //! Self-test scenarios: with `LYTHOS_SELFTEST=<dir>` the app drives itself through a scripted run
 //! and prints what happened, so a build can be checked without a screen. `LYTHOS_SELFTEST_MODE`
 //! picks the scenario (`roundtrip`, `edit`, `boxes`, `plain`, `equations`, `scene`, `present`,
-//! `export`, `recovery_a`, `recovery_b`; the default checks navigation and thumbnails).
+//! `export`, `recovery_a`, `recovery_b`, `recovery_c`; the default checks navigation and thumbnails).
 
 use std::path::{Path, PathBuf};
 
@@ -35,6 +35,7 @@ pub struct Run {
     pub went_down: Option<f32>,
     pub note: String,
     pub listed0: u64,
+    reported_transport: bool,
 }
 
 impl Run {
@@ -67,6 +68,12 @@ pub(crate) fn save(app: &LythosApp, dir: &Path, name: &str) {
 
 /// One tick of the chosen scenario.
 pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
+    if !run.reported_transport
+        && let Some(path) = app.stage_frame_transport()
+    {
+        eprintln!("[selftest] frame transport {path}");
+        run.reported_transport = true;
+    }
     match std::env::var("LYTHOS_SELFTEST_MODE").as_deref() {
         Ok("plain") => plain(app, run, t, ctx),
         Ok("roundtrip") => roundtrip(app, run, t, ctx),
@@ -94,31 +101,45 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
         Ok("noadvance") => editing::noadvance(app, run, t, ctx),
         Ok("convert") => equations::convert(app, run, t, ctx),
         Ok("export") => export::export_all(app, run, t, ctx),
-        // Edit and wait to be killed (crash recovery test).
+        // The external harness terminates only its own child after each checkpoint.
         Ok("recovery_a") => {
-            if run.step == 0 && t > 6.0 {
-                app.run("archive.add", json!({ "member": "notes/unsaved.txt", "base64": "aGk=" }));
+            if run.step == 0 && t > 1.0 && app.run("archive.add", json!({"member":"notes/unsaved.txt","base64":"aGk="})).is_some() {
                 run.step = 1;
             }
+            if run.step == 1 && app.session.active().is_some_and(|d| app.session.recovery.status(d.uid).and_then(|s| s.last_success).is_some()) {
+                eprintln!("[recovery] verified backup");
+                run.step = 2;
+            }
         }
-        // The next launch: what does it offer?
-        Ok("recovery_b") => {
-            if run.step == 0 && t > 4.0 {
-                eprintln!("[recovery] offered: {:?}", app.recovery_offer.iter().map(|e| (e.title.clone(), e.original.clone())).collect::<Vec<_>>());
-                if let Some(e) = app.recovery_offer.first().cloned() {
-                    app.run("file.recover", json!({ "file": e.file, "original": e.original }));
-                    let d = app.session.active();
-                    eprintln!(
-                        "[recovery] recovered: has the edit {:?} · unsaved {:?}",
-                        d.map(|d| d.archive.contains("notes/unsaved.txt")),
-                        d.map(|d| d.is_dirty())
-                    );
+        Ok(mode @ ("recovery_b" | "recovery_c")) if run.step == 0 => {
+            let Some(e) = app.recovery_offer.first().cloned() else { return };
+            if app.run("file.recover", json!({ "file": e.file, "original": e.original })).is_none() {
+                return;
+            }
+            app.recovery_offer.remove(0);
+            let verified =
+                |s: &lythos_engine::Session| s.active().and_then(|d| d.archive.get("notes/unsaved.txt")).is_some_and(|e| e.bytes.as_ref() == b"hi");
+            if !verified(&app.session) || !app.session.active().is_some_and(|d| d.is_dirty()) {
+                return;
+            }
+            run.step = 1;
+            if mode == "recovery_b" {
+                eprintln!("[recovery] adopted unsaved edit");
+            } else {
+                let path = run.dir.join("recovered.lys");
+                let mut re = lythos_engine::Session::new();
+                if app.run("file.save_as", json!({"path":path})).is_some()
+                    && re.execute("file.open", &json!({"path":path})).is_ok()
+                    && verified(&re)
+                    && app.session.recovery.dir.as_deref().is_some_and(|dir| lythos_engine::recovery::list(dir).is_empty())
+                {
+                    eprintln!("[recovery] verified saved edit");
                 }
                 app.quit_confirmed = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                run.step = 1;
             }
         }
+        Ok("recovery_b" | "recovery_c") => {}
         Ok("edit") => edit(app, run, t, ctx),
         Ok("boxes") => match run.step {
             0..=2 => boxes_picture(app, run, t),

@@ -2,6 +2,7 @@
 name = "lythos-chrome"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Lythos window chrome: theme, icons and ribbon widgets, forked from DeckCraft's egui frontend (MIT OR Apache-2.0)"
 

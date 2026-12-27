@@ -57,7 +57,7 @@ export function play(list, options = {}) {
   const shots = list;
   film.shots = shots;
   film.STILL = shots.filter((s) => s.still).map((s) => s.key);
-  if (window.__lysPre) window.__lysPre({ shots, V }); /* lythos-hook 1 */
+  if (window.__lysPre && window.__lysPre({ shots, V }) === false) return; /* lythos-hook 1 */
   const count = shots.length;
 
   // Shots marked `same` continue the previous shot's card.
