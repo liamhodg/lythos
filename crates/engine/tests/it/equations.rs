@@ -15,11 +15,11 @@ impl TexRenderer for Stub {
 }
 
 fn member_text(s: &Session, path: &str) -> Option<String> {
-    s.doc().unwrap().archive.get(path).map(|e| String::from_utf8_lossy(&e.bytes).into_owned())
+    s.doc().unwrap().archive().get(path).map(|e| String::from_utf8_lossy(&e.bytes).into_owned())
 }
 
 fn block(s: &Session, slide: usize, i: usize) -> lythos_model::Block {
-    s.doc().unwrap().text.as_ref().unwrap().slides[slide].blocks[i].clone()
+    s.doc().unwrap().text().unwrap().slides[slide].blocks[i].clone()
 }
 
 #[test]
@@ -62,12 +62,12 @@ fn a_new_font_grows_the_shared_sheet_once_and_plain_edits_keep_it() {
     let op = json!({"target":{"slide":2,"block":block},"tex":"\\mathfrak{x}","html":"<span class=\"mathfrak\">x</span>"});
     s.execute("block.tex", &op).unwrap();
     assert!(s.take_requests().iter().any(|r| matches!(r, Request::Reload)));
-    let css = s.doc().unwrap().archive.get("katex.css").unwrap().bytes.clone();
+    let css = s.doc().unwrap().archive().get("katex.css").unwrap().bytes.clone();
     assert!(std::str::from_utf8(&css).unwrap().contains("font-family:'KaTeX_Fraktur'"));
     s.execute("block.tex", &op).unwrap();
     s.execute("block.text", &json!({"target":{"slide":6,"block":1},"html":"<b>Plain title</b>"})).unwrap();
     assert!(s.take_requests().iter().all(|r| matches!(r, Request::Block { .. })));
-    assert_eq!(s.doc().unwrap().archive.get("katex.css").unwrap().bytes.as_ptr(), css.as_ptr());
+    assert_eq!(s.doc().unwrap().archive().get("katex.css").unwrap().bytes.as_ptr(), css.as_ptr());
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn the_stylesheet_leaves_with_the_last_equation_when_saved() {
     let mut s2 = Session::new();
     s2.execute("file.open", &json!({ "path": out })).unwrap();
     assert!(member_text(&s2, "katex.css").is_some());
-    let eq = s2.doc().unwrap().text.as_ref().unwrap().slides[2].blocks.iter().position(|b| b.tex.is_some()).unwrap();
+    let eq = s2.doc().unwrap().text().unwrap().slides[2].blocks.iter().position(|b| b.tex.is_some()).unwrap();
     s2.execute("block.delete", &json!({ "targets": [{ "slide": 2, "block": eq }] })).unwrap();
     s2.execute("file.save", &json!({})).unwrap();
     assert!(member_text(&s2, "katex.css").is_none());
@@ -150,12 +150,12 @@ fn macros_rerender_every_equation_in_one_undo_step() {
     assert_eq!(n["equations"].as_array().unwrap().len(), 1);
     let steps = s.execute("edit.history", &json!({})).unwrap()["undo"].as_array().map(Vec::len).unwrap_or(0);
     s.execute("deck.macros", &json!({ "macros": { "\\tr": "\\operatorname{tr}" } })).unwrap();
-    assert_eq!(s.doc().unwrap().stage.as_ref().unwrap().macros.as_ref().unwrap()["\\tr"], "\\operatorname{tr}");
+    assert_eq!(s.doc().unwrap().stage().unwrap().macros.as_ref().unwrap()["\\tr"], "\\operatorname{tr}");
     let steps2 = s.execute("edit.history", &json!({})).unwrap()["undo"].as_array().map(Vec::len).unwrap_or(0);
     assert_eq!(steps2, steps + 1);
     assert!(s.execute("deck.macros", &json!({ "macros": { "tr": "x" } })).is_err());
     s.execute("edit.undo", &json!({})).unwrap();
-    assert!(s.doc().unwrap().stage.as_ref().is_none_or(|st| st.macros.is_none()));
+    assert!(s.doc().unwrap().stage().is_none_or(|st| st.macros.is_none()));
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn an_enormous_source_is_refused_instead_of_stalling_the_typesetter() {
 #[test]
 fn maths_typed_into_words_brings_the_stylesheet_too() {
     let mut s = opened();
-    let t = s.doc().unwrap().text.clone().unwrap();
+    let t = s.doc().unwrap().text().unwrap();
     let (slide, i) =
         t.slides.iter().enumerate().find_map(|(n, sl)| sl.blocks.iter().position(|b| b.kind() == lythos_model::Kind::Title).map(|i| (n, i))).unwrap();
     assert!(member_text(&s, "katex.css").is_none());
@@ -212,7 +212,7 @@ fn maths_typed_into_words_brings_the_stylesheet_too() {
 #[ignore = "diagnostic listing of legacy equations in the reference deck"]
 fn list_conversions() {
     let s = opened();
-    let t = s.doc().unwrap().text.clone().unwrap();
+    let t = s.doc().unwrap().text().unwrap();
     for (si, sl) in t.slides.iter().enumerate() {
         for (bi, b) in sl.blocks.iter().enumerate() {
             let mut fields: Vec<&str> = vec![];

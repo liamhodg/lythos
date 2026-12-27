@@ -49,7 +49,7 @@ fn text_json_that_is_not_json_opens_play_only_with_the_line_of_the_error() {
     s.execute("file.open", &json!({ "path": p })).unwrap();
     let d = s.doc().unwrap();
     assert_eq!(d.level as u8, 0, "level 0");
-    assert!(d.text_error.as_deref().is_some_and(|e| e.contains("line 3")), "{:?}", d.text_error);
+    assert!(d.text_error().is_some_and(|e| e.contains("line 3")), "{:?}", d.text_error());
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn a_block_with_none_of_the_kind_keys_is_kept_and_written_back() {
     });
     let mut s = Session::new();
     s.execute("file.open", &json!({ "path": p })).unwrap();
-    let before = s.doc().unwrap().text.as_ref().unwrap().slides[0].blocks.len();
+    let before = s.doc().unwrap().text().unwrap().slides[0].blocks.len();
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("o.lys");
     s.execute("block.text", &json!({ "target": { "slide": 1, "block": 1 }, "html": "edit elsewhere" })).unwrap();

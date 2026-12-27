@@ -33,13 +33,13 @@ fn in_root(html: &str) -> Vec<(&'static str, &'static str, [u8; 3])> {
 }
 
 pub fn deck_colours(app: &LythosApp) -> Vec<(&'static str, &'static str, [u8; 3])> {
-    let html = app.session.active().and_then(|d| d.archive.get("index.html")).map(|e| String::from_utf8_lossy(&e.bytes).into_owned());
+    let html = app.session.active().and_then(|d| d.archive().get("index.html")).map(|e| String::from_utf8_lossy(&e.bytes).into_owned());
     let found = html.map(|h| in_root(&h)).unwrap_or_default();
     if found.is_empty() { PALETTE.to_vec() } else { found }
 }
 
 pub fn current(app: &LythosApp, name: &str, authored: [u8; 3]) -> [u8; 3] {
-    app.session.active().and_then(|d| d.stage.as_ref()?.vars.as_ref()?.get(name)).and_then(|v| parse_hex(v)).unwrap_or(authored)
+    app.session.active().and_then(|d| d.stage()?.vars.as_ref()?.get(name)).and_then(|v| parse_hex(v)).unwrap_or(authored)
 }
 
 pub fn shown(app: &LythosApp, value: &str) -> Option<Color32> {

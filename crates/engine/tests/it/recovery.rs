@@ -45,7 +45,7 @@ fn a_killed_session_leaves_a_copy_that_opens_with_the_edit_and_a_clean_save_leav
     assert_eq!(found.len(), 1);
     let mut next = Session::new();
     next.execute("file.open", &json!({ "path": found[0].file })).unwrap();
-    assert!(next.doc().unwrap().archive.contains("notes/a.txt"), "the edit survived");
+    assert!(next.doc().unwrap().archive().contains("notes/a.txt"), "the edit survived");
     s.execute("file.save_as", &json!({ "path": save_to.path().join("x.lys") })).unwrap();
     assert_eq!(files(dir.path()), 0);
     assert!(recovery::list(dir.path()).is_empty());
@@ -150,14 +150,14 @@ fn recovery_survives_a_second_crash_before_the_next_tick() {
     let pending = recovery::list(dir.path());
     assert_eq!(pending.len(), 1);
     let mut third = recover(dir.path(), &pending[0]);
-    assert!(third.doc().unwrap().archive.contains("notes/twice.txt"));
+    assert!(third.doc().unwrap().archive().contains("notes/twice.txt"));
     assert!(third.doc().unwrap().is_dirty());
     let save = dir.path().join("saved.lys");
     third.execute("file.save_as", &json!({"path":save})).unwrap();
     assert!(recovery::list(dir.path()).is_empty());
     let mut reopened = Session::new();
     reopened.execute("file.open", &json!({"path":save})).unwrap();
-    assert!(reopened.doc().unwrap().archive.contains("notes/twice.txt"));
+    assert!(reopened.doc().unwrap().archive().contains("notes/twice.txt"));
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn failed_save_and_backup_preserve_the_adopted_copy_and_retry_is_delayed() {
     assert!(s.recovery.status(uid).unwrap().error.is_none());
     assert!(!entry.file.exists());
     let latest = recovery::list(dir.path()).remove(0);
-    assert!(recover(dir.path(), &latest).doc().unwrap().archive.contains("notes/b.txt"));
+    assert!(recover(dir.path(), &latest).doc().unwrap().archive().contains("notes/b.txt"));
     s.discard_recovery();
     assert!(recovery::list(dir.path()).is_empty());
 }

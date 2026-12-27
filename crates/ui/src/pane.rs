@@ -154,7 +154,7 @@ fn picture_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &Selected
     let Some(blk) = d.block(t.slide, t.block) else { return };
     let target = json!({ "slide": t.slide, "block": t.block });
     let path = blk.img.as_deref().unwrap_or_default();
-    let natural = d.archive.get(path).and_then(|e| {
+    let natural = d.archive().get(path).and_then(|e| {
         let (w, h) = lythos_model::image_size(&e.bytes)?;
         Some(format!("{w} × {h} px · {}", crate::backstage::human_size(e.bytes.len() as u64)))
     });

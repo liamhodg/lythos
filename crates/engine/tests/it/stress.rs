@@ -212,7 +212,7 @@ fn many_save_edit_reopen_cycles_stay_the_same_size_and_leave_nothing_behind() {
         if i % 5 == 0 {
             let mut r = Session::new();
             r.execute("file.open", &json!({ "path": path })).unwrap();
-            let title = r.doc().unwrap().text.as_ref().unwrap().slides[6].blocks[1].title.clone().unwrap_or_default();
+            let title = r.doc().unwrap().text().unwrap().slides[6].blocks[1].title.clone().unwrap_or_default();
             assert_eq!(title, format!("Cycle {i}"));
         }
     }
@@ -281,12 +281,12 @@ fn saving_over_a_file_someone_else_changed_is_not_silent() {
     s.execute("file.save", &json!({ "overwrite": true })).unwrap();
     let mut check = Session::new();
     check.execute("file.open", &json!({ "path": path })).unwrap();
-    assert_eq!(check.doc().unwrap().text.as_ref().unwrap().slides[6].blocks[1].title.clone().unwrap_or_default(), "Mine");
+    assert_eq!(check.doc().unwrap().text().unwrap().slides[6].blocks[1].title.clone().unwrap_or_default(), "Mine");
 }
 
 fn state_of(s: &Session) -> String {
     let d = s.doc().unwrap();
-    format!("{}\n{}", serde_json::to_string(&d.text).unwrap(), serde_json::to_string(&d.stage).unwrap())
+    format!("{}\n{}", serde_json::to_string(&d.text()).unwrap(), serde_json::to_string(&d.stage()).unwrap())
 }
 
 #[test]
@@ -297,7 +297,7 @@ fn block_editing_always_undoes_and_redoes_exactly() {
     let mut counts = std::collections::BTreeMap::<&str, usize>::new();
     for step in 0..400 {
         let (slides, blocks_of): (usize, Vec<usize>) = {
-            let t = s.doc().unwrap().text.as_ref().unwrap();
+            let t = s.doc().unwrap().text().unwrap();
             (t.slides.len(), t.slides.iter().map(|sl| sl.blocks.len()).collect())
         };
         let slide = rng.below(slides);
@@ -352,7 +352,7 @@ fn block_editing_always_undoes_and_redoes_exactly() {
         if after == before {
             continue;
         }
-        let json_text = serde_json::to_string(&s.doc().unwrap().text).unwrap();
+        let json_text = serde_json::to_string(&s.doc().unwrap().text()).unwrap();
         if lythos_model::DeckText::parse(&json_text).is_err() {
             failures.push(format!("step {step}: {name} left text.json unreadable"));
         }
@@ -375,7 +375,7 @@ fn nonsense_geometry_and_sizes_are_kept_inside_what_can_be_shown() {
     let tgt = json!({ "slide": 6, "block": 1 });
     let probe = |s: &mut Session, id: &str, p: Value| -> String {
         let r = s.execute(id, &p);
-        let b = &s.doc().unwrap().text.as_ref().unwrap().slides[6].blocks[1];
+        let b = &s.doc().unwrap().text().unwrap().slides[6].blocks[1];
         format!(
             "{id} {p} -> {} | box {:?} style {:?}",
             match &r {
@@ -395,7 +395,7 @@ fn nonsense_geometry_and_sizes_are_kept_inside_what_can_be_shown() {
         json!({ "x": 1e300, "y": 1e300, "w": 1e300 }),
     ] {
         report.push(probe(&mut s, "block.place", json!({ "target": tgt, "box": b })));
-        let blk = s.doc().unwrap().text.as_ref().unwrap().slides[6].blocks[1].box_.clone();
+        let blk = s.doc().unwrap().text().unwrap().slides[6].blocks[1].box_.clone();
         if let Some(bx) = blk {
             assert!((-20.0..=120.0).contains(&bx.x) && (-20.0..=120.0).contains(&bx.y), "{report:?}");
             assert!(bx.w >= 2.0 && bx.w <= 100.0, "{report:?}");
@@ -403,7 +403,7 @@ fn nonsense_geometry_and_sizes_are_kept_inside_what_can_be_shown() {
     }
     for px in [0.0, 1.0, 5.0, 4000.0, 1e9] {
         report.push(probe(&mut s, "format.size", json!({ "target": tgt, "px": px })));
-        let stored = s.doc().unwrap().text.as_ref().unwrap().slides[6].blocks[1].style.as_ref().and_then(|m| m.get("fontSize")).cloned();
+        let stored = s.doc().unwrap().text().unwrap().slides[6].blocks[1].style.as_ref().and_then(|m| m.get("fontSize")).cloned();
         if let Some(val) = stored {
             let effective_px = if let Some(vw) = val.strip_suffix("vw").and_then(|v| v.parse::<f64>().ok()) {
                 vw * 19.2
@@ -415,11 +415,8 @@ fn nonsense_geometry_and_sizes_are_kept_inside_what_can_be_shown() {
     }
     for v in [0.0, 0.01, 50.0, -3.0] {
         report.push(probe(&mut s, "format.line_height", json!({ "target": tgt, "value": v })));
-        let lh = s.doc().unwrap().text.as_ref().unwrap().slides[6].blocks[1]
-            .style
-            .as_ref()
-            .and_then(|m| m.get("lineHeight"))
-            .and_then(|v| v.parse::<f64>().ok());
+        let lh =
+            s.doc().unwrap().text().unwrap().slides[6].blocks[1].style.as_ref().and_then(|m| m.get("lineHeight")).and_then(|v| v.parse::<f64>().ok());
         if let Some(l) = lh {
             assert!((0.5..=5.0).contains(&l), "{report:?}");
         }
@@ -428,7 +425,7 @@ fn nonsense_geometry_and_sizes_are_kept_inside_what_can_be_shown() {
 }
 
 fn members(s: &mut Session) -> Vec<(String, Vec<u8>)> {
-    s.doc().unwrap().archive.iter().filter(|(p, _)| !p.starts_with(".lythos/")).map(|(p, e)| (p.to_owned(), e.bytes.to_vec())).collect()
+    s.doc().unwrap().archive().iter().filter(|(p, _)| !p.starts_with(".lythos/")).map(|(p, e)| (p.to_owned(), e.bytes.to_vec())).collect()
 }
 
 #[test]
@@ -492,7 +489,7 @@ fn a_big_deck_exports_without_blowing_up() {
 fn a_batch_of_file_changes_is_one_undo_step_and_all_or_nothing() {
     let mut s = opened();
     let before = state_of(&s);
-    let n = s.doc().unwrap().history.undo.len();
+    let n = s.doc().unwrap().history().undo.len();
     s.execute(
         "archive.apply",
         &json!({ "files": [
@@ -502,7 +499,7 @@ fn a_batch_of_file_changes_is_one_undo_step_and_all_or_nothing() {
     ] }),
     )
     .unwrap();
-    assert_eq!(s.doc().unwrap().history.undo.len(), n + 1);
+    assert_eq!(s.doc().unwrap().history().undo.len(), n + 1);
     s.undo().unwrap();
     assert_eq!(state_of(&s), before, "one undo puts every file back");
     s.redo().unwrap();
@@ -569,7 +566,7 @@ fn seeded_text_history_matches_the_reference_model() {
                     s.execute("block.text", &json!({"slide":0,"block":0,"html":text})).unwrap();
                 }
             }
-            let h = &s.doc().unwrap().history;
+            let h = &s.doc().unwrap().history();
             assert_eq!(s.block(0, 0).unwrap().title.as_ref(), Some(&text), "{context}");
             assert_eq!((h.undo.len(), h.redo.len()), (undo.len(), redo.len()), "{context}");
             s.take_requests();

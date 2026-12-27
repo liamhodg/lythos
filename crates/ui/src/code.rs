@@ -236,7 +236,7 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
         .session
         .active()
         .map(|d| {
-            d.archive
+            d.archive()
                 .iter()
                 .filter(|(k, e)| {
                     (k.ends_with(".js") || k.ends_with(".css") || *k == "index.html") && !k.contains("lib/three") && e.bytes.len() < 400_000
@@ -266,7 +266,7 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     });
     combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "File"));
     if let Some(m) = pick {
-        let text = app.session.active().and_then(|d| d.archive.get(&m)).map(|e| String::from_utf8_lossy(&e.bytes).into_owned()).unwrap_or_default();
+        let text = app.session.active().and_then(|d| d.archive().get(&m)).map(|e| String::from_utf8_lossy(&e.bytes).into_owned()).unwrap_or_default();
         app.ui.code.member = m;
         app.ui.code.loaded = text.clone();
         app.ui.code.buf = text;
@@ -282,7 +282,7 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
             && let Some(d) = app.session.active()
         {
             let member = app.ui.code.member.clone();
-            if d.archive.get(&member).is_none_or(|e| e.bytes.as_ref() != app.ui.code.loaded.as_bytes()) {
+            if d.archive().get(&member).is_none_or(|e| e.bytes.as_ref() != app.ui.code.loaded.as_bytes()) {
                 app.toast = Some(crate::toast::Toast::error("This file has changed since you opened it. Copy your edits before reloading it."));
             } else {
                 let op = ArchiveOperation::Replace { member, bytes: app.ui.code.buf.as_bytes().to_vec() };

@@ -170,7 +170,7 @@ fn save_needs_a_lys_path_for_imported_decks() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = opened();
     let folder = dir.path().join("talk");
-    let a = &s.doc().unwrap().archive;
+    let a = &s.doc().unwrap().archive();
     lythos_archive::convert::export_folder(a, &folder, false).unwrap();
     let mut s2 = Session::new();
     let r = s2.execute("file.open", &json!({ "path": folder })).unwrap();
@@ -212,17 +212,17 @@ fn undo_history_is_capped_at_200_steps() {
     for i in 0..230 {
         s.execute("archive.add", &json!({ "member": format!("f{i}.txt") })).unwrap();
     }
-    assert_eq!(s.doc().unwrap().history.undo.len(), 200);
+    assert_eq!(s.doc().unwrap().history().undo.len(), 200);
 }
 
 #[test]
 fn pending_text_edits_count_toward_the_undo_byte_budget() {
     let mut s = opened();
-    fixture_with(&mut s, |d| d.history.byte_limit = 1);
+    fixture_with(&mut s, |d| d.set_history_byte_limit(1));
     for title in ["First", "Second", "Third"] {
         s.execute("block.text", &json!({"target": {"slide": 6, "block": 1}, "html": title})).unwrap();
     }
-    assert_eq!(s.doc().unwrap().history.undo.len(), 1);
+    assert_eq!(s.doc().unwrap().history().undo.len(), 1);
     s.undo().unwrap();
     assert_eq!(s.block(6, 1).unwrap().title.as_deref(), Some("Second"));
 }
@@ -339,7 +339,7 @@ fn page_errors_are_kept_but_only_the_last_fifty() {
 }
 
 fn title_of(s: &Session, slide: usize, block: usize) -> serde_json::Value {
-    serde_json::to_value(&s.doc().unwrap().text.as_ref().unwrap().slides[slide].blocks[block]).unwrap()
+    serde_json::to_value(&s.doc().unwrap().text().unwrap().slides[slide].blocks[block]).unwrap()
 }
 
 fn members(s: &mut Session) -> std::collections::BTreeMap<String, (u64, String)> {
@@ -353,7 +353,7 @@ fn members(s: &mut Session) -> std::collections::BTreeMap<String, (u64, String)>
 }
 
 fn bytes_of(s: &Session, m: &str) -> Vec<u8> {
-    s.doc().unwrap().archive.get(m).unwrap().bytes.to_vec()
+    s.doc().unwrap().archive().get(m).unwrap().bytes.to_vec()
 }
 
 const T: (u64, u64) = (6, 1); // slide 7's title block
@@ -440,14 +440,14 @@ fn two_hundred_undos_return_every_member_to_the_original_bytes() {
             _ => s.execute("format.bold", &json!({ "target": { "slide": 6, "block": 4 } })).unwrap(),
         };
     }
-    assert_eq!(s.doc().unwrap().history.undo.len(), 200);
+    assert_eq!(s.doc().unwrap().history().undo.len(), 200);
     for _ in 0..200 {
         s.execute("edit.undo", &json!({})).unwrap();
     }
     let d = s.doc().unwrap();
-    assert_eq!(d.archive.len(), orig_archive.len(), "the runtime files are gone again");
+    assert_eq!(d.archive().len(), orig_archive.len(), "the runtime files are gone again");
     for (p, e) in orig_archive.iter() {
-        assert_eq!(d.archive.get(p).unwrap().bytes, e.bytes, "{p}");
+        assert_eq!(d.archive().get(p).unwrap().bytes, e.bytes, "{p}");
     }
     assert_eq!(bytes_of(&s, "text.json"), orig_archive.get("text.json").unwrap().bytes.to_vec());
 }
@@ -457,7 +457,7 @@ fn a_failed_style_edit_installs_nothing() {
     let mut s = opened();
     let e = s.execute("block.style", &json!({ "target": { "slide": 6, "block": 1 }, "set": { "fontSize": "5px" } }));
     assert!(matches!(e, Err(EngineError::BadParams { .. })));
-    assert!(!s.doc().unwrap().archive.contains("lythos.js"), "the runtime install was rolled back with the edit");
+    assert!(!s.doc().unwrap().archive().contains("lythos.js"), "the runtime install was rolled back with the edit");
     assert_eq!(
         bytes_of(&s, "index.html"),
         std::fs::read(fixture()).map(|f| lythos_archive::Archive::from_bytes(&f).unwrap().0.get("index.html").unwrap().bytes.to_vec()).unwrap()
@@ -630,11 +630,11 @@ fn undo_and_redo_tell_the_stage_what_changed() {
 }
 
 fn slide_blocks(s: &Session, slide: usize) -> Vec<serde_json::Value> {
-    s.doc().unwrap().text.as_ref().unwrap().slides[slide].blocks.iter().map(|b| serde_json::to_value(b).unwrap()).collect()
+    s.doc().unwrap().text().unwrap().slides[slide].blocks.iter().map(|b| serde_json::to_value(b).unwrap()).collect()
 }
 
 fn layout_of(s: &Session, slide: usize) -> String {
-    s.doc().unwrap().text.as_ref().unwrap().slides[slide].layout.clone()
+    s.doc().unwrap().text().unwrap().slides[slide].layout.clone()
 }
 
 /// A valid 8 x 4 PNG header with a little payload; enough for the engine, which reads only the header.
@@ -666,11 +666,11 @@ fn card_anchors_and_widths_write_the_layout_string() {
 fn a_card_can_be_placed_and_returned_and_its_notes_touch_only_text_json() {
     let mut s = opened();
     s.execute("card.box", &json!({ "slide": 6, "box": { "x": 5.126, "y": 10, "w": 40 } })).unwrap();
-    let b = serde_json::to_value(&s.doc().unwrap().text.as_ref().unwrap().slides[6]).unwrap();
+    let b = serde_json::to_value(&s.doc().unwrap().text().unwrap().slides[6]).unwrap();
     assert_eq!((b["box"]["x"].as_f64(), b["box"]["w"].as_f64()), (Some(5.13), Some(40.0)), "positions are rounded to 0.01");
     assert!(s.execute("card.box", &json!({ "slide": 6, "box": { "w": 1 } })).is_err());
     s.execute("card.box", &json!({ "slide": 6, "box": null })).unwrap();
-    assert!(serde_json::to_value(&s.doc().unwrap().text.as_ref().unwrap().slides[6]).unwrap().get("box").is_none());
+    assert!(serde_json::to_value(&s.doc().unwrap().text().unwrap().slides[6]).unwrap().get("box").is_none());
     let mut t = opened();
     let before = members(&mut t);
     t.execute("card.notes", &json!({ "slide": 6, "text": "Pause on the inset before moving on." })).unwrap();
@@ -802,13 +802,13 @@ fn undoing_a_picture_insert_removes_the_media_member_too() {
     let mut s = opened();
     let original = std::fs::read(fixture()).unwrap();
     s.execute("insert.picture", &json!({ "slide": 6, "base64": png_b64(100, 100), "name": "p.png" })).unwrap();
-    assert!(s.doc().unwrap().archive.contains("media/p.png"));
+    assert!(s.doc().unwrap().archive().contains("media/p.png"));
     s.execute("edit.undo", &json!({})).unwrap();
     let d = s.doc().unwrap();
-    assert!(!d.archive.contains("media/p.png") && !d.archive.contains("lythos.js"));
+    assert!(!d.archive().contains("media/p.png") && !d.archive().contains("lythos.js"));
     let (orig, _) = lythos_archive::Archive::from_bytes(&original).unwrap();
     for (p, e) in orig.iter() {
-        assert_eq!(d.archive.get(p).unwrap().bytes, e.bytes, "{p}");
+        assert_eq!(d.archive().get(p).unwrap().bytes, e.bytes, "{p}");
     }
 }
 
@@ -842,7 +842,7 @@ fn links_need_a_safe_scheme_and_a_text_block() {
 fn box_style_and_items_edit_a_recognised_box() {
     let mut s = opened();
     s.execute("insert.box", &json!({ "slide": 18, "kind": "stats" })).unwrap();
-    let idx = s.doc().unwrap().text.as_ref().unwrap().slides[18].blocks.len() - 1;
+    let idx = s.doc().unwrap().text().unwrap().slides[18].blocks.len() - 1;
     let t = json!({ "slide": 18, "block": idx });
     s.execute("box.item_add", &json!({ "target": t })).unwrap();
     let html = slide_blocks(&s, 18)[idx]["html"].as_str().unwrap().to_owned();
@@ -881,7 +881,7 @@ fn copy_cut_and_paste_carry_blocks_and_their_pictures_to_another_card() {
     assert!(pasted_ids.iter().all(|i| !originals.contains(i)), "pasted blocks get new ids");
     let mut t = opened();
     t.execute("edit.paste", &json!({ "slide": 3, "text": text })).unwrap();
-    assert!(t.doc().unwrap().archive.contains("media/fig.png"));
+    assert!(t.doc().unwrap().archive().contains("media/fig.png"));
     assert!(t.execute("edit.paste", &json!({ "slide": 3, "text": "just some words" })).is_err());
     let mut u = opened();
     assert!(u.execute("edit.paste", &json!({ "slide": 3 })).is_err(), "nothing on this session's clipboard");
@@ -934,7 +934,7 @@ fn grow_and_shrink_start_from_the_size_the_page_reports_when_the_block_has_no_st
         },
     );
     s.execute("format.grow", &json!({ "target": { "slide": 6, "block": 1 } })).unwrap();
-    let px = s.doc().unwrap().text.as_ref().unwrap().slides[6].blocks[1].style.as_ref().unwrap()["fontSize"].clone();
+    let px = s.doc().unwrap().text().unwrap().slides[6].blocks[1].style.as_ref().unwrap()["fontSize"].clone();
     assert!(px.ends_with("vw"), "{px}");
 }
 
@@ -942,11 +942,11 @@ fn grow_and_shrink_start_from_the_size_the_page_reports_when_the_block_has_no_st
 fn formatting_a_selection_the_text_no_longer_has_is_refused_not_a_crash() {
     let mut s = opened();
     let slide = 6;
-    let last = s.doc().unwrap().text.as_ref().unwrap().slides[slide].blocks.len() - 1;
+    let last = s.doc().unwrap().text().unwrap().slides[slide].blocks.len() - 1;
     let select = json!({ "targets": [{ "kind": "block", "slide": slide, "block": last }] });
     s.execute("select.set", &select).unwrap();
     let kept = s.doc().unwrap().selection.clone();
-    let mut text = s.doc().unwrap().text.clone().unwrap();
+    let mut text = s.doc().unwrap().text().cloned().unwrap();
     text.slides[slide].blocks.truncate(1);
     s.execute("archive.replace", &json!({ "member": "text.json", "base64": lythos_engine::cmd::base64_encode(text.to_json().unwrap().as_bytes()) }))
         .unwrap();
@@ -955,7 +955,7 @@ fn formatting_a_selection_the_text_no_longer_has_is_refused_not_a_crash() {
     fixture_with(&mut s, |d| d.selection = kept);
     assert!(s.execute("format.bold", &json!({})).is_err());
     s.execute("edit.delete", &json!({})).unwrap();
-    assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides[slide].blocks.len(), 1, "nothing else was deleted");
+    assert_eq!(s.doc().unwrap().text().unwrap().slides[slide].blocks.len(), 1, "nothing else was deleted");
 }
 
 #[test]
@@ -975,7 +975,7 @@ fn the_page_title_can_be_changed_and_is_what_the_export_shows() {
     let before = s.doc().unwrap().page_title().unwrap();
     s.execute("deck.title", &json!({ "title": "  Data <&>\n Science " })).unwrap();
     assert_eq!(s.doc().unwrap().page_title().as_deref(), Some("Data <&> Science"));
-    let html = String::from_utf8(lythos_export::html::standalone(&s.doc().unwrap().archive).unwrap()).unwrap();
+    let html = String::from_utf8(lythos_export::html::standalone(s.doc().unwrap().archive()).unwrap()).unwrap();
     assert!(html.contains("<title>Data &lt;&amp;&gt; Science</title>"));
     assert!(s.execute("deck.title", &json!({ "title": "   " })).is_err());
     s.execute("edit.undo", &json!({})).unwrap();
@@ -991,11 +991,11 @@ fn a_new_deck_has_a_fixed_page_whose_shape_can_be_chosen() {
     s.execute("deck.page_size", &json!({ "size": "4:3" })).unwrap();
     let d = s.active().unwrap();
     assert_eq!(d.page_size(), Some(2));
-    assert_eq!(d.stage.as_ref().and_then(|x| x.stage.as_ref()).map(|x| (x.w, x.h)), Some((1200.0, 900.0)));
+    assert_eq!(d.stage().and_then(|x| x.stage.as_ref()).map(|x| (x.w, x.h)), Some((1200.0, 900.0)));
     s.execute("edit.undo", &json!({})).unwrap();
     let d = s.active().unwrap();
     assert_eq!(d.page_size(), Some(0));
-    assert!(d.stage.as_ref().and_then(|x| x.stage.as_ref()).is_none());
+    assert!(d.stage().and_then(|x| x.stage.as_ref()).is_none());
     assert!(s.execute("deck.page_size", &json!({ "size": "2:1" })).is_err());
 }
 
@@ -1006,7 +1006,7 @@ fn every_template_makes_a_deck_in_its_own_colours_and_face() {
         s.execute("file.new", &json!({ "template": theme.id })).unwrap();
         let d = s.active().unwrap();
         assert_eq!(d.page_size(), Some(0), "{}", theme.name);
-        let member = |m: &str| String::from_utf8(d.archive.get(m).unwrap().bytes.to_vec()).unwrap();
+        let member = |m: &str| String::from_utf8(d.archive().get(m).unwrap().bytes.to_vec()).unwrap();
         let page = member("index.html");
         assert_eq!(page.matches(":root{").count(), 1, "{}", theme.name);
         assert!(!page.contains("/*theme:"), "{}", theme.name);
@@ -1023,7 +1023,7 @@ fn the_camera_can_be_told_to_cut_between_slides() {
     let mut s = Session::new();
     s.execute("file.new", &json!({ "template": "harbour" })).unwrap();
     s.execute("design.camera", &json!({ "move": "cut" })).unwrap();
-    let camera = |s: &Session| s.active().unwrap().stage.as_ref().and_then(|x| x.camera.clone());
+    let camera = |s: &Session| s.active().unwrap().stage().and_then(|x| x.camera.clone());
     assert_eq!(camera(&s).as_deref(), Some("cut"));
     s.execute("design.camera", &json!({ "move": "fly" })).unwrap();
     assert_eq!(camera(&s), None);
@@ -1037,7 +1037,7 @@ fn the_unit_converter_leaves_embedded_data_alone() {
     for theme in &lythos_web::THEMES {
         let mut s = Session::new();
         s.execute("file.new", &json!({ "template": theme.id })).unwrap();
-        let page = String::from_utf8(s.active().unwrap().archive.get("index.html").unwrap().bytes.to_vec()).unwrap();
+        let page = String::from_utf8(s.active().unwrap().archive().get("index.html").unwrap().bytes.to_vec()).unwrap();
         assert!(page.contains(r"var G=/url\([^)]*\)|(\d)(vw|vh)\b/g"), "{}", theme.name);
     }
 }
@@ -1066,7 +1066,7 @@ fn a_failed_file_batch_preserves_the_selection_and_contents() {
     assert!(s.execute("archive.apply", &json!({"files":files})).is_err());
     let doc = s.doc().unwrap();
     assert_eq!(doc.selection, selection);
-    assert!(doc.text.is_some() && !doc.is_dirty());
+    assert!(doc.text().is_some() && !doc.is_dirty());
 }
 
 #[test]
@@ -1099,13 +1099,13 @@ struct Observation {
 }
 
 fn observe(s: &Session) -> Observation {
-    let mut d = s.doc().unwrap().clone();
-    d.sync_models().unwrap();
+    let d = s.doc().unwrap();
+    let archive = d.synced_archive().unwrap();
     Observation {
-        members: d.archive.iter().map(|(path, e)| (path.to_owned(), e.bytes.to_vec())).collect(),
-        selection: d.selection,
-        history: (d.history.undo.len(), d.history.redo.len()),
-        revisions: (d.revision, d.saved_revision),
+        members: archive.iter().map(|(path, e)| (path.to_owned(), e.bytes.to_vec())).collect(),
+        selection: d.selection.clone(),
+        history: (d.history().undo.len(), d.history().redo.len()),
+        revisions: (d.revision(), d.saved_revision()),
         requests: s.pending_requests().to_vec(),
         journal: s.journal.len(),
     }
@@ -1128,7 +1128,7 @@ fn damaged_stage_is_preserved_until_an_explicit_undoable_repair() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         s.execute("archive.add", &json!({"member":"stage.json","base64":lythos_engine::cmd::base64_encode(body)})).unwrap();
-        assert!(s.doc().unwrap().stage_error.as_ref().unwrap().contains(why));
+        assert!(s.doc().unwrap().stage_error().unwrap().contains(why));
         s.execute("block.text", &json!({"slide":0,"block":0,"html":"Kept"})).unwrap();
         for (cmd, p) in [("design.camera", json!({"move":"cut"})), ("deck.page_size", json!({"size":"4:3"})), ("deck.macros", json!({"macros":null}))]
         {
@@ -1140,14 +1140,14 @@ fn damaged_stage_is_preserved_until_an_explicit_undoable_repair() {
         let path = tmp.path().join("kept.lys");
         s.execute("file.save_as", &json!({"path":path})).unwrap();
         s.execute("file.open", &json!({"path":path})).unwrap();
-        assert_eq!(&s.doc().unwrap().archive.get("stage.json").unwrap().bytes[..], body);
+        assert_eq!(&s.doc().unwrap().archive().get("stage.json").unwrap().bytes[..], body);
         assert_eq!(s.block(0, 0).unwrap().title.as_deref(), Some("Kept"));
         s.execute("archive.remove", &json!({"member":"stage.json"})).unwrap();
         s.execute("design.camera", &json!({"move":"cut"})).unwrap();
         for _ in 0..2 {
             s.execute("edit.undo", &json!({})).unwrap();
         }
-        assert_eq!(&s.doc().unwrap().archive.get("stage.json").unwrap().bytes[..], body);
+        assert_eq!(&s.doc().unwrap().archive().get("stage.json").unwrap().bytes[..], body);
     }
 }
 
@@ -1172,7 +1172,7 @@ fn typed_text_and_legacy_targets_share_validation_and_effects() {
             p["html"] = json!("<div>A</div><div>B</div>");
             s.execute("block.text", &p).unwrap();
             assert_eq!(s.block(0, 0).unwrap().title.as_deref(), Some("A<br>B"));
-            assert_eq!(s.doc().unwrap().history.undo.last().unwrap().label, "Edit text");
+            assert_eq!(s.doc().unwrap().history().undo.last().unwrap().label, "Edit text");
             assert_eq!(s.pending_requests().last(), Some(&lythos_engine::Request::Block { slide: 0, block: 0 }));
         }
     }
@@ -1199,11 +1199,11 @@ fn diagnostic_journal_is_bounded_and_replay_is_explicit() {
         s.execute("archive.apply", &json!({"files":[{"member":"asset","base64":"YWFh".repeat(100_000)}]})).unwrap();
     }
     let uid = s.doc().unwrap().uid;
-    let asset = s.doc().unwrap().archive.get("asset").unwrap().bytes.clone();
+    let asset = s.doc().unwrap().archive().get("asset").unwrap().bytes.clone();
     assert!(!asset.is_unique());
     s.thumbs.entry(uid).or_default().jpgs.push(Some(vec![0; 4096]));
     s.execute("edit.undo", &json!({})).unwrap();
-    let history = &s.doc().unwrap().history;
+    let history = &s.doc().unwrap().history();
     let undo = history.undo.iter().map(|e| e.cost).sum::<u64>();
     let redo = history.redo.iter().map(|e| e.cost).sum::<u64>();
     let thumbs = s.thumbs[&uid].jpgs.iter().flatten().map(Vec::len).sum::<usize>();
@@ -1257,18 +1257,18 @@ fn stable_command_history_policies_and_schemas() {
 fn model_publication_failure_keeps_the_previous_revision() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
-    fixture_with(&mut s, |d| {
-        let archive = &mut d.archive;
-        assert!(!archive.contains("stage.json"));
-        for i in archive.len()..lythos_archive::MAX_MEMBERS {
-            archive.set(&format!("members/{i}"), vec![], 1).unwrap();
-        }
-    });
+    let mut archive = s.doc().unwrap().archive().clone();
+    assert!(!archive.contains("stage.json"));
+    for i in archive.len()..lythos_archive::MAX_MEMBERS {
+        archive.set(&format!("members/{i}"), vec![], 1).unwrap();
+    }
+    let mut s = Session::new();
+    s.add_document(lythos_engine::DocState::new(archive, Default::default(), None, "Full".into(), false));
     let before = observe(&s);
     let error = s.execute("design.camera", &json!({"move":"cut"})).unwrap_err();
     assert!(matches!(error, EngineError::Archive(lythos_archive::ArchiveError::TooManyMembers { .. })));
     assert_eq!(observe(&s), before);
-    assert!(s.doc().unwrap().stage.is_none());
+    assert!(s.doc().unwrap().stage().is_none());
 }
 
 #[test]

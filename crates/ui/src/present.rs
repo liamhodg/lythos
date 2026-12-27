@@ -156,7 +156,7 @@ impl LythosApp {
             self.present.show = None;
         }
         if let Some((_, page)) = self.live {
-            self.stage.send(page, &json!({ "op": "fs.state", "on": on }));
+            self.stage.send(page, &crate::bridge::StageCommand::Fullscreen { on });
         }
     }
 
@@ -181,7 +181,7 @@ impl LythosApp {
             return;
         }
         if let Some((_, page)) = self.live {
-            self.stage.send(page, &json!({ "op": "deck.ui", "controls": now.0, "progress": now.1, "click": now.2, "show": now.3 }));
+            self.stage.send(page, &crate::bridge::StageCommand::DeckUi { controls: now.0, progress: now.1, click: now.2, show: Some(now.3) });
             self.present.applied_opts = Some(now);
         }
     }

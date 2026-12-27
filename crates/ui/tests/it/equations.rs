@@ -22,7 +22,7 @@ fn type_source(app: &mut LythosApp, src: &str) {
 }
 
 fn tex_of(app: &LythosApp, slide: usize, block: usize) -> lythos_model::Block {
-    app.session.active().unwrap().text.as_ref().unwrap().slides[slide].blocks[block].clone()
+    app.session.active().unwrap().text().unwrap().slides[slide].blocks[block].clone()
 }
 
 fn undo_steps(app: &mut LythosApp) -> usize {
@@ -42,7 +42,7 @@ fn insert_equation_opens_the_panel_on_a_new_empty_display_equation() {
     assert_eq!(slide, 6);
     let b = tex_of(&app, slide, block);
     assert_eq!((b.tex.as_deref(), b.display), (Some(""), Some(true)));
-    assert!(app.session.active().unwrap().archive.contains("katex.css"));
+    assert!(app.session.active().unwrap().archive().contains("katex.css"));
 }
 
 #[test]
@@ -138,8 +138,8 @@ fn macros_typeset_every_equation_again_then_apply_as_one_step() {
     answer(&mut app, &log, r["id"].as_u64().unwrap(), json!({ "ok": true, "html": "<span>new</span>", "ms": 1.0 }));
     assert_eq!(undo_steps(&mut app), steps + 1);
     let d = app.session.active().unwrap();
-    assert_eq!(d.stage.as_ref().unwrap().macros.as_ref().unwrap()["\\tr"], "\\operatorname{tr}");
-    let html = d.text.as_ref().unwrap().slides[6].blocks.iter().find_map(|b| b.tex.as_ref().map(|_| b.html.clone().unwrap())).unwrap();
+    assert_eq!(d.stage().unwrap().macros.as_ref().unwrap()["\\tr"], "\\operatorname{tr}");
+    let html = d.text().unwrap().slides[6].blocks.iter().find_map(|b| b.tex.as_ref().map(|_| b.html.clone().unwrap())).unwrap();
     assert!(html.contains("new"));
 }
 

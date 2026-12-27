@@ -5,7 +5,7 @@ use std::time::Instant;
 use super::opened;
 
 fn title(s: &Session, slide: usize) -> String {
-    s.doc().unwrap().text.as_ref().unwrap().slides[slide].blocks[1].title.clone().unwrap_or_default()
+    s.doc().unwrap().text().unwrap().slides[slide].blocks[1].title.clone().unwrap_or_default()
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn a_failed_save_names_the_problem_keeps_the_deck_open_and_unsaved_and_the_origi
     let err = s.execute("file.save_as", &json!({ "path": blocked })).unwrap_err().to_string();
     assert!(err.contains("blocked.lys"), "the message names the file: {err}");
     assert!(s.doc().unwrap().is_dirty(), "still unsaved");
-    assert!(!s.doc().unwrap().archive.contains(thumbs::MANIFEST));
+    assert!(!s.doc().unwrap().archive().contains(thumbs::MANIFEST));
     assert_eq!(title(&s, 6), "Unsaved", "nothing in memory was lost");
     assert_eq!(std::fs::read(&out).unwrap(), b"the original file");
     s.execute("file.save_as", &json!({ "path": out })).unwrap();
@@ -85,7 +85,7 @@ fn a_deck_whose_text_did_not_parse_is_written_back_as_it_was_found() {
     a.save(&broken, 1).unwrap();
     let mut s = Session::new();
     s.execute("file.open", &json!({ "path": broken })).unwrap();
-    assert!(s.doc().unwrap().text_error.is_some());
+    assert!(s.doc().unwrap().text_error().is_some());
     let out = dir.path().join("again.lys");
     s.execute("file.save_as", &json!({ "path": out })).unwrap();
     let back = lythos_archive::Archive::open(&out).unwrap().0;
@@ -100,10 +100,10 @@ fn undo_and_redo_keep_the_save_as_path_and_count_as_edits() {
     s.execute("file.save_as", &json!({"path":dir.path().join("talk.lys")})).unwrap();
     s.undo().unwrap();
     assert!(s.doc().unwrap().is_dirty());
-    assert_eq!(s.doc().unwrap().archive.source, Some(dir.path().join("talk.lys")));
+    assert_eq!(s.doc().unwrap().archive().source, Some(dir.path().join("talk.lys")));
     s.redo().unwrap();
     assert!(s.doc().unwrap().is_dirty());
-    assert!(s.doc().unwrap().archive.contains("first"));
+    assert!(s.doc().unwrap().archive().contains("first"));
 }
 
 #[test]
@@ -206,7 +206,7 @@ fn routine_save_preserves_custom_runtime_stylesheet_and_unknown_cache_members() 
     let dir = tempfile::tempdir().unwrap();
     let old = dir.path().join("old.lys");
     let new = dir.path().join("copy.lys");
-    let mut original = super::opened().doc().unwrap().archive.clone();
+    let mut original = super::opened().doc().unwrap().archive().clone();
     for (name, body) in [
         ("lythos.js", "// authored loader"),
         ("katex.css", "/* author's stylesheet */"),

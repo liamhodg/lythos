@@ -276,7 +276,7 @@ impl Thumbs {
             let id = self.next_id;
             let (t, fp) = info(shot);
             self.sent_fp.insert(shot, fp);
-            stage.send(page, &StageCommand::Settle { id, shot, t }.wire());
+            stage.send(page, &StageCommand::Settle { id, shot, t });
             self.pending = Some(Pending::Settling { id, shot, since: Instant::now() });
         }
         if self.queue.is_empty() && self.pending.is_none() && self.finished_after.is_none() {

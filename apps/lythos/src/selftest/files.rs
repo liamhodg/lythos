@@ -23,7 +23,7 @@ fn state(app: &LythosApp) -> String {
                 d.live.shots.len(),
                 d.level as u8,
                 d.live.errors,
-                d.text.as_ref().map(|t| t.slides.len())
+                d.text().map(|t| t.slides.len())
             )
         })
         .unwrap_or_default()
@@ -84,7 +84,7 @@ pub(super) fn savecheck(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
             run.step = 2;
         }
         2 if t > run.mark + 1.0 => {
-            app.send_stage_message(&json!({ "op": "edit.selectAll" }));
+            app.send_stage_message(&lythos_ui::bridge::StageCommand::EditSelectAll);
             run.mark = t;
             run.step = 3;
         }
@@ -113,7 +113,7 @@ pub(super) fn savecheck(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
             );
             let mut s = Session::new();
             let r = s.execute("file.open", &json!({ "path": path }));
-            let title = s.doc().ok().and_then(|d| d.text.as_ref()?.slides[6].blocks[1].title.clone());
+            let title = s.doc().ok().and_then(|d| d.text()?.slides[6].blocks[1].title.clone());
             eprintln!("[savecheck] reopened: {:?} · title {:?}", r.map(|_| "ok"), title);
             let strays: Vec<String> = std::fs::read_dir(std::path::Path::new(&path).parent().unwrap_or_else(|| std::path::Path::new(".")))
                 .map(|d| {

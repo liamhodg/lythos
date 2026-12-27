@@ -22,9 +22,9 @@ fn the_blank_studio_opens_at_full_level_with_one_title_slide_and_saves_and_reope
         "scenes/example.js",
         "README.md",
     ] {
-        assert!(d.archive.contains(m), "{m}");
+        assert!(d.archive().contains(m), "{m}");
     }
-    assert!(String::from_utf8_lossy(&d.archive.get("app.js").unwrap().bytes).contains("lythos-hook"));
+    assert!(String::from_utf8_lossy(&d.archive().get("app.js").unwrap().bytes).contains("lythos-hook"));
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("studio.lys");
     s.execute("file.save_as", &json!({ "path": out })).unwrap();
@@ -39,9 +39,9 @@ fn a_new_deck_can_be_edited_like_any_other() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     s.execute("block.text", &json!({ "target": { "slide": 0, "block": 0 }, "html": "My talk" })).unwrap();
-    assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides[0].blocks[0].title.as_deref(), Some("My talk"));
+    assert_eq!(s.doc().unwrap().text().unwrap().slides[0].blocks[0].title.as_deref(), Some("My talk"));
     s.execute("insert.text", &json!({ "kind": "text", "slide": 0 })).unwrap();
-    assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides[0].blocks.len(), 4);
+    assert_eq!(s.doc().unwrap().text().unwrap().slides[0].blocks.len(), 4);
 }
 
 #[test]
@@ -52,8 +52,8 @@ fn new_from_a_deck_keeps_the_engine_and_scenes_and_has_one_title_slide() {
     assert_eq!(r["slides"], 1);
     let d = s.doc().unwrap();
     assert!(d.path.is_none());
-    assert!(d.archive.get("app.js").unwrap().bytes.len() > 500_000, "the chosen deck's engine");
-    assert!(d.text.as_ref().unwrap().labels.len() > 100, "its drawn strings are kept");
+    assert!(d.archive().get("app.js").unwrap().bytes.len() > 500_000, "the chosen deck's engine");
+    assert!(d.text().unwrap().labels.len() > 100, "its drawn strings are kept");
     assert!(s.execute("file.new", &json!({ "template": 3 })).is_err());
 }
 
@@ -61,7 +61,7 @@ fn new_from_a_deck_keeps_the_engine_and_scenes_and_has_one_title_slide() {
 fn words_elements_and_the_whole_deck_can_be_restyled_with_commands() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
-    let title = |s: &Session| s.doc().unwrap().text.as_ref().unwrap().slides[0].blocks[0].title.clone().unwrap();
+    let title = |s: &Session| s.doc().unwrap().text().unwrap().slides[0].blocks[0].title.clone().unwrap();
     s.execute("block.text", &json!({ "target": { "slide": 0, "block": 0 }, "html": "Free decompression" })).unwrap();
     let t = json!({ "slide": 0, "block": 0 });
     s.execute("block.part", &json!({ "target": t, "text": "decompression", "set": { "color": "#a33", "fontSize": "1.2em" } })).unwrap();
@@ -72,16 +72,16 @@ fn words_elements_and_the_whole_deck_can_be_restyled_with_commands() {
 
     let html = "<div class=\"stats\"><div class=\"stat\">12</div><div class=\"stat\">7</div></div>";
     s.execute("block.insert", &json!({ "slide": 0, "block": { "html": html } })).unwrap();
-    let n = s.doc().unwrap().text.as_ref().unwrap().slides[0].blocks.len() - 1;
+    let n = s.doc().unwrap().text().unwrap().slides[0].blocks.len() - 1;
     s.execute(
         "block.part",
         &json!({ "target": { "slide": 0, "block": n }, "element": 2, "set": { "background": "#eee", "borderTop": "3px solid #094183", "--d": "2" } }),
     )
     .unwrap();
-    let got = s.doc().unwrap().text.as_ref().unwrap().slides[0].blocks[n].html.clone().unwrap();
+    let got = s.doc().unwrap().text().unwrap().slides[0].blocks[n].html.clone().unwrap();
     assert!(got.contains("<div class=\"stat\" style=\"background:#eee;border-top:3px solid #094183;--d:2\">7</div>"), "{got}");
 
-    let page = |s: &Session| String::from_utf8_lossy(&s.doc().unwrap().archive.get("index.html").unwrap().bytes).into_owned();
+    let page = |s: &Session| String::from_utf8_lossy(&s.doc().unwrap().archive().get("index.html").unwrap().bytes).into_owned();
     let before = page(&s);
     s.execute("design.style", &json!({ "selector": ".h", "set": { "fontFamily": "Georgia, serif", "letterSpacing": "0.02em" } })).unwrap();
     assert!(page(&s).contains(".h{font-family:Georgia, serif;letter-spacing:0.02em}"));
@@ -106,9 +106,9 @@ fn diagram_labels_can_be_turned_into_words_that_can_be_typed_into() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     s.execute("block.insert", &json!({ "slide": 0, "block": { "html": svg } })).unwrap();
-    let n = s.doc().unwrap().text.as_ref().unwrap().slides[0].blocks.len() - 1;
+    let n = s.doc().unwrap().text().unwrap().slides[0].blocks.len() - 1;
     s.execute("block.convert_labels", &json!({ "target": { "slide": 0, "block": n } })).unwrap();
-    let html = s.doc().unwrap().text.as_ref().unwrap().slides[0].blocks[n].html.clone().unwrap();
+    let html = s.doc().unwrap().text().unwrap().slides[0].blocks[n].html.clone().unwrap();
     assert!(html.contains("lys-label") && html.contains("Melton"), "{html}");
     assert!(s.execute("block.convert_labels", &json!({ "target": { "slide": 0, "block": 0 } })).is_err());
 }

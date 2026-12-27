@@ -21,11 +21,11 @@ fn opened() -> Session {
 }
 
 fn stage(s: &Session) -> lythos_model::StageData {
-    s.doc().unwrap().stage.clone().unwrap_or_default()
+    s.doc().unwrap().stage().cloned().unwrap_or_default()
 }
 
 fn text_of(s: &Session, path: &str) -> String {
-    s.doc().unwrap().archive.get(path).map(|e| String::from_utf8_lossy(&e.bytes).into_owned()).unwrap_or_default()
+    s.doc().unwrap().archive().get(path).map(|e| String::from_utf8_lossy(&e.bytes).into_owned()).unwrap_or_default()
 }
 
 fn steps(s: &mut Session) -> usize {
@@ -39,7 +39,7 @@ fn the_first_scene_edit_patches_the_engine_and_installs_the_runtime() {
     s.execute("scene.speed", &json!({ "value": 0.5 })).unwrap();
     assert!(text_of(&s, "app.js").contains("window.__lysPre"));
     assert!(text_of(&s, "src/main.js").contains("lythos-hook"));
-    assert!(s.doc().unwrap().archive.contains("lythos.js"));
+    assert!(s.doc().unwrap().archive().contains("lythos.js"));
     assert!(s.take_requests().iter().any(|r| matches!(r, Request::Reload)));
     assert_eq!(stage(&s).speed, Some(0.5));
     s.execute("scene.speed", &json!({ "value": 2.0 })).unwrap();
@@ -102,7 +102,7 @@ fn the_first_camera_edit_converts_to_keys_in_one_undo_step_and_persists() {
     s.execute("file.save_as", &json!({ "path": out })).unwrap();
     let mut s2 = Session::new();
     s2.execute("file.open", &json!({ "path": out })).unwrap();
-    assert_eq!(s2.doc().unwrap().stage.as_ref().unwrap().shots.as_ref().unwrap()["k6"].cam.as_ref().unwrap().mode, "keys");
+    assert_eq!(s2.doc().unwrap().stage().unwrap().shots.as_ref().unwrap()["k6"].cam.as_ref().unwrap().mode, "keys");
     s.execute("camera.edit", &json!({ "key": "k6", "op": "dolly", "delta": -200.0, "playhead": 7.0 })).unwrap();
     s.execute("camera.reset", &json!({ "key": "k6" })).unwrap();
     assert!(stage(&s).shots.as_ref().is_none_or(|m| m.get("k6").is_none_or(|o| o.cam.is_none())));
@@ -157,7 +157,7 @@ fn label_text_keeps_its_placeholders() {
     let mut s = opened();
     assert!(s.execute("label.text", &json!({ "text": "n = {0}", "value": "size" })).is_err());
     s.execute("label.text", &json!({ "text": "n = {0}", "value": "size {0}" })).unwrap();
-    assert_eq!(s.doc().unwrap().text.as_ref().unwrap().labels["n = {0}"], "size {0}");
+    assert_eq!(s.doc().unwrap().text().unwrap().labels["n = {0}"], "size {0}");
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn a_new_empty_shot_after_shot_3_gives_32_shots_and_31_slides() {
     let mut s = opened();
     let uid = s.doc().unwrap().uid;
     s.stage_nav(uid, 2);
-    let slides_before = s.doc().unwrap().text.as_ref().unwrap().slides.len();
+    let slides_before = s.doc().unwrap().text().unwrap().slides.len();
     let r = s.execute("shot.new", &json!({ "base": "$empty" })).unwrap();
     let key = r["key"].as_str().unwrap().to_owned();
     assert!(key.starts_with("lys-") && key.len() == 10);
@@ -174,14 +174,14 @@ fn a_new_empty_shot_after_shot_3_gives_32_shots_and_31_slides() {
     assert_eq!(order.len(), 32);
     assert_eq!(order[3], key, "inserted after shot 3 (index 2)");
     assert_eq!(st.shots.unwrap()[&key].base.as_deref(), Some("$empty"));
-    let slides = &s.doc().unwrap().text.as_ref().unwrap().slides;
+    let slides = &s.doc().unwrap().text().unwrap().slides;
     assert_eq!(slides.len(), slides_before + 1);
     assert_eq!(slides[3].layout, "ct");
     assert_eq!(slides[3].blocks[0].title.as_deref(), Some(""));
     assert!(s.take_requests().iter().any(|r| matches!(r, Request::Reload)));
     s.execute("edit.undo", &json!({})).unwrap();
-    assert!(s.doc().unwrap().stage.as_ref().is_none_or(|st| st.order.is_none()));
-    assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides.len(), slides_before);
+    assert!(s.doc().unwrap().stage().is_none_or(|st| st.order.is_none()));
+    assert_eq!(s.doc().unwrap().text().unwrap().slides.len(), slides_before);
 }
 
 #[test]
@@ -189,16 +189,16 @@ fn continue_duplicate_delete_and_move_keep_slides_and_shots_in_step() {
     let mut s = opened();
     let uid = s.doc().unwrap().uid;
     s.stage_nav(uid, 6);
-    let n0 = s.doc().unwrap().text.as_ref().unwrap().slides.len();
+    let n0 = s.doc().unwrap().text().unwrap().slides.len();
     let c = s.execute("shot.continue", &json!({})).unwrap()["key"].as_str().unwrap().to_owned();
     let st = stage(&s);
     assert_eq!(st.shots.as_ref().unwrap()[&c].same, Some(true));
     assert_eq!(st.shots.as_ref().unwrap()[&c].base.as_deref(), Some("k6"));
-    assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides.len(), n0, "no new card");
+    assert_eq!(s.doc().unwrap().text().unwrap().slides.len(), n0, "no new card");
     let d = s.execute("shot.duplicate", &json!({ "key": "k8" })).unwrap();
     assert_eq!(d["keys"].as_array().unwrap().len(), 1);
-    assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides.len(), n0 + 1);
-    let slides = &s.doc().unwrap().text.as_ref().unwrap().slides;
+    assert_eq!(s.doc().unwrap().text().unwrap().slides.len(), n0 + 1);
+    let slides = &s.doc().unwrap().text().unwrap().slides;
     let ids: Vec<_> = slides[8].blocks.iter().chain(&slides[9].blocks).filter_map(|b| b.id.clone()).collect();
     let mut uniq = ids.clone();
     uniq.sort();
@@ -206,9 +206,9 @@ fn continue_duplicate_delete_and_move_keep_slides_and_shots_in_step() {
     assert_eq!(ids.len(), uniq.len(), "the copy has fresh block ids");
     s.execute("shot.move", &json!({ "key": "k9", "to": 0 })).unwrap();
     assert_eq!(stage(&s).order.unwrap()[0], "k9");
-    let n1 = s.doc().unwrap().text.as_ref().unwrap().slides.len();
+    let n1 = s.doc().unwrap().text().unwrap().slides.len();
     s.execute("shot.delete", &json!({ "key": "k10" })).unwrap();
-    assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides.len(), n1 - 1);
+    assert_eq!(s.doc().unwrap().text().unwrap().slides.len(), n1 - 1);
     assert!(!stage(&s).order.unwrap().contains(&"k10".to_owned()));
 }
 
@@ -246,7 +246,7 @@ fn hide_toggles_and_undoes_and_a_tag_is_renamed_with_block_text() {
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(!hidden(&s, "k3"));
     s.execute("block.text", &json!({ "target": { "slide": 6, "block": 0 }, "html": "Context" })).unwrap();
-    assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides[6].blocks[0].tag.as_deref(), Some("Context"));
+    assert_eq!(s.doc().unwrap().text().unwrap().slides[6].blocks[0].tag.as_deref(), Some("Context"));
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn a_3d_object_is_removed_and_restored_and_unknown_names_are_refused() {
 #[test]
 fn joining_a_slide_drops_its_card_text_and_undo_restores_it() {
     let mut s = opened();
-    let slides = |s: &Session| s.doc().unwrap().text.as_ref().unwrap().slides.len();
+    let slides = |s: &Session| s.doc().unwrap().text().unwrap().slides.len();
     let before = slides(&s);
     assert!(s.execute("shot.join", &json!({ "key": "k0" })).is_err(), "the first slide has nothing before it");
     s.execute("shot.join", &json!({ "key": "k8" })).unwrap();
@@ -316,7 +316,7 @@ fn delete_on_a_selected_label_hides_an_authored_one_and_removes_an_added_one() {
     s.execute("edit.delete", &json!({})).unwrap();
     assert!(stage(&s).add_labels.is_none_or(|l| l.is_empty()));
 
-    let blocks = |s: &Session| s.doc().unwrap().text.as_ref().unwrap().slides[6].blocks.len();
+    let blocks = |s: &Session| s.doc().unwrap().text().unwrap().slides[6].blocks.len();
     let n = blocks(&s);
     s.execute("select.set", &json!({ "targets": [{ "kind": "block", "slide": 6, "block": 0 }, { "kind": "label", "id": "0:support" }] })).unwrap();
     s.execute("edit.delete", &json!({})).unwrap();
@@ -335,7 +335,7 @@ fn a_new_slide_from_a_layout_is_dressed_like_the_deck_and_becomes_current() {
     let mut s = opened();
     let uid = s.doc().unwrap().uid;
     s.stage_nav(uid, 2);
-    let t = s.doc().unwrap().text.as_ref().unwrap();
+    let t = s.doc().unwrap().text().unwrap();
     let texts: Vec<(usize, usize)> = t
         .slides
         .iter()
@@ -352,7 +352,7 @@ fn a_new_slide_from_a_layout_is_dressed_like_the_deck_and_becomes_current() {
     s.execute("shot.new", &json!({ "layout": "columns" })).unwrap();
     let d = s.doc().unwrap();
     assert_eq!((d.live.cur, d.live.shots.len()), (3, shots_before + 1), "the new slide is listed and current");
-    let slide = &d.text.as_ref().unwrap().slides[d.live.shots[3].card];
+    let slide = &d.text().unwrap().slides[d.live.shots[3].card];
     assert_eq!(slide.layout, "lt cols");
     let texts: Vec<_> = slide.blocks.iter().filter(|b| b.text.is_some()).collect();
     assert_eq!(texts.len(), 2);
@@ -365,7 +365,7 @@ fn a_new_slide_from_a_layout_is_dressed_like_the_deck_and_becomes_current() {
 
     let card = d.live.shots[3].card;
     s.execute("card.layout", &json!({ "slide": card, "anchor": "bottom-left" })).unwrap();
-    assert_eq!(s.doc().unwrap().text.as_ref().unwrap().slides[card].layout, "lb cols");
+    assert_eq!(s.doc().unwrap().text().unwrap().slides[card].layout, "lb cols");
 
     for (id, _) in lythos_engine::cmd::scene::LAYOUTS {
         s.execute("shot.new", &json!({ "layout": id })).unwrap();
@@ -376,7 +376,7 @@ fn a_new_slide_from_a_layout_is_dressed_like_the_deck_and_becomes_current() {
 #[test]
 fn slides_can_be_copied_cut_pasted_and_handled_several_at_once() {
     let mut s = opened();
-    let slides = |s: &Session| s.doc().unwrap().text.as_ref().unwrap().slides.clone();
+    let slides = |s: &Session| s.doc().unwrap().text().unwrap().slides.clone();
     let title =
         |sl: &lythos_model::Slide| serde_json::to_string(&sl.blocks.iter().map(|b| (&b.title, &b.text, &b.html)).collect::<Vec<_>>()).unwrap();
     let before = slides(&s);
@@ -444,9 +444,9 @@ fn typed_camera_previews_and_json_commits_share_one_plan() {
     let keys = cam.keys.unwrap();
     let k = &keys[result["index"].as_u64().unwrap() as usize];
     assert_eq!((k.pos, k.target, cam.fov.unwrap_or(38.0)), expected);
-    assert_eq!(typed.doc().unwrap().history.undo.len(), 1);
-    assert_eq!(typed.doc().unwrap().history.undo.last().unwrap().label, "Edit camera");
-    assert_eq!(typed.doc().unwrap().stage, legacy.doc().unwrap().stage);
+    assert_eq!(typed.doc().unwrap().history().undo.len(), 1);
+    assert_eq!(typed.doc().unwrap().history().undo.last().unwrap().label, "Edit camera");
+    assert_eq!(typed.doc().unwrap().stage(), legacy.doc().unwrap().stage());
     assert_eq!(typed.doc().unwrap().selection, legacy.doc().unwrap().selection);
     assert_eq!(typed.pending_requests(), legacy.pending_requests());
     let after = super::observe(&typed);

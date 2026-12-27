@@ -212,7 +212,7 @@ impl LythosApp {
         let (res_w, _) = crate::backstage::resolution(o.resolution);
         let scale = f64::from(res_w) / f64::from(own.w.max(1));
         let size = StageSize { w: own.w, h: own.h, scale: scale as f32 };
-        let (uid, archive) = (d.uid, d.archive.clone());
+        let (uid, archive) = (d.uid, d.archive().clone());
         let page = match self.stage.open(uid, &archive, PageRole::Export, size) {
             Ok(p) => p,
             Err(e) => {
@@ -250,7 +250,7 @@ impl LythosApp {
         }
         j.phase = Phase::Ready;
         let controls = j.opts.deck_controls;
-        self.stage.send(page, &json!({ "op": "deck.ui", "controls": controls, "progress": controls, "click": true }));
+        self.stage.send(page, &StageCommand::DeckUi { controls, progress: controls, click: true, show: None });
     }
 
     pub(crate) fn export_settled(&mut self, page: PageId, id: u64, texts: Vec<TextRun>) {
@@ -361,7 +361,7 @@ impl LythosApp {
         if matches!(job.phase, Phase::Ready) {
             if let Some(plan) = job.shots.get(job.completed) {
                 let id = job.completed as u64 + 1;
-                self.stage.send(page, &StageCommand::Settle { id, shot: plan.shot, t: plan.moment }.wire());
+                self.stage.send(page, &StageCommand::Settle { id, shot: plan.shot, t: plan.moment });
                 job.phase = Phase::Settling { id, shot: plan.shot, since: Instant::now() };
             } else {
                 self.finish_export();
@@ -389,7 +389,7 @@ impl LythosApp {
 
 pub(crate) fn shot_hidden(d: &lythos_engine::DocState, shot: usize) -> bool {
     let Some(key) = d.live.shots.get(shot).map(|s| &s.key) else { return false };
-    d.stage.as_ref().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(key)).and_then(|o| o.hidden).unwrap_or(false)
+    d.stage().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(key)).and_then(|o| o.hidden).unwrap_or(false)
 }
 
 /// The shot to start from: `from` itself, else the next one that is not hidden, else the nearest
@@ -454,7 +454,7 @@ fn frame_hash(bgra: &[u8]) -> u64 {
 
 fn shot_held(d: &lythos_engine::DocState, shot: usize) -> bool {
     let key = d.live.shots.get(shot).map(|s| s.key.clone()).unwrap_or_default();
-    let ov = d.stage.as_ref().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(&key));
+    let ov = d.stage().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(&key));
     match ov.and_then(|o| o.t_max) {
         Some(m) => m.is_some(),
         None => d.live.shots.get(shot).is_some_and(|s| s.t_max.is_some()),
@@ -463,7 +463,7 @@ fn shot_held(d: &lythos_engine::DocState, shot: usize) -> bool {
 
 fn moment(d: &lythos_engine::DocState, shot: usize, mode: usize) -> f64 {
     let key = d.live.shots.get(shot).map(|s| s.key.clone()).unwrap_or_default();
-    let ov = d.stage.as_ref().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(&key));
+    let ov = d.stage().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(&key));
     let poster = ov.and_then(|o| o.poster).or_else(|| d.live.shots.get(shot).map(|s| s.poster)).unwrap_or(7.0);
     match mode {
         1 => ov.and_then(|o| o.t_max).unwrap_or_else(|| d.live.shots.get(shot).and_then(|s| s.t_max)).unwrap_or(poster.max(12.0)),

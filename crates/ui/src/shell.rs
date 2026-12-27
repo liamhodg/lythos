@@ -195,11 +195,10 @@ pub fn status_bar(app: &mut LythosApp, ui: &mut Ui) {
             l.label(egui::RichText::new("No deck open").font(theme::font(12.0)).color(t.text_dim));
             return;
         };
-        let n = d.text.as_ref().map_or(0, |t| t.slides.len());
+        let n = d.text().map_or(0, |t| t.slides.len());
         let shots = d.live.shots.len();
         // A hidden slide counts as deleted: the slide counter skips it.
-        let is_hidden =
-            |key: &str| d.stage.as_ref().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(key)).and_then(|o| o.hidden).unwrap_or(false);
+        let is_hidden = |key: &str| d.stage().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(key)).and_then(|o| o.hidden).unwrap_or(false);
         let mut gone: Vec<usize> =
             d.live.shots.iter().map(|s| s.card).filter(|c| d.live.shots.iter().filter(|s| s.card == *c).all(|s| is_hidden(&s.key))).collect();
         gone.dedup();
@@ -209,7 +208,7 @@ pub fn status_bar(app: &mut LythosApp, ui: &mut Ui) {
             Some(sh) => format!("Shot {} of {shots} · Slide {} of {n}", d.live.cur + 1, sh.card + 1 - gone.iter().filter(|c| **c < sh.card).count()),
             None => format!("{n} cards"),
         };
-        let kb = d.archive.total_bytes() as f64 / 1_048_576.0;
+        let kb = d.archive().total_bytes() as f64 / 1_048_576.0;
         let unsaved = if let Some(elapsed) = app.session.save_elapsed(d.uid) {
             if elapsed.as_secs() >= 30 { " · still saving, waiting for disk" } else { " · saving…" }
         } else if d.is_dirty() || app.has_unsaved_draft() {
@@ -217,7 +216,7 @@ pub fn status_bar(app: &mut LythosApp, ui: &mut Ui) {
         } else {
             ""
         };
-        let file = format!("{} files · {kb:.1} MB{unsaved}", d.archive.len());
+        let file = format!("{} files · {kb:.1} MB{unsaved}", d.archive().len());
         let level = if d.level < lythos_model::Level::Scene { format!(" · {}", d.level.name()) } else { String::new() };
         let mut l = ui.new_child(
             egui::UiBuilder::new()

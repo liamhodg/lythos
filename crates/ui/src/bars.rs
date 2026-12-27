@@ -23,7 +23,7 @@ pub struct BarState {
 
 impl BarState {
     pub(crate) fn written(&mut self, doc: &lythos_engine::DocState) {
-        if let Some((_, time)) = doc.disk_stamp {
+        if let Some((_, time)) = doc.disk_stamp() {
             self.disk.insert(doc.uid, time);
         }
         self.changed.retain(|&uid| uid != doc.uid);
@@ -90,8 +90,8 @@ pub fn show(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     let yellow = if t.dark { Color32::from_rgb(0x4A, 0x3E, 0x12) } else { Color32::from_rgb(0xFB, 0xF0, 0xC2) };
     let red = if t.dark { Color32::from_rgb(0x55, 0x1E, 0x1A) } else { Color32::from_rgb(0xF9, 0xD6, 0xD2) };
     let skipped: Vec<String> = d.report.skipped.iter().map(|k| k.path.clone()).collect();
-    let text_error = d.text_error.clone();
-    let stage_error = d.stage_error.clone();
+    let text_error = d.text_error().map(str::to_owned);
+    let stage_error = d.stage_error().map(str::to_owned);
     let not_started = !d.live.ready && app.live.is_some() && app.bars.started.get(&uid).is_some_and(|s| s.elapsed() > NOT_READY);
     let last_error = d.live.errors.last().cloned();
     let changed = app.bars.changed.contains(&uid);

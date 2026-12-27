@@ -127,7 +127,7 @@ pub trait StageHost {
     fn update(&mut self, doc: u64, archive: &Archive);
     /// Reload a page from the archive, keeping its shot (the URL's hash holds it).
     fn reload(&mut self, page: PageId);
-    fn send(&mut self, page: PageId, msg: &serde_json::Value);
+    fn send(&mut self, page: PageId, msg: &crate::bridge::StageCommand<'_>);
     fn drain(&mut self) -> Vec<(PageId, serde_json::Value)>;
     fn pump(&mut self);
     fn set_frame_rate(&mut self, _page: PageId, _fps: u32) {}
@@ -219,8 +219,8 @@ impl StageHost for NullStage {
     fn reload(&mut self, page: PageId) {
         self.log.borrow_mut().reloaded.push(page);
     }
-    fn send(&mut self, _: PageId, msg: &serde_json::Value) {
-        self.log.borrow_mut().sent.push(msg.clone());
+    fn send(&mut self, _: PageId, msg: &crate::bridge::StageCommand<'_>) {
+        self.log.borrow_mut().sent.push(msg.wire());
     }
     fn drain(&mut self) -> Vec<(PageId, serde_json::Value)> {
         std::mem::take(&mut self.log.borrow_mut().inbound)

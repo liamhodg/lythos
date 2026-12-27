@@ -199,7 +199,7 @@ impl LythosApp {
         if let Some((key, px)) = drag.resize_style() {
             data.style.get_or_insert_with(Default::default).insert(key.into(), format!("{}vw", px / dims.w * 100.0));
         }
-        self.stage.send(page, &StageCommand::SetBlock { slide, block, data: &data }.wire());
+        self.stage.send(page, &StageCommand::SetBlock { slide, block, data: &data });
     }
 
     pub(crate) fn finish_drag(&mut self, dims: StageDimensions) {
@@ -265,7 +265,7 @@ impl LythosApp {
         let Some((_, page)) = self.live else { return };
         let Some(d) = self.session.active().filter(|d| d.has_runtime()) else { return };
         if let Some(data) = d.block(slide, block) {
-            self.stage.send(page, &StageCommand::SetBlock { slide, block, data }.wire());
+            self.stage.send(page, &StageCommand::SetBlock { slide, block, data });
         }
     }
 
@@ -377,7 +377,7 @@ mod tests {
     }
 
     fn blocks(app: &LythosApp) -> Vec<lythos_model::Block> {
-        app.session.active().and_then(|d| d.text.clone()).map(|t| t.slides[6].blocks.clone()).unwrap_or_default()
+        app.session.active().and_then(|d| d.text()).map(|t| t.slides[6].blocks.clone()).unwrap_or_default()
     }
 
     fn undo_count(app: &mut LythosApp) -> usize {
@@ -536,7 +536,7 @@ mod tests {
     fn dragging_a_cards_edge_moves_the_card() {
         let (mut app, _log) = setup();
         drag(&mut app, (56.0, 300.0), (156.0, 340.0), false, true);
-        let c = app.session.active().unwrap().text.as_ref().unwrap().slides[6].box_.clone().expect("the card has a placement");
+        let c = app.session.active().unwrap().text().unwrap().slides[6].box_.clone().expect("the card has a placement");
         assert!((c.x.unwrap() - (56.0 + 100.0) / 16.0).abs() < 0.02 && (c.y.unwrap() - (63.0 + 40.0) / 9.0).abs() < 0.02, "{c:?}");
         assert_eq!(app.session.active().unwrap().selection.targets, [Target::Card { slide: 6 }]);
     }

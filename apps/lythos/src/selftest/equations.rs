@@ -5,7 +5,7 @@ use serde_json::json;
 const FORMULA: &str = "m(z)=\\frac{1}{n}\\operatorname{tr}(A-zI)^{-1}";
 
 fn has_css(app: &LythosApp) -> bool {
-    app.session.active().is_some_and(|d| d.archive.contains("katex.css"))
+    app.session.active().is_some_and(|d| d.archive().contains("katex.css"))
 }
 
 fn status(app: &LythosApp) -> String {
@@ -58,7 +58,7 @@ pub(super) fn equations(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
             save(app, &run.dir, "equations-typeset.png");
             if let Some(d) = app.session.active() {
                 let html = d
-                    .text
+                    .text()
                     .as_ref()
                     .and_then(|x| x.slides.get(6))
                     .and_then(|s| s.blocks.iter().find(|b| b.tex.is_some()))
@@ -108,14 +108,14 @@ pub(super) fn equations(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
             let kinds: Vec<_> = app
                 .session
                 .active()
-                .and_then(|d| d.text.as_ref())
+                .and_then(|d| d.text())
                 .map(|x| x.slides[6].blocks.iter().map(|b| format!("{:?}", b.kind())).collect())
                 .unwrap_or_default();
             eprintln!("[equations] slide 7 block kinds: {kinds:?}");
             let targets: Vec<_> = app
                 .session
                 .active()
-                .and_then(|d| d.text.as_ref())
+                .and_then(|d| d.text())
                 .map(|x| {
                     x.slides
                         .iter()

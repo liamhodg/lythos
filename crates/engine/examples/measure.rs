@@ -22,7 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut s = Session::new();
     let open = json!({"path":fixture});
     s.execute("file.open", &open)?;
-    let model = s.doc()?.text.as_ref().ok_or("missing text")?.clone();
+    let model = s.doc()?.text().ok_or("missing text")?.clone();
     let source = model.to_json()?;
     s.execute("file.save_as", &json!({"path":output}))?;
     let mut samples = std::collections::BTreeMap::new();
@@ -57,7 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut check = Session::new();
     check.execute("file.open", &json!({"path":output}))?;
-    assert_eq!(check.doc()?.text, s.doc()?.text);
+    assert_eq!(check.doc()?.text(), s.doc()?.text());
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }

@@ -71,6 +71,6 @@ fn import(args: &[String]) -> Result<String, String> {
     let out = flag(args, "--out").ok_or(USAGE)?;
     let mut s = open(src)?;
     s.execute("file.save_as", &json!({ "path": out })).map_err(|e| e.to_string())?;
-    let n = s.doc().map(|d| d.archive.len()).unwrap_or(0);
+    let n = s.doc().map(|d| d.archive().len()).unwrap_or(0);
     Ok(format!("wrote {out} ({n} members)"))
 }

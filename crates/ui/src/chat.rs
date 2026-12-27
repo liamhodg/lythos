@@ -186,7 +186,7 @@ impl Chat {
         }
         std::fs::create_dir(&dir)?;
         self.baseline.clear();
-        for (member, e) in d.archive.iter() {
+        for (member, e) in d.archive().iter() {
             if !wanted(member, e.bytes.len()) {
                 continue;
             }
@@ -195,9 +195,9 @@ impl Chat {
                 std::fs::create_dir_all(p)?;
             }
             std::fs::write(&path, &e.bytes[..])?;
-            self.baseline.insert(member.to_owned(), (d.revision, e.clone()));
+            self.baseline.insert(member.to_owned(), (d.revision(), e.clone()));
         }
-        if self.agent != Agent::Gemini && !d.archive.contains("AGENTS.md") {
+        if self.agent != Agent::Gemini && !d.archive().contains("AGENTS.md") {
             std::fs::write(dir.join("AGENTS.md"), GUIDE)?;
         }
         self.dir = Some(dir.clone());
@@ -276,7 +276,7 @@ impl Chat {
         let mut batch = Proposal { expected: d.context(), files: vec![], accepted: vec![], refused: vec![] };
         for (name, bytes) in changes {
             let base = self.baseline.get(&name).map(|(_, e)| e.bytes.as_ref());
-            let live = d.archive.get(&name).map(|e| e.bytes.as_ref());
+            let live = d.archive().get(&name).map(|e| e.bytes.as_ref());
             let proposed = bytes.as_deref();
             if proposed == base {
                 continue;
@@ -753,8 +753,8 @@ impl LythosApp {
         }
         let d = self.session.doc().map_err(|e| e.to_string())?;
         for name in batch.accepted {
-            if let Some(e) = d.archive.get(&name) {
-                self.chat.baseline.insert(name, (d.revision, e.clone()));
+            if let Some(e) = d.archive().get(&name) {
+                self.chat.baseline.insert(name, (d.revision(), e.clone()));
             } else {
                 self.chat.baseline.remove(&name);
             }
@@ -808,9 +808,9 @@ impl LythosApp {
         }
         let d = self.session.synced_doc().map_err(|e| e.to_string())?;
         let mut members: std::collections::BTreeSet<String> = self.chat.baseline.keys().cloned().collect();
-        members.extend(d.archive.iter().filter(|(name, e)| wanted(name, e.bytes.len())).map(|(name, _)| name.to_owned()));
+        members.extend(d.archive().iter().filter(|(name, e)| wanted(name, e.bytes.len())).map(|(name, _)| name.to_owned()));
         for member in members {
-            let live = d.archive.get(&member);
+            let live = d.archive().get(&member);
             if member.eq_ignore_ascii_case("AGENTS.md") || live.is_some_and(|e| !wanted(&member, e.bytes.len())) {
                 continue;
             }
@@ -841,7 +841,7 @@ impl LythosApp {
                 } else {
                     next.persist(&path).map_err(|e| err(e.error))?;
                 }
-                self.chat.baseline.insert(member, (d.revision, e.clone()));
+                self.chat.baseline.insert(member, (d.revision(), e.clone()));
             } else {
                 std::fs::remove_file(&path).map_err(err)?;
                 self.chat.baseline.remove(&member);
@@ -854,12 +854,12 @@ impl LythosApp {
     pub(crate) fn chat_ask_embed(&mut self, args: &Value) -> Result<String, String> {
         let slide = args.get("slide").and_then(Value::as_u64).map(|n| n as usize).ok_or("`slide` is required.")?;
         let d = self.session.active().ok_or("No deck is open.")?;
-        if d.text.as_ref().is_none_or(|t| slide >= t.slides.len()) {
+        if d.text().is_none_or(|t| slide >= t.slides.len()) {
             return Err(format!("There is no slide {slide}."));
         }
         let str_of = |k: &str| args.get(k).and_then(Value::as_str);
         let (name, page) = if let Some(member) = str_of("member") {
-            if !member.ends_with(".html") || member == "index.html" || !d.archive.contains(member) {
+            if !member.ends_with(".html") || member == "index.html" || !d.archive().contains(member) {
                 return Err("`member` is an .html page the deck already holds.".into());
             }
             (member.to_owned(), None)
@@ -1367,7 +1367,7 @@ mod tests {
             &mut app,
             "Synthetic test. Remember seafoam. Use read_slide for slide 0 then the Lythos run_command tool with command block.text and params {\"target\":{\"slide\":0,\"block\":0},\"html\":\"Teal\"}. Reply OK. No screenshots or other work.",
         );
-        assert_eq!(app.session.active().unwrap().text.as_ref().unwrap().slides[0].blocks[0].title.as_deref(), Some("Teal"));
+        assert_eq!(app.session.active().unwrap().text().unwrap().slides[0].blocks[0].title.as_deref(), Some("Teal"));
         let id = app.chat.session_id.clone().unwrap();
         send(&mut app, "What word did I ask you to remember? Reply with just that one word.");
         assert_eq!(app.chat.session_id.as_deref(), Some(id.as_str()));
@@ -1392,7 +1392,7 @@ mod tests {
         assert_eq!(call(&mut app, "write_deck_file", patch)["isError"], true);
         let text = call(&mut app, "read_deck_file", json!({"member":"text.json"}));
         assert!(text["content"][0]["text"].as_str().unwrap().contains("Teal"));
-        let title = |app: &LythosApp| app.session.active().unwrap().text.as_ref().unwrap().slides[0].blocks[0].title.clone().unwrap();
+        let title = |app: &LythosApp| app.session.active().unwrap().text().unwrap().slides[0].blocks[0].title.clone().unwrap();
         assert_eq!(title(&app), "Untitled");
         app.chat_import();
         assert_eq!(title(&app), "Teal");
@@ -1426,7 +1426,7 @@ mod tests {
         app.chat.uid = Some(uid);
         let d = app.session.active().unwrap();
         app.chat.unpack(d).unwrap();
-        let title = |app: &LythosApp| app.session.active().unwrap().text.as_ref().unwrap().slides[0].blocks[0].title.clone().unwrap();
+        let title = |app: &LythosApp| app.session.active().unwrap().text().unwrap().slides[0].blocks[0].title.clone().unwrap();
 
         let styled = "<span style=\"color:#f00\">Red</span>";
         let call = json!({ "name": "run_command", "arguments": { "command": "block.text", "params": { "target": { "slide": 0, "block": 0 }, "html": styled } } });
@@ -1449,8 +1449,8 @@ mod tests {
         assert!(app.chat_check().unwrap().contains("index.html"));
         app.chat_import();
         assert_eq!(title(&app), "Untitled");
-        assert!(!String::from_utf8_lossy(&app.session.active().unwrap().archive.get("index.html").unwrap().bytes).contains("stray words"));
-        let scene = app.session.active().unwrap().archive.get("scenes/example.js").unwrap().bytes.clone();
+        assert!(!String::from_utf8_lossy(&app.session.active().unwrap().archive().get("index.html").unwrap().bytes).contains("stray words"));
+        let scene = app.session.active().unwrap().archive().get("scenes/example.js").unwrap().bytes.clone();
         assert!(String::from_utf8_lossy(&scene).contains("a new animation"), "the animation is taken");
 
         let page = std::fs::read_to_string(folder.join("index.html"))
@@ -1465,13 +1465,13 @@ mod tests {
         app.chat_import();
         for page in [
             std::fs::read_to_string(folder.join("index.html")).unwrap(),
-            String::from_utf8_lossy(&app.session.active().unwrap().archive.get("index.html").unwrap().bytes).into_owned(),
+            String::from_utf8_lossy(&app.session.active().unwrap().archive().get("index.html").unwrap().bytes).into_owned(),
         ] {
             assert!(page.contains("@keyframes rise") && page.contains(".h{color:#123456}"), "{}", &page[page.len().saturating_sub(300)..]);
         }
 
         let slide_html = |app: &LythosApp| {
-            app.session.active().unwrap().text.as_ref().unwrap().slides[0]
+            app.session.active().unwrap().text().unwrap().slides[0]
                 .blocks
                 .iter()
                 .filter(|b| b.html.as_deref().is_some_and(|h| h.contains("<iframe")))
@@ -1485,12 +1485,15 @@ mod tests {
             app.chat_answer_embed(0, yes);
             assert_eq!((app.chat.embeds.len(), slide_html(&app)), (0, usize::from(yes)));
         }
-        assert!(app.session.active().unwrap().archive.contains("Route-map.html"));
+        assert!(app.session.active().unwrap().archive().contains("Route-map.html"));
         app.chat_refresh();
         let problems = app.chat_problems();
         assert!(problems.iter().all(|(m, _)| !m.contains("Route-map")), "the embedded page is not reported: {problems:?}");
         app.session.execute("edit.undo", &json!({})).unwrap();
-        assert!(slide_html(&app) == 0 && !app.session.active().unwrap().archive.contains("Route-map.html"), "one undo takes the page and its frame");
+        assert!(
+            slide_html(&app) == 0 && !app.session.active().unwrap().archive().contains("Route-map.html"),
+            "one undo takes the page and its frame"
+        );
         app.chat_refresh();
         app.mcp_call(&ask);
         let mut h =
@@ -1547,11 +1550,11 @@ mod synchronization {
             "params":{"slide":0,"block":0,"html":"<span style='color:red'>Agent</span>"}}}));
         assert_eq!(response["isError"], true, "{response}");
         let d = app.session.doc().unwrap();
-        assert_eq!(d.text, before.text);
+        assert_eq!(d.text(), before.text());
         assert_eq!(d.selection, before.selection);
         assert_eq!(d.context(), before.context());
-        assert_eq!(d.history.undo.len(), before.history.undo.len());
-        assert_eq!(d.history.redo.len(), 1);
+        assert_eq!(d.history().undo.len(), before.history().undo.len());
+        assert_eq!(d.history().redo.len(), 1);
         assert_eq!(app.session.journal.len(), journal);
         assert_eq!(app.session.pending_requests(), requests);
         app.run("edit.redo", json!({})).unwrap();
@@ -1587,13 +1590,13 @@ mod synchronization {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), proposal);
         let d = app.session.doc().unwrap();
         assert_eq!(d.block(0, 0).unwrap().title.as_deref(), Some("Manual"));
-        assert!(!d.archive.contains("added.txt"));
+        assert!(!d.archive().contains("added.txt"));
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(app.chat_sync(), (2, vec![]));
         assert_eq!(app.chat_sync(), (0, vec![]));
         app.run("edit.undo", json!({})).unwrap();
         let d = app.session.doc().unwrap();
-        assert!(!d.archive.contains("added.txt"));
+        assert!(!d.archive().contains("added.txt"));
         assert_eq!(d.block(0, 0).unwrap().title.as_deref(), Some("Untitled"));
     }
 
@@ -1651,14 +1654,14 @@ mod synchronization {
         let ask = app.mcp_call(&json!({"name":"_frame_ask","arguments":{}}));
         let id = ask["frameId"].as_u64().unwrap();
         let apply = json!({"name":"_frame_apply","arguments":{"frameId":id,"shift":0,"push":0,"dir":[0,0,1]}});
-        let revision = app.session.doc().unwrap().revision;
+        let revision = app.session.doc().unwrap().revision();
         app.on_cam_framed(id, vec![([0.0; 3], 1.0)]);
         app.on_cam_framed(old, vec![([42.0; 3], 1.0)]);
         assert_eq!(app.mcp_call(&apply)["isError"], false);
         assert_eq!(app.mcp_call(&apply)["isError"], true);
         let d = app.session.doc().unwrap();
-        assert_eq!(d.revision, revision + 1);
-        let shot = &d.stage.as_ref().unwrap().shots.as_ref().unwrap()["intro"];
+        assert_eq!(d.revision(), revision + 1);
+        let shot = &d.stage().unwrap().shots.as_ref().unwrap()["intro"];
         let cam = shot.cam.as_ref().unwrap();
         assert_eq!(cam.fov, Some(20.0));
         assert_eq!(shot.shift_y, Some(0.0));

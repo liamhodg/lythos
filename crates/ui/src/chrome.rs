@@ -176,7 +176,7 @@ fn strip(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
 fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
     app.list_keys(ui, 1);
     let (sections, shots, cur) = match app.session.active() {
-        Some(d) => (d.text.as_ref().map(crate::cards::sections).unwrap_or_default(), d.live.shots.clone(), d.live.cur),
+        Some(d) => (d.text().map(crate::cards::sections).unwrap_or_default(), d.live.shots.clone(), d.live.cur),
         None => return,
     };
     let picked = app.picked_cards();
@@ -191,7 +191,7 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
     let hidden: Vec<bool> = match app.session.active() {
         Some(d) => shots
             .iter()
-            .map(|sh| d.stage.as_ref().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(&sh.key)).and_then(|o| o.hidden).unwrap_or(false))
+            .map(|sh| d.stage().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(&sh.key)).and_then(|o| o.hidden).unwrap_or(false))
             .collect(),
         None => Vec::new(),
     };

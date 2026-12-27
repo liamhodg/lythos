@@ -214,9 +214,10 @@ impl StageHost for CefStage {
         }
     }
 
-    fn send(&mut self, page: PageId, msg: &serde_json::Value) {
+    fn send(&mut self, page: PageId, msg: &lythos_ui::bridge::StageCommand<'_>) {
         let Some(frame) = self.pages.get(&page).and_then(|p| p.browser.main_frame()) else { return };
-        let code = format!("window.__lysShim && window.__lysShim.recv({msg})");
+        let wire = msg.wire();
+        let code = format!("window.__lysShim && window.__lysShim.recv({wire})");
         frame.execute_java_script(Some(&code.as_str().into()), Some(&"lys://host".into()), 0);
     }
 

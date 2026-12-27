@@ -41,18 +41,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         s.execute("export.html", &json!({"to":path}))?;
         s.execute("file.open", &json!({"path":path}))?;
         if let Some(body) = stage {
-            assert_eq!(s.doc()?.archive.get("stage.json").ok_or("lost stage")?.bytes.as_ref(), body.as_bytes());
+            assert_eq!(s.doc()?.archive().get("stage.json").ok_or("lost stage")?.bytes.as_ref(), body.as_bytes());
         }
     }
     let mut s = Session::new();
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/free-decompression-v3.lys");
     s.execute("file.open", &json!({"path":fixture}))?;
-    let original = s.doc()?.archive.clone();
+    let original = s.doc()?.archive().clone();
     let path = dir.join("reference.html");
     s.execute("export.html", &json!({"to":path}))?;
     s.execute("file.open", &json!({"path":path}))?;
     for (name, entry) in original.iter() {
-        assert_eq!(s.doc()?.archive.get(name).map(|e| &e.bytes), Some(&entry.bytes), "{name}");
+        assert_eq!(s.doc()?.archive().get(name).map(|e| &e.bytes), Some(&entry.bytes), "{name}");
     }
     rich_cases(&dir)
 }
@@ -119,16 +119,16 @@ fn rich_cases(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
         s.execute("block.tex", &json!({"target":{"slide":0,"block":equation["block"]},"tex":tex,"html":html}))?;
         let deck = dir.join(format!("rich-{theme}.lys"));
         s.execute("file.save_as", &json!({"path":deck}))?;
-        let original = s.doc()?.archive.clone();
+        let original = s.doc()?.archive().clone();
         s.execute("file.close", &json!({}))?;
         s.execute("file.open", &json!({"path":deck}))?;
         let path = dir.join(format!("rich-{theme}.html"));
         s.execute("export.html", &json!({"to":path}))?;
         s.execute("file.open", &json!({"path":path}))?;
         for (name, entry) in original.iter().filter(|(name, _)| !name.starts_with(".lythos/")) {
-            assert_eq!(s.doc()?.archive.get(name).map(|e| &e.bytes), Some(&entry.bytes), "{theme} {name}");
+            assert_eq!(s.doc()?.archive().get(name).map(|e| &e.bytes), Some(&entry.bytes), "{theme} {name}");
         }
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&s.doc()?.archive.get("stage.json").ok_or("lost stage")?.bytes)?, stage);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&s.doc()?.archive().get("stage.json").ok_or("lost stage")?.bytes)?, stage);
     }
     Ok(())
 }

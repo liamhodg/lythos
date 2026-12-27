@@ -25,7 +25,7 @@ fn camera_mode_asks_for_the_authored_path_then_orbit_converts_to_keys() {
     assert!(app.orbit_by(80.0, 0.0).is_some());
     let d = app.session.active().unwrap();
     let key = d.live.shots[d.live.cur].key.clone();
-    let cam = d.stage.as_ref().unwrap().shots.as_ref().unwrap()[&key].cam.clone().unwrap();
+    let cam = d.stage().unwrap().shots.as_ref().unwrap()[&key].cam.clone().unwrap();
     assert_eq!((cam.mode.as_str(), cam.keys.unwrap().len()), ("keys", 3));
     app.logic(&egui::Context::default());
     assert!(!log.borrow().reloaded.is_empty());
@@ -47,12 +47,12 @@ fn new_3d_label_places_where_the_page_says_the_click_landed() {
     app.scene.new_label = Some("st".into());
     app.on_label_picked(Some([1.5, 0.0, -2.0]));
     let d = app.session.active().unwrap();
-    let added = d.stage.as_ref().unwrap().add_labels.clone().unwrap();
+    let added = d.stage().unwrap().add_labels.clone().unwrap();
     assert_eq!(added.len(), 1);
     assert_eq!((added[0]["group"].as_str(), added[0]["text"].as_str()), (Some("st"), Some("Label")));
     app.scene.new_label = Some("st".into());
     app.on_label_picked(None);
-    assert_eq!(app.session.active().unwrap().stage.as_ref().unwrap().add_labels.as_ref().unwrap().len(), 1);
+    assert_eq!(app.session.active().unwrap().stage().unwrap().add_labels.as_ref().unwrap().len(), 1);
     assert!(app.toast.is_some());
 }
 
@@ -74,9 +74,9 @@ fn the_scene_tab_and_its_pane_draw_without_accessibility_problems() {
 fn the_palette_writes_variables_and_resets_them() {
     let (mut app, _log) = slide_7_app();
     app.run("design.var", json!({ "name": "--red", "value": "#A02810" }));
-    assert_eq!(app.session.active().unwrap().stage.as_ref().unwrap().vars.as_ref().unwrap()["--red"], "#A02810");
+    assert_eq!(app.session.active().unwrap().stage().unwrap().vars.as_ref().unwrap()["--red"], "#A02810");
     app.run("design.var", json!({ "name": "--red", "value": null }));
-    assert!(app.session.active().unwrap().stage.as_ref().is_none_or(|s| s.vars.as_ref().is_none_or(|v| v.is_empty())));
+    assert!(app.session.active().unwrap().stage().is_none_or(|s| s.vars.as_ref().is_none_or(|v| v.is_empty())));
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn text_drawn_by_the_page_in_a_plot_is_editable_from_the_inset() {
     h.get_by_label("empirical histogram");
     let app = h.state_mut();
     app.run("label.text", json!({ "text": "empirical histogram", "value": "measured" }));
-    assert_eq!(app.session.active().unwrap().text.as_ref().unwrap().labels.get("empirical histogram").map(String::as_str), Some("measured"));
+    assert_eq!(app.session.active().unwrap().text().unwrap().labels.get("empirical histogram").map(String::as_str), Some("measured"));
 }
 
 #[test]
@@ -269,7 +269,7 @@ fn panels_do_not_make_frames_slow() {
                 let t = a
                     .session
                     .active()
-                    .and_then(|d| d.archive.get("app.js"))
+                    .and_then(|d| d.archive().get("app.js"))
                     .map(|e| String::from_utf8_lossy(&e.bytes[..300_000]).into_owned())
                     .unwrap_or_default();
                 a.ui.code.loaded = t.clone();
@@ -424,7 +424,7 @@ fn clicking_every_button_on_every_tab_never_panics_or_stalls() {
 fn starts_of(app: &LythosApp) -> Option<bool> {
     let d = app.session.active().unwrap();
     let key = d.live.shots[d.live.cur].key.clone();
-    d.stage.as_ref()?.shots.as_ref()?.get(&key)?.still
+    d.stage()?.shots.as_ref()?.get(&key)?.still
 }
 
 #[test]

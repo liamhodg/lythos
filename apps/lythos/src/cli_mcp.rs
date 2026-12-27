@@ -127,12 +127,12 @@ mod tests {
         typed.execute_typed(ctx, lythos_engine::Command::SetBlockText(op)).unwrap();
         let response = call(&mut s, "tools/call", json!({"name":"block.text","arguments":{"slide":0,"block":0,"html":html}}));
         assert_eq!(response["result"]["isError"], false);
-        assert_eq!(typed.doc().unwrap().text, s.doc().unwrap().text);
+        assert_eq!(typed.doc().unwrap().text(), s.doc().unwrap().text());
         assert_eq!(typed.doc().unwrap().selection, s.doc().unwrap().selection);
         assert_eq!(typed.pending_requests(), s.pending_requests());
         assert_eq!(typed.journal.back().unwrap().id, "block.text");
         let invalid = call(&mut s, "tools/call", json!({"name":"block.text","arguments":{"html":"x"}}));
         assert_eq!(invalid["result"]["code"], "bad_input");
-        assert_eq!(s.doc().unwrap().history.undo.len(), 1);
+        assert_eq!(s.doc().unwrap().history().undo.len(), 1);
     }
 }

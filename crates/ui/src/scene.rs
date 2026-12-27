@@ -126,7 +126,7 @@ impl LythosApp {
 
     fn cur_override(&self) -> Option<ShotOverride> {
         let key = self.cur_key()?;
-        self.session.active()?.stage.as_ref()?.shots.as_ref()?.get(&key).cloned()
+        self.session.active()?.stage()?.shots.as_ref()?.get(&key).cloned()
     }
 
     /// The interval of shot time where the authored camera of `key` moves, from its samples.
@@ -139,7 +139,7 @@ impl LythosApp {
     pub fn set_playing(&mut self, playing: bool) {
         self.page_busy();
         if let Some((_, page)) = self.live {
-            self.stage.send(page, &json!({ "op": "play", "on": playing }));
+            self.stage.send(page, &StageCommand::Play { on: playing });
         }
     }
 
@@ -154,7 +154,7 @@ impl LythosApp {
         self.scene.next += 1;
         let id = self.scene.next;
         let shot = self.session.active().map_or(0, |d| d.live.cur);
-        self.stage.send(page, &StageCommand::Sample { id, shot, poster }.wire());
+        self.stage.send(page, &StageCommand::Sample { id, shot, poster });
         self.scene.sample_asked = Some((id, key, Instant::now()));
     }
 
@@ -188,7 +188,7 @@ impl LythosApp {
             self.sample_authored();
             self.run("select.clear", json!({}));
         } else if let Some((_, page)) = self.live {
-            self.stage.send(page, &StageCommand::ClearPreview.wire());
+            self.stage.send(page, &StageCommand::ClearPreview);
         }
     }
 
@@ -211,7 +211,7 @@ impl LythosApp {
         let (Some(g), Some((_, page))) = (self.scene.gesture.as_ref(), self.live) else { return };
         let Some(edit) = self.camera_edit(g) else { return };
         if let Ok((pos, target, fov)) = edit.preview(&self.session) {
-            self.stage.send(page, &StageCommand::Preview { pos, target, fov }.wire());
+            self.stage.send(page, &StageCommand::Preview { pos, target, fov });
         }
     }
 
@@ -239,7 +239,7 @@ impl LythosApp {
         if self.apply_camera(&g).is_none()
             && let Some((_, page)) = self.live
         {
-            self.stage.send(page, &StageCommand::ClearPreview.wire());
+            self.stage.send(page, &StageCommand::ClearPreview);
         }
     }
 
@@ -256,7 +256,7 @@ impl LythosApp {
             {
                 self.scene.next += 1;
                 let id = self.scene.next;
-                self.stage.send(page, &StageCommand::ReadCamera { id }.wire());
+                self.stage.send(page, &StageCommand::ReadCamera { id });
                 self.scene.asked_state = Some(Instant::now());
             }
         }
@@ -276,7 +276,7 @@ impl LythosApp {
         self.scene.next += 1;
         let id = self.scene.next;
         self.scene.frame = Some(FrameRequest { id, origin, page, shot, spheres: None });
-        self.stage.send(page, &StageCommand::Frame { id, show: &show }.wire());
+        self.stage.send(page, &StageCommand::Frame { id, show: &show });
         Some(id)
     }
 
@@ -364,7 +364,7 @@ impl LythosApp {
                 let (x, y) = to_stage(p);
                 self.scene.next += 1;
                 let id = self.scene.next;
-                self.stage.send(page, &json!({ "op": "label.pick", "id": id, "group": group, "x": x, "y": y }));
+                self.stage.send(page, &StageCommand::LabelPick { id, group: &group, x, y });
             }
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.scene.new_label = None;
@@ -441,7 +441,7 @@ impl LythosApp {
                 let o = self
                     .session
                     .active()
-                    .and_then(|d| d.stage.as_ref())
+                    .and_then(|d| d.stage())
                     .and_then(|s| s.labels.as_ref())
                     .and_then(|l| l.get(&id))
                     .cloned()
@@ -457,7 +457,7 @@ impl LythosApp {
             ld.moved.1 += f64::from(d.y) * scale;
             let (dx, dy) = (ld.base.0 + ld.moved.0, ld.base.1 + ld.moved.1);
             let id = ld.id.clone();
-            self.stage.send(page, &json!({ "op": "label.offset", "id": id, "dx": dx, "dy": dy }));
+            self.stage.send(page, &StageCommand::LabelOffset { id: &id, dx, dy });
         }
         if response.drag_stopped()
             && let Some(ld) = self.scene.label_drag.take()
@@ -525,7 +525,7 @@ pub fn overlays(app: &LythosApp, painter: &egui::Painter, rect: egui::Rect, size
         painter.rect_filled(r, 0.0, Color32::from_white_alpha(70));
     }
     let key = d.live.shots.get(d.live.cur).map(|s| s.key.clone()).unwrap_or_default();
-    let keys = d.stage.as_ref().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(&key)).and_then(|o| o.cam.as_ref()).and_then(|c| c.keys.clone());
+    let keys = d.stage().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(&key)).and_then(|o| o.cam.as_ref()).and_then(|c| c.keys.clone());
     let label = match keys {
         Some(k) if !k.is_empty() => {
             let ks: Vec<lythos_engine::camera::Key> =
@@ -640,7 +640,7 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
         });
     });
     group(ui, |ui| {
-        let pct = app.session.active().and_then(|d| d.stage.as_ref()).and_then(|s| s.speed).unwrap_or(1.0) * 100.0;
+        let pct = app.session.active().and_then(|d| d.stage()).and_then(|s| s.speed).unwrap_or(1.0) * 100.0;
         let still = ov.still.unwrap_or(cur.still);
         rows(ui, |ui| {
             ui.horizontal(|ui| {
@@ -758,7 +758,7 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
         let offsets = app
             .session
             .active()
-            .and_then(|d| d.stage.as_ref())
+            .and_then(|d| d.stage())
             .and_then(|s| s.labels.as_ref())
             .map(|l| l.iter().filter(|(_, o)| o.dx.is_some() || o.dy.is_some()).map(|(k, _)| k.clone()).collect::<Vec<_>>())
             .unwrap_or_default();
@@ -788,7 +788,7 @@ pub fn palette(app: &mut LythosApp, ui: &mut egui::Ui) {
     use lythos_chrome::widgets::{group, rows};
     let tk = Tokens::get(ui.ctx());
     let ready = app.session.active().is_some_and(|d| d.level >= lythos_model::Level::Scene);
-    let vars = app.session.active().and_then(|d| d.stage.as_ref()).and_then(|s| s.vars.clone()).unwrap_or_default();
+    let vars = app.session.active().and_then(|d| d.stage()).and_then(|s| s.vars.clone()).unwrap_or_default();
     group(ui, |ui| {
         ui.vertical(|ui| {
             ui.add_space(4.0);
@@ -869,7 +869,7 @@ pub fn pane(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
 /// so a replacement here applies wherever the string is drawn.
 fn drawn_text_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     let Some(d) = app.session.active() else { return };
-    let table = d.text.as_ref().map(|t| t.labels.clone()).unwrap_or_default();
+    let table = d.text().map(|t| t.labels.clone()).unwrap_or_default();
     let label_texts: Vec<String> = d.live.labels.iter().map(|l| l.text.clone()).collect();
     let strings: Vec<String> = d.live.strings.iter().filter(|s| !label_texts.contains(s) && !s.trim().is_empty()).cloned().collect();
     ui.label(RichText::new("Text drawn in this shot").font(theme::bold(12.0)).color(tk.text));
@@ -1000,7 +1000,7 @@ fn camera_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, o: &ShotOver
 fn timing_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, o: &ShotOverride) {
     ui.label(RichText::new("Timing").font(theme::bold(12.0)).color(tk.text));
     let cur = app.session.active().and_then(|d| d.live.shots.get(d.live.cur)).cloned().unwrap_or_default();
-    let speed = app.session.active().and_then(|d| d.stage.as_ref()).and_then(|s| s.speed).unwrap_or(1.0) * 100.0;
+    let speed = app.session.active().and_then(|d| d.stage()).and_then(|s| s.speed).unwrap_or(1.0) * 100.0;
     let mut set: Option<(&str, Value)> = None;
     let mut speed_set: Option<f64> = None;
     row(ui, tk, "Deck speed", |ui, lid| {
@@ -1111,10 +1111,9 @@ fn label_pane(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, id: &str) {
         ui.label(RichText::new(id).font(theme::font(12.0)).color(tk.text_dim));
         return;
     };
-    let ov = app.session.active().and_then(|d| d.stage.as_ref()).and_then(|s| s.labels.as_ref()).and_then(|l| l.get(id)).cloned().unwrap_or_default();
+    let ov = app.session.active().and_then(|d| d.stage()).and_then(|s| s.labels.as_ref()).and_then(|l| l.get(id)).cloned().unwrap_or_default();
     let added = info.added;
-    let shown =
-        app.session.active().and_then(|d| d.text.as_ref()).and_then(|t| t.labels.get(&info.text).cloned()).unwrap_or_else(|| info.text.clone());
+    let shown = app.session.active().and_then(|d| d.text()).and_then(|t| t.labels.get(&info.text).cloned()).unwrap_or_else(|| info.text.clone());
     let sharing = app.session.active().map_or(1, |d| d.live.labels.iter().filter(|l| l.text == info.text).count());
     let edit_id = egui::Id::unique("label-text").with(id);
     let mut v = ui.data_mut(|d| d.get_temp::<String>(edit_id)).unwrap_or_else(|| shown.clone());
@@ -1181,7 +1180,7 @@ pub fn elements_panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     let ready = app.scene_ready();
     let ov = app.cur_override().unwrap_or_default();
     let cur = app.session.active().and_then(|d| d.live.shots.get(d.live.cur)).cloned().unwrap_or_default();
-    let removed: Vec<String> = app.session.active().and_then(|d| d.stage.as_ref()).and_then(|st| st.removed.clone()).unwrap_or_default();
+    let removed: Vec<String> = app.session.active().and_then(|d| d.stage()).and_then(|st| st.removed.clone()).unwrap_or_default();
     let groups: Vec<String> =
         app.session.active().map(|d| d.live.groups.iter().filter(|g| !removed.contains(g)).cloned().collect()).unwrap_or_default();
     let mut now: Vec<String> = ov.show.clone().unwrap_or_else(|| cur.show.clone()).into_iter().filter(|g| !removed.contains(g)).collect();

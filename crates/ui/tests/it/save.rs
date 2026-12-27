@@ -28,7 +28,7 @@ fn app_on(path: &std::path::Path, services: Services) -> (LythosApp, Rc<RefCell<
 fn saved_title(path: &std::path::Path) -> String {
     let mut s = Session::new();
     s.execute("file.open", &json!({ "path": path })).unwrap();
-    s.doc().unwrap().text.as_ref().unwrap().slides[6].blocks[1].title.clone().unwrap_or_default()
+    s.doc().unwrap().text().unwrap().slides[6].blocks[1].title.clone().unwrap_or_default()
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn rejected_multibyte_draft_blocks_save_navigation_and_close_until_corrected() {
     app.end_edit();
     say(&log, 1, json!({"op":"edit.ended"}));
     app.logic(&ctx);
-    assert_eq!(app.session.doc().unwrap().history.undo.len(), 1);
+    assert_eq!(app.session.doc().unwrap().history().undo.len(), 1);
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn browser_only_draft_rejects_late_input_and_recovers_after_correction() {
     app.logic(&ctx);
     assert!(save_and_wait(&mut app, false));
     assert_eq!(saved_title(&path), "fixed");
-    assert_eq!(app.session.doc().unwrap().history.undo.len(), 1);
+    assert_eq!(app.session.doc().unwrap().history().undo.len(), 1);
 }
 
 fn save_and_wait(app: &mut LythosApp, as_new: bool) -> bool {
@@ -326,7 +326,7 @@ fn background_save_acknowledges_only_its_revision_after_switching_decks() {
     assert!(app.session.doc().unwrap().path.is_none());
     assert_eq!(saved_title(&path), "Written revision");
     let d = app.session.document(ctx.document.get()).unwrap();
-    assert_eq!(d.saved_revision, ctx.revision.get());
+    assert_eq!(d.saved_revision(), ctx.revision.get());
     assert!(d.is_dirty());
     assert_eq!(d.block(6, 1).unwrap().title.as_deref(), Some("Newer revision"));
     assert_eq!(app.session.journal.back().unwrap().context, Some(ctx));

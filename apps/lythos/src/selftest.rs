@@ -115,7 +115,7 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             }
             app.recovery_offer.remove(0);
             let verified =
-                |s: &lythos_engine::Session| s.active().and_then(|d| d.archive.get("notes/unsaved.txt")).is_some_and(|e| e.bytes.as_ref() == b"hi");
+                |s: &lythos_engine::Session| s.active().and_then(|d| d.archive().get("notes/unsaved.txt")).is_some_and(|e| e.bytes.as_ref() == b"hi");
             if !verified(&app.session) || !app.session.active().is_some_and(|d| d.is_dirty()) {
                 return;
             }
@@ -267,7 +267,7 @@ fn edit(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
         app.send_stage_input(StageInput::Key { key: k, down: true, mods: KeyMods { shift, ..Default::default() } });
         app.send_stage_input(StageInput::Key { key: k, down: false, mods: KeyMods { shift, ..Default::default() } });
     };
-    let title = |app: &LythosApp| app.session.active().and_then(|d| d.text.as_ref()?.slides[6].blocks[1].title.clone());
+    let title = |app: &LythosApp| app.session.active().and_then(|d| d.text()?.slides[6].blocks[1].title.clone());
     match run.step {
         0 if t > 6.0 => {
             app.run("nav.goto", json!({ "shot": 6, "travel": false }));
@@ -281,7 +281,7 @@ fn edit(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             run.step = 2;
         }
         2 if t > run.mark + 1.0 => {
-            app.send_stage_message(&json!({ "op": "edit.selectAll" }));
+            app.send_stage_message(&lythos_ui::bridge::StageCommand::EditSelectAll);
             app.send_stage_input(StageInput::Text("Edited in place".into()));
             run.mark = t;
             run.step = 3;
@@ -334,7 +334,7 @@ fn edit(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
 }
 
 fn slide_blocks(app: &LythosApp) -> Vec<lythos_model::Block> {
-    app.session.active().and_then(|d| d.text.clone()).map(|t| t.slides[6].blocks.clone()).unwrap_or_default()
+    app.session.active().and_then(|d| d.text()).map(|t| t.slides[6].blocks.clone()).unwrap_or_default()
 }
 
 fn boxes_picture(app: &mut LythosApp, run: &mut Run, t: f32) {

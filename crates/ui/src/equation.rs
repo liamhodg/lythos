@@ -192,7 +192,7 @@ fn is_display(app: &LythosApp, slide: usize, block: usize) -> bool {
 }
 
 fn macros_json(app: &LythosApp) -> Value {
-    let m = app.session.active().and_then(|d| d.stage.as_ref()).and_then(|s| s.macros.clone());
+    let m = app.session.active().and_then(|d| d.stage()).and_then(|s| s.macros.clone());
     serde_json::to_value(m.unwrap_or_default()).unwrap_or(Value::Null)
 }
 
@@ -257,7 +257,7 @@ impl LythosApp {
         self.eq.next += 1;
         let id = self.eq.next;
         self.page_busy();
-        let msg = StageCommand::RenderTex { id, tex, display, macros }.wire();
+        let msg = StageCommand::RenderTex { id, tex, display, macros };
         self.eq.jobs.insert(id, Pending { job, page, context, editor, sent: Instant::now() });
         self.stage.send(page, &msg);
         Some(id)
@@ -497,7 +497,7 @@ impl LythosApp {
                     return;
                 }
                 let markup = lythos_model::inline_html(tex, &html);
-                self.stage.send(page, &StageCommand::InsertHtml { html: &markup, back }.wire());
+                self.stage.send(page, &StageCommand::InsertHtml { html: &markup, back });
                 self.eq.popover = None;
             }
             Err(message) => {
@@ -1322,7 +1322,7 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
                 .on_hover_text("Names for formulas the whole deck can use")
                 .clicked()
             {
-                let current = app.session.active().and_then(|d| d.stage.as_ref()).and_then(|s| s.macros.clone()).unwrap_or_default();
+                let current = app.session.active().and_then(|d| d.stage()).and_then(|s| s.macros.clone()).unwrap_or_default();
                 app.eq.macros_text = Some(current.iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join("\n"));
             }
             if small_button(ui, Icon::ConvertSmartArt, "Convert", legacy, false).on_hover_text("Turn this hand-written equation into LaTeX").clicked()

@@ -23,12 +23,12 @@ pub fn show(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
             ui.label(RichText::new("The shots appear once the stage has started.").font(theme::font(13.0)).color(t.text_dim));
             return;
         }
-        let sections = d.text.as_ref().map(crate::cards::sections).unwrap_or_default();
+        let sections = d.text().map(crate::cards::sections).unwrap_or_default();
         let name_of =
             |card: usize| sections.iter().find(|s| s.rows.iter().any(|r| r.index == card)).map_or_else(|| "Untitled".to_owned(), |s| s.name.clone());
         let h = w * crate::app::height_over_width(app.session.active());
         let card_at = |i: usize| shots[..=i].iter().skip(1).filter(|s| !s.same).count();
-        let hidden = |key: &str| d.stage.as_ref().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(key)).and_then(|o| o.hidden).unwrap_or(false);
+        let hidden = |key: &str| d.stage().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(key)).and_then(|o| o.hidden).unwrap_or(false);
         let hidden: Vec<bool> = shots.iter().map(|sh| hidden(&sh.key)).collect();
         let mut heads: Vec<Option<String>> = Vec::with_capacity(shots.len());
         let mut i = 0;

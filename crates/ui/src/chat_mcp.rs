@@ -364,7 +364,7 @@ impl LythosApp {
             }
             "list_slides" => {
                 let Some(d) = self.session.active() else { return text("No deck is open.", true) };
-                let hidden = |k: &str| d.stage.as_ref().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(k)).and_then(|o| o.hidden).unwrap_or(false);
+                let hidden = |k: &str| d.stage().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(k)).and_then(|o| o.hidden).unwrap_or(false);
                 let shots: Vec<Value> = d
                     .live
                     .shots
@@ -420,7 +420,7 @@ impl LythosApp {
                 let Some(shot) = d.live.shots.get(index) else {
                     return text(&format!("There is no shot {index}; list_slides has {}.", d.live.shots.len()), true);
                 };
-                let poster = d.stage.as_ref().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(&shot.key)).and_then(|o| o.poster).unwrap_or(7.0);
+                let poster = d.stage().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(&shot.key)).and_then(|o| o.poster).unwrap_or(7.0);
                 let t = args.get("t").and_then(Value::as_f64).unwrap_or(poster).max(0.0);
                 let r = self.mcp_run("nav.goto", json!({ "shot": index, "travel": false }));
                 if r["isError"] == true {
@@ -470,7 +470,7 @@ impl LythosApp {
                 let Some(d) = self.session.active() else { return text("No deck is open.", true) };
                 let Some(shot) = d.live.shots.get(d.live.cur) else { return text("No current shot.", true) };
                 let fov = d
-                    .stage
+                    .stage()
                     .as_ref()
                     .and_then(|s| s.shots.as_ref())
                     .and_then(|m| m.get(&shot.key))

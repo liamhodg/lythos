@@ -2,27 +2,42 @@ use lythos_engine::{Rects, ShotInfo, Target};
 use serde::Deserialize;
 use serde_json::Value;
 
-pub(crate) enum StageCommand<'a> {
+pub enum StageCommand<'a> {
     SetBlock { slide: usize, block: usize, data: &'a lythos_model::Block },
+    SetCard { slide: usize, data: &'a lythos_model::Slide },
+    SetStage { stage: Option<&'a lythos_model::StageData> },
     BeginEdit { id: u64, slide: usize, block: usize, kind: &'a str, point: Option<(i32, i32)> },
     EndEdit { id: u64 },
+    Exec { cmd: &'a str, value: Option<&'a str> },
+    EditCopy,
+    EditCut,
+    EditInsert { text: &'a str },
+    EditSelectAll,
+    EditTab { forward: bool },
     RenderTex { id: u64, tex: &'a str, display: bool, macros: &'a Value },
     InsertHtml { html: &'a str, back: usize },
     Goto { shot: usize, travel: bool, time: Option<f64> },
     Time(f64),
+    Play { on: bool },
+    Fullscreen { on: bool },
+    DeckUi { controls: bool, progress: bool, click: bool, show: Option<bool> },
     Sample { id: u64, shot: usize, poster: f64 },
     Frame { id: u64, show: &'a [String] },
     ReadCamera { id: u64 },
     Preview { pos: [f64; 3], target: [f64; 3], fov: f64 },
     ClearPreview,
+    LabelPick { id: u64, group: &'a str, x: f64, y: f64 },
+    LabelOffset { id: &'a str, dx: f64, dy: f64 },
     Settle { id: u64, shot: usize, t: f64 },
 }
 
 impl StageCommand<'_> {
-    pub(crate) fn wire(self) -> Value {
+    pub fn wire(&self) -> Value {
         use serde_json::json;
-        match self {
+        match *self {
             Self::SetBlock { slide, block, data } => json!({"op":"block.set","slide":slide,"block":block,"data":data}),
+            Self::SetCard { slide, data } => json!({"op":"card.set","slide":slide,"data":data}),
+            Self::SetStage { stage } => json!({"op":"stage.set","stage":stage}),
             Self::BeginEdit { id, slide, block, kind, point } => {
                 let mut msg = json!({"op":"edit.begin","editId":id,"slide":slide,"block":block,"kind":kind});
                 if let Some((x, y)) = point {
@@ -32,6 +47,15 @@ impl StageCommand<'_> {
                 msg
             }
             Self::EndEdit { id } => json!({"op":"edit.end","editId":id}),
+            Self::Exec { cmd, value } => match value {
+                Some(v) => json!({"op":"exec","cmd":cmd,"value":v}),
+                None => json!({"op":"exec","cmd":cmd}),
+            },
+            Self::EditCopy => json!({"op":"edit.copy"}),
+            Self::EditCut => json!({"op":"edit.cut"}),
+            Self::EditInsert { text } => json!({"op":"edit.insert","text":text}),
+            Self::EditSelectAll => json!({"op":"edit.selectAll"}),
+            Self::EditTab { forward } => json!({"op":"edit.tab","forward":forward}),
             Self::RenderTex { id, tex, display, macros } => json!({"op":"tex.render","id":id,"tex":tex,"display":display,"macros":macros}),
             Self::InsertHtml { html, back } => json!({"op":"edit.insertHtml","html":html,"back":back}),
             Self::Goto { shot, travel, time } => {
@@ -42,11 +66,22 @@ impl StageCommand<'_> {
                 msg
             }
             Self::Time(t) => json!({"op":"time","t":t}),
+            Self::Play { on } => json!({"op":"play","on":on}),
+            Self::Fullscreen { on } => json!({"op":"fs.state","on":on}),
+            Self::DeckUi { controls, progress, click, show } => {
+                let mut msg = json!({"op":"deck.ui","controls":controls,"progress":progress,"click":click});
+                if let Some(show) = show {
+                    msg["show"] = json!(show);
+                }
+                msg
+            }
             Self::Sample { id, shot, poster } => json!({"op":"cam.sample","id":id,"shot":shot,"poster":poster,"ts":[0.0]}),
             Self::Frame { id, show } => json!({"op":"cam.frame","id":id,"show":show}),
             Self::ReadCamera { id } => json!({"op":"cam.get","id":id}),
             Self::Preview { pos, target, fov } => json!({"op":"cam.preview","pos":pos,"target":target,"fov":fov}),
             Self::ClearPreview => json!({"op":"cam.preview"}),
+            Self::LabelPick { id, group, x, y } => json!({"op":"label.pick","id":id,"group":group,"x":x,"y":y}),
+            Self::LabelOffset { id, dx, dy } => json!({"op":"label.offset","id":id,"dx":dx,"dy":dy}),
             Self::Settle { id, shot, t } => json!({"op":"settle","id":id,"shot":shot,"t":t}),
         }
     }
@@ -412,6 +447,25 @@ mod tests {
         ));
         assert_eq!(StageCommand::Goto { shot: 3, travel: false, time: None }.wire(), json!({"op":"goto","shot":3,"travel":false}));
         assert_eq!(StageCommand::Goto { shot: 1, travel: true, time: Some(0.) }.wire(), json!({"op":"goto","shot":1,"travel":true,"t":0}));
+        assert_eq!(StageCommand::Exec { cmd: "bold", value: None }.wire(), json!({"op":"exec","cmd":"bold"}));
+        assert_eq!(StageCommand::Exec { cmd: "colour", value: Some("#fff") }.wire(), json!({"op":"exec","cmd":"colour","value":"#fff"}));
+        assert_eq!(StageCommand::EditSelectAll.wire(), json!({"op":"edit.selectAll"}));
+        assert_eq!(StageCommand::EditTab { forward: false }.wire(), json!({"op":"edit.tab","forward":false}));
+        assert_eq!(StageCommand::Play { on: true }.wire(), json!({"op":"play","on":true}));
+        assert_eq!(StageCommand::Fullscreen { on: true }.wire(), json!({"op":"fs.state","on":true}));
+        assert_eq!(
+            StageCommand::DeckUi { controls: true, progress: false, click: true, show: None }.wire(),
+            json!({"op":"deck.ui","controls":true,"progress":false,"click":true})
+        );
+        assert_eq!(
+            StageCommand::DeckUi { controls: true, progress: true, click: false, show: Some(true) }.wire(),
+            json!({"op":"deck.ui","controls":true,"progress":true,"click":false,"show":true})
+        );
+        assert_eq!(
+            StageCommand::LabelPick { id: 3, group: "g", x: 10.0, y: 20.0 }.wire(),
+            json!({"op":"label.pick","id":3,"group":"g","x":10.0,"y":20.0})
+        );
+        assert_eq!(StageCommand::LabelOffset { id: "a", dx: 1.5, dy: -2.0 }.wire(), json!({"op":"label.offset","id":"a","dx":1.5,"dy":-2.0}));
     }
 
     #[test]

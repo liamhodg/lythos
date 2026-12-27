@@ -345,12 +345,12 @@ impl History {
 
 #[derive(Clone, Debug)]
 pub struct DocState {
-    pub archive: Archive,
-    pub text: Option<DeckText>,
-    pub stage: Option<StageData>,
+    pub(crate) archive: Archive,
+    pub(crate) text: Option<DeckText>,
+    pub(crate) stage: Option<StageData>,
     /// A missing stage has neither data nor a diagnostic. Invalid bytes stay in the archive.
-    pub stage_error: Option<String>,
-    pub text_error: Option<String>,
+    pub(crate) stage_error: Option<String>,
+    pub(crate) text_error: Option<String>,
     pub level: Level,
     /// Why the level is lower than the archive allows: the page and `text.json` disagree on the
     /// number of cards.
@@ -358,15 +358,15 @@ pub struct DocState {
     pub card_check: bool,
     pub report: OpenReport,
     pub selection: Selection,
-    pub history: History,
+    pub(crate) history: History,
     pub path: Option<String>,
     /// Imported from a folder, zip or standalone page: Save asks for a `.lys` path.
     pub imported: bool,
-    pub revision: u64,
-    pub saved_revision: u64,
+    pub(crate) revision: u64,
+    pub(crate) saved_revision: u64,
     /// Size and modified time of the file as this deck last read or wrote it, to notice another
     /// program changing it underneath.
-    pub disk_stamp: Option<(u64, std::time::SystemTime)>,
+    pub(crate) disk_stamp: Option<(u64, std::time::SystemTime)>,
     pub live: Live,
     pub uid: u64,
     pub title: String,
@@ -406,6 +406,53 @@ pub struct StageDimensions {
 }
 
 impl DocState {
+    pub fn archive(&self) -> &Archive {
+        &self.archive
+    }
+
+    pub fn text(&self) -> Option<&DeckText> {
+        self.text.as_ref()
+    }
+
+    pub fn stage(&self) -> Option<&StageData> {
+        self.stage.as_ref()
+    }
+
+    pub fn stage_error(&self) -> Option<&str> {
+        self.stage_error.as_deref()
+    }
+
+    pub fn text_error(&self) -> Option<&str> {
+        self.text_error.as_deref()
+    }
+
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn saved_revision(&self) -> u64 {
+        self.saved_revision
+    }
+
+    pub fn disk_stamp(&self) -> Option<(u64, std::time::SystemTime)> {
+        self.disk_stamp
+    }
+
+    /// Return a synchronized copy of the archive without mutating this document.
+    pub fn synced_archive(&self) -> Result<Archive> {
+        let mut copy = self.clone();
+        copy.sync_models()?;
+        Ok(copy.archive)
+    }
+
+    pub fn set_history_byte_limit(&mut self, limit: u64) {
+        self.history.byte_limit = limit;
+    }
+
     pub fn stage_dimensions(&self) -> StageDimensions {
         match self.stage.as_ref().and_then(|s| s.stage.as_ref()) {
             Some(s) if s.w >= 100.0 && s.h >= 100.0 => StageDimensions { w: s.w, h: s.h },
@@ -468,7 +515,7 @@ impl DocState {
         )
     }
 
-    pub fn reparse(&mut self) {
+    pub(crate) fn reparse(&mut self) {
         (self.text, self.text_error) = match self.member_str("text.json").map(DeckText::parse) {
             Some(Ok(text)) => (Some(text), None),
             Some(Err(e)) => (None, Some(e.to_string())),
@@ -535,14 +582,14 @@ impl DocState {
         if self.imported { format!("{base} (imported)") } else { base }
     }
 
-    pub fn text_mut(&mut self) -> Result<&mut DeckText> {
+    pub(crate) fn text_mut(&mut self) -> Result<&mut DeckText> {
         self.text
             .as_mut()
             .ok_or_else(|| EngineError::Other(self.text_error.clone().unwrap_or_else(|| "this deck has no card text (text.json)".into())))
     }
 
     /// Install the runtime and patch the loader on the first edit that needs them.
-    pub fn ensure_runtime(&mut self) -> Result<bool> {
+    pub(crate) fn ensure_runtime(&mut self) -> Result<bool> {
         let now = now_secs();
         let html = self.member_str("index.html").ok_or_else(|| EngineError::Other("the deck has no index.html".into()))?;
         match lythos_model::patch_loader(html) {
@@ -621,7 +668,7 @@ impl DocState {
         Ok(self.stage.get_or_insert_default())
     }
 
-    pub fn refresh_runtime(&mut self) -> Result<()> {
+    pub(crate) fn refresh_runtime(&mut self) -> Result<()> {
         if self.archive.get("lythos.js").is_some_and(|e| e.bytes[..] != *lythos_web::RUNTIME_JS.as_bytes()) {
             self.archive.set("lythos.js", lythos_web::RUNTIME_JS.as_bytes().to_vec(), now_secs())?;
         }
@@ -632,13 +679,13 @@ impl DocState {
         self.archive.contains("lythos.js")
     }
 
-    pub fn touch_text(&mut self) {
+    pub(crate) fn touch_text(&mut self) {
         self.text_dirty = true;
     }
 
     /// Write the parsed models back into the archive.
     /// An empty `stage.json` is removed.
-    pub fn sync_models(&mut self) -> Result<()> {
+    pub(crate) fn sync_models(&mut self) -> Result<()> {
         if !self.text_dirty && !self.stage_dirty {
             return Ok(());
         }
@@ -864,7 +911,7 @@ impl Session {
     ///
     /// ```compile_fail
     /// let mut session = lythos_engine::Session::new();
-    /// session.synced_doc().unwrap().revision += 1;
+    /// session.synced_doc().unwrap().archive.remove("index.html");
     /// ```
     pub fn synced_doc(&mut self) -> Result<&DocState> {
         let d = self.doc_mut()?;

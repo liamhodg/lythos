@@ -368,7 +368,7 @@ fn selected_title_app() -> LythosApp {
 }
 
 fn title_html(app: &LythosApp) -> String {
-    app.session.active().unwrap().text.as_ref().unwrap().slides[6].blocks[1].title.clone().unwrap()
+    app.session.active().unwrap().text().unwrap().slides[6].blocks[1].title.clone().unwrap()
 }
 
 const BOLD_LABEL: &str = if cfg!(target_os = "macos") { "Bold (⌘B)" } else { "Bold (Ctrl+B)" };
@@ -418,7 +418,7 @@ fn the_style_buttons_convert_the_block_kind() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Paragraph").click();
     h.run();
     let d = h.state().session.active().unwrap();
-    let b = &d.text.as_ref().unwrap().slides[6].blocks[1];
+    let b = &d.text().unwrap().slides[6].blocks[1];
     assert_eq!((b.text.as_deref(), b.title.is_none()), (Some("Stieltjes transform and its inverse"), true));
 }
 
@@ -538,7 +538,7 @@ fn a_tag_edit_commits_as_plain_text_and_enter_in_a_tag_ends_it() {
     assert_eq!(sent_ops(&log, "edit.end").len(), 1, "the page asked to end, so the host ends it");
     say(&log, 1, json!({"op": "edit.ended"}));
     app.logic(&egui::Context::default());
-    let tag = app.session.active().unwrap().text.as_ref().unwrap().slides[6].blocks[0].tag.clone();
+    let tag = app.session.active().unwrap().text().unwrap().slides[6].blocks[0].tag.clone();
     assert_eq!(tag.as_deref(), Some("New tag"));
 }
 
@@ -768,7 +768,7 @@ fn insert_tab_app() -> (LythosApp, Log) {
 }
 
 fn blocks_of(app: &LythosApp, slide: usize) -> Vec<lythos_model::Block> {
-    app.session.active().unwrap().text.as_ref().unwrap().slides[slide].blocks.clone()
+    app.session.active().unwrap().text().unwrap().slides[slide].blocks.clone()
 }
 
 #[test]
@@ -1084,7 +1084,7 @@ fn cards(app: &LythosApp) -> Vec<usize> {
 }
 
 fn slide_json(app: &LythosApp) -> Vec<String> {
-    let t = app.session.active().unwrap().text.as_ref().unwrap();
+    let t = app.session.active().unwrap().text().unwrap();
     t.slides.iter().map(|s| serde_json::to_string(s).unwrap()).collect()
 }
 
@@ -1109,7 +1109,7 @@ fn the_new_slide_menu_offers_the_layouts_and_adds_the_one_picked() {
     let d = h.state().session.active().unwrap();
     assert_eq!(d.live.shots.len(), before + 1);
     let card = d.live.shots[d.live.cur].card;
-    assert_eq!(d.text.as_ref().unwrap().slides[card].layout, "lt cols");
+    assert_eq!(d.text().unwrap().slides[card].layout, "lt cols");
 }
 
 fn click_with(h: &mut Harness<'static, LythosApp>, label: &str, modifiers: egui::Modifiers) {

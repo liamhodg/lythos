@@ -21,7 +21,7 @@ fn click(h: &mut H, label: &str) {
 }
 
 fn blocks(app: &lythos_ui::LythosApp) -> Vec<lythos_model::Block> {
-    app.session.active().unwrap().text.as_ref().unwrap().slides[6].blocks.clone()
+    app.session.active().unwrap().text().unwrap().slides[6].blocks.clone()
 }
 
 #[test]

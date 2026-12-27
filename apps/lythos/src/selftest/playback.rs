@@ -9,7 +9,7 @@ fn cur_t(app: &LythosApp) -> (usize, f64) {
 }
 
 fn counts(app: &LythosApp) -> (usize, usize) {
-    app.session.active().map(|d| (d.live.shots.len(), d.text.as_ref().map_or(0, |t| t.slides.len()))).unwrap_or_default()
+    app.session.active().map(|d| (d.live.shots.len(), d.text().map_or(0, |t| t.slides.len()))).unwrap_or_default()
 }
 
 pub(super) fn scene(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
@@ -36,7 +36,7 @@ pub(super) fn scene(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
         3 if t > run.mark + 9.0 => {
             let d = app.session.active();
             let key = d.and_then(|d| d.live.shots.get(d.live.cur)).map(|s| s.key.clone()).unwrap_or_default();
-            let cam = d.and_then(|d| d.stage.as_ref()).and_then(|s| s.shots.as_ref()).and_then(|m| m.get(&key)).and_then(|o| o.cam.clone());
+            let cam = d.and_then(|d| d.stage()).and_then(|s| s.shots.as_ref()).and_then(|m| m.get(&key)).and_then(|o| o.cam.clone());
             eprintln!(
                 "[scene] shot {key}: mode {:?}, keys {:?}",
                 cam.as_ref().map(|c| c.mode.clone()),
@@ -46,13 +46,7 @@ pub(super) fn scene(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
             save(app, &run.dir, "scene-orbit.png");
             app.set_camera_mode(false);
             app.run("label.set", json!({ "id": "0:support", "set": { "dx": 40.0 } }));
-            let dx = app
-                .session
-                .active()
-                .and_then(|d| d.stage.as_ref())
-                .and_then(|s| s.labels.as_ref())
-                .and_then(|l| l.get("0:support"))
-                .and_then(|o| o.dx);
+            let dx = app.session.active().and_then(|d| d.stage()).and_then(|s| s.labels.as_ref()).and_then(|l| l.get("0:support")).and_then(|o| o.dx);
             eprintln!("[scene] support label dx persisted: {dx:?}");
             app.run(
                 "shot.set",
@@ -113,12 +107,8 @@ pub(super) fn scene(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
             let out = run.dir.join("scene.lys");
             app.run("file.save_as", json!({ "path": out }));
             app.run("camera.reset", json!({ "key": "stSlice" }));
-            let left = app
-                .session
-                .active()
-                .and_then(|d| d.stage.as_ref())
-                .and_then(|s| s.shots.as_ref())
-                .map(|m| m.values().filter(|o| o.cam.is_some()).count());
+            let left =
+                app.session.active().and_then(|d| d.stage()).and_then(|s| s.shots.as_ref()).map(|m| m.values().filter(|o| o.cam.is_some()).count());
             eprintln!("[scene] shots with a camera override after Reset to Authored: {left:?}");
             app.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -205,7 +195,7 @@ fn sizes(app: &LythosApp) -> String {
 }
 
 fn title(app: &LythosApp) -> Option<String> {
-    app.session.active().and_then(|d| d.text.as_ref()).and_then(|t| t.slides[6].blocks[1].title.clone())
+    app.session.active().and_then(|d| d.text()).and_then(|t| t.slides[6].blocks[1].title.clone())
 }
 
 pub(super) fn present(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {

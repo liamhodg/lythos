@@ -17,7 +17,7 @@ fn fullscreen(app: &mut LythosApp, on: bool) {
 }
 
 fn title(app: &LythosApp) -> Option<String> {
-    app.session.active().unwrap().text.as_ref().unwrap().slides[6].blocks[1].title.clone()
+    app.session.active().unwrap().text().unwrap().slides[6].blocks[1].title.clone()
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn opening_a_second_deck_leaves_nothing_of_the_first_behind() {
     let i = app.session.documents().iter().position(|d| d.uid == first).unwrap();
     app.session.set_active(i);
     app.logic(&ctx);
-    let t = app.session.active().unwrap().text.as_ref().unwrap().slides[6].blocks[1].title.clone();
+    let t = app.session.active().unwrap().text().unwrap().slides[6].blocks[1].title.clone();
     assert_ne!(t.as_deref(), Some("In the second"), "an edit made in the second deck landed in the first");
 }
 
@@ -172,7 +172,7 @@ fn opening_another_deck_commits_pending_typing_and_keeps_code_drafts_separate() 
     app.session.set_active(0);
     app.logic(&ctx);
     assert_eq!(app.ui.code.buf, "draft");
-    assert_eq!(app.session.doc().unwrap().text.as_ref().unwrap().slides[6].blocks[1].title.as_deref(), Some("Last words"));
+    assert_eq!(app.session.doc().unwrap().text().unwrap().slides[6].blocks[1].title.as_deref(), Some("Last words"));
 }
 
 #[test]

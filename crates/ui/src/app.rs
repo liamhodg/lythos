@@ -416,7 +416,7 @@ impl LythosApp {
             return;
         }
         let html = to.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-        let targets: Vec<(usize, usize)> = match self.session.active().and_then(|d| d.text.as_ref()) {
+        let targets: Vec<(usize, usize)> = match self.session.active().and_then(|d| d.text()) {
             Some(t) => cards.iter().filter_map(|&c| Some((c, crate::cards::naming_tag(t.slides.get(c)?)?.0))).collect(),
             None => return,
         };
@@ -521,7 +521,7 @@ impl LythosApp {
         // The caret only shows in a page that has the browser's focus.
         self.stage.input(page, StageInput::Focus(true));
         self.edit_id += 1;
-        let msg = StageCommand::BeginEdit { id: self.edit_id, slide, block, kind: name, point }.wire();
+        let msg = StageCommand::BeginEdit { id: self.edit_id, slide, block, kind: name, point };
         self.stage.send(page, &msg);
         self.run("select.set", json!({ "targets": [{ "kind": "block", "slide": slide, "block": block }] }));
         self.editing = Some(Editing {
@@ -557,7 +557,7 @@ impl LythosApp {
             return;
         }
         e.ending = Some(std::time::Instant::now());
-        self.stage.send(page, &StageCommand::EndEdit { id: e.id }.wire());
+        self.stage.send(page, &StageCommand::EndEdit { id: e.id });
     }
 
     /// Give the engine what was typed since the last burst, as one undo step. The page already
@@ -694,7 +694,7 @@ impl LythosApp {
         }
     }
 
-    pub fn send_stage_message(&mut self, msg: &Value) {
+    pub fn send_stage_message(&mut self, msg: &StageCommand<'_>) {
         if let Some((_, page)) = self.live {
             self.stage.send(page, msg);
         }
@@ -716,7 +716,7 @@ impl LythosApp {
         if !self.commit_burst() {
             return;
         }
-        self.stage.send(page, &json!({ "op": "exec", "cmd": cmd }));
+        self.stage.send(page, &StageCommand::Exec { cmd, value: None });
     }
 
     /// Colour the selection of the block being edited; "" gives it back its own colour.
@@ -725,7 +725,7 @@ impl LythosApp {
         if !self.commit_burst() {
             return;
         }
-        self.stage.send(page, &json!({ "op": "exec", "cmd": "colour", "value": value }));
+        self.stage.send(page, &StageCommand::Exec { cmd: "colour", value: Some(value) });
     }
 
     pub(crate) fn stash_thumbs(&mut self) {
@@ -773,7 +773,7 @@ impl LythosApp {
                     self.session.stage_ready(uid, shots, level, groups);
                     self.reloading_since = None;
                     if let Some((shot, t)) = self.restore_to.take() {
-                        self.stage.send(page, &StageCommand::Goto { shot, travel: false, time: Some(t) }.wire());
+                        self.stage.send(page, &StageCommand::Goto { shot, travel: false, time: Some(t) });
                     }
                     for r in std::mem::take(&mut self.queued_moves) {
                         self.send_move(page, r);
@@ -792,7 +792,7 @@ impl LythosApp {
                         self.session.stage_nav(uid, shot);
                         self.end_edit();
                     } else if let Some(d) = self.session.document(uid) {
-                        self.stage.send(page, &StageCommand::Goto { shot: d.selection.shot, travel: false, time: None }.wire());
+                        self.stage.send(page, &StageCommand::Goto { shot: d.selection.shot, travel: false, time: None });
                     }
                 }
                 PageMsg::TextLimit { slide, block } => self.text_input(slide, block, raw["sequence"].as_u64(), None),
@@ -911,7 +911,7 @@ impl LythosApp {
         let Some((uid, _)) = self.live else { return };
         let Some(d) = self.session.document(uid) else { return };
         let size = StageSize { scale: lythos_engine::thumbs::RENDER_SCALE, ..crate::app::stage_size(d) };
-        match self.stage.open(uid, &d.archive, PageRole::Thumb, size) {
+        match self.stage.open(uid, d.archive(), PageRole::Thumb, size) {
             Ok(page) => {
                 self.thumbs.page = Some(page);
                 self.thumbs.page_ready = false;
@@ -970,7 +970,7 @@ impl LythosApp {
     fn publish_stage(&mut self) -> bool {
         match self.session.synced_doc() {
             Ok(d) => {
-                self.stage.update(d.uid, &d.archive);
+                self.stage.update(d.uid, d.archive());
                 true
             }
             Err(e) => {
@@ -987,8 +987,8 @@ impl LythosApp {
         // The live page already shows the draft. Redrawing it would move the caret.
         let editing = self.editing.as_ref().is_some_and(|e| e.slide == slide && Some(e.block) == block);
         let msg = d.slide(slide).filter(|_| d.has_runtime()).and_then(|card| match block {
-            Some(i) => card.blocks.get(i).map(|data| StageCommand::SetBlock { slide, block: i, data }.wire()),
-            None => Some(json!({ "op": "card.set", "slide": slide, "data": card })),
+            Some(i) => card.blocks.get(i).map(|data| StageCommand::SetBlock { slide, block: i, data }),
+            None => Some(StageCommand::SetCard { slide, data: card }),
         });
         if let Some(msg) = msg {
             if !editing && let Some((_, page)) = self.live {
@@ -1004,7 +1004,7 @@ impl LythosApp {
 
     fn stage_changed(&mut self) {
         let Some(d) = self.session.active() else { return };
-        let msg = json!({ "op": "stage.set", "stage": d.stage });
+        let msg = StageCommand::SetStage { stage: d.stage() };
         for page in self.live.iter().map(|(_, page)| *page).chain(self.thumbs.page) {
             self.stage.send(page, &msg);
         }
@@ -1097,8 +1097,8 @@ impl LythosApp {
 
     fn send_move(&mut self, page: PageId, r: Request) {
         match r {
-            Request::Goto { shot, travel } => self.stage.send(page, &StageCommand::Goto { shot, travel, time: Some(0.) }.wire()),
-            Request::Time { t } => self.stage.send(page, &StageCommand::Time(t).wire()),
+            Request::Goto { shot, travel } => self.stage.send(page, &StageCommand::Goto { shot, travel, time: Some(0.) }),
+            Request::Time { t } => self.stage.send(page, &StageCommand::Time(t)),
             Request::Key(name) => self.press_named_key(name),
             _ => {}
         }
@@ -1127,7 +1127,7 @@ impl LythosApp {
         let Some(d) = self.session.active() else { return };
         let uid = d.uid;
         let size = stage_size(d);
-        match self.stage.open(uid, &d.archive, PageRole::Live, size) {
+        match self.stage.open(uid, d.archive(), PageRole::Live, size) {
             Ok(page) => self.live = Some((uid, page)),
             Err(e) => {
                 self.errors.push(e.clone());
@@ -1708,7 +1708,7 @@ impl LythosApp {
 
     pub fn step_slide(&mut self, delta: i32) {
         let Some(d) = self.session.active() else { return };
-        let hidden = |key: &str| d.stage.as_ref().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(key)).and_then(|o| o.hidden).unwrap_or(false);
+        let hidden = |key: &str| d.stage().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(key)).and_then(|o| o.hidden).unwrap_or(false);
         let Some(here) = d.live.shots.get(d.live.cur).map(|s| s.card) else { return };
         let target = if delta > 0 {
             d.live.shots.iter().position(|s| s.card > here && !hidden(&s.key))
@@ -1856,9 +1856,9 @@ impl LythosApp {
                 egui::Event::Text(t) => self.stage.input(page, StageInput::Text(t)),
                 egui::Event::Ime(egui::ImeEvent::Commit(t)) => self.stage.input(page, StageInput::ImeCommit(t)),
                 egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => self.stage.input(page, StageInput::Preedit(text)),
-                egui::Event::Copy => self.stage.send(page, &json!({ "op": "edit.copy" })),
-                egui::Event::Cut => self.stage.send(page, &json!({ "op": "edit.cut" })),
-                egui::Event::Paste(t) => self.stage.send(page, &json!({ "op": "edit.insert", "text": t })),
+                egui::Event::Copy => self.stage.send(page, &StageCommand::EditCopy),
+                egui::Event::Cut => self.stage.send(page, &StageCommand::EditCut),
+                egui::Event::Paste(t) => self.stage.send(page, &StageCommand::EditInsert { text: &t }),
                 egui::Event::Key { key, pressed, repeat, modifiers, .. } => {
                     if key == egui::Key::Escape {
                         if pressed {
@@ -1884,7 +1884,7 @@ impl LythosApp {
                             continue;
                         }
                         if key == egui::Key::A {
-                            self.stage.send(page, &json!({ "op": "edit.selectAll" }));
+                            self.stage.send(page, &StageCommand::EditSelectAll);
                             continue;
                         }
                         if key == egui::Key::Z {
@@ -1909,7 +1909,7 @@ impl LythosApp {
                         if pressed {
                             // A box moves between its own texts first; the page answers when it is past the last.
                             if ed.kind == Kind::Html {
-                                self.stage.send(page, &json!({ "op": "edit.tab", "forward": !modifiers.shift }));
+                                self.stage.send(page, &StageCommand::EditTab { forward: !modifiers.shift });
                             } else {
                                 self.edit_neighbour(!modifiers.shift);
                                 return;

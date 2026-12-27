@@ -13,6 +13,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: tools/check-sources.sh
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
   headless:
     runs-on: macos-latest
     steps:
@@ -96,7 +103,7 @@ jobs:
           fi
       - run: cargo +stable build --locked --workspace
       - run: cargo +stable check --workspace --locked --all-targets --all-features
-      - if: runner.os == 'macOS'
+      - if: runner.os == 'macOS' || runner.os == 'Linux'
         run: |
           cargo +stable fmt --all -- --check
           cargo +stable clippy --workspace --all-targets --all-features --locked -- -D warnings

@@ -29,7 +29,7 @@ pub fn show(app: &mut LythosApp, ui: &mut Ui, tab: &str) {
 }
 
 fn ready(app: &LythosApp) -> bool {
-    app.live.is_some() && app.session.active().is_some_and(|d| d.text.is_some() && !d.live.shots.is_empty())
+    app.live.is_some() && app.session.active().is_some_and(|d| d.text().is_some() && !d.live.shots.is_empty())
 }
 
 fn home(app: &mut LythosApp, ui: &mut Ui) {
@@ -241,7 +241,7 @@ fn target_args(sel: Option<&SelectedBlock>) -> Value {
 }
 
 fn font_families(app: &LythosApp) -> Vec<String> {
-    let Some(entry) = app.session.active().and_then(|d| d.archive.get("fonts.css")) else { return Vec::new() };
+    let Some(entry) = app.session.active().and_then(|d| d.archive().get("fonts.css")) else { return Vec::new() };
     let css = String::from_utf8_lossy(&entry.bytes);
     let mut out: Vec<String> = Vec::new();
     for part in css.split("font-family:").skip(1) {
@@ -694,7 +694,7 @@ fn design(app: &mut LythosApp, ui: &mut Ui) {
             let ready = d.is_some_and(|d| d.level >= lythos_model::Level::Scene);
             // A deck with its own way of moving is left showing neither until one is chosen.
             let current = match d {
-                Some(d) if d.stage.as_ref().is_some_and(|s| s.camera.as_deref() == Some("cut")) => 1,
+                Some(d) if d.stage().is_some_and(|s| s.camera.as_deref() == Some("cut")) => 1,
                 Some(d) if d.page_size().is_some() => 0,
                 _ => usize::MAX,
             };
