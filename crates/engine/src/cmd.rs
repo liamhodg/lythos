@@ -277,6 +277,31 @@ pub fn with_param(p: &Value, key: &str, v: Value) -> Value {
     Value::Object(m)
 }
 
+/// Typed representation of the `{ set, unset }` property patch shared by block, style, shot, and
+/// 3D label mutation commands.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SetUnset {
+    /// Key-value pairs to assign or overwrite.
+    pub set: serde_json::Map<String, Value>,
+    /// Property keys to remove.
+    pub unset: Vec<String>,
+}
+
+impl SetUnset {
+    /// Extract `set` (JSON object) and `unset` (JSON array of strings) from command parameters.
+    pub fn from_params(p: &Value) -> Self {
+        let set = p.get("set").and_then(Value::as_object).cloned().unwrap_or_default();
+        let unset =
+            p.get("unset").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        Self { set, unset }
+    }
+
+    /// True when neither `set` nor `unset` specifies any changes.
+    pub fn is_empty(&self) -> bool {
+        self.set.is_empty() && self.unset.is_empty()
+    }
+}
+
 /// The command palette runs a command with `{}`. True when the params doc names a value that
 /// call would have to supply (`path`, `rows`, `path? | data`), so the palette must not offer it.
 /// A name ending in `?` is optional. Text after `→` is the result, not an input.
@@ -424,5 +449,22 @@ mod tests {
         let save = command_specs().iter().find(|c| c.id == "file.save").expect("save");
         assert!(needs_arguments(open.params));
         assert!(!needs_arguments(save.params));
+    }
+
+    #[test]
+    fn set_unset_extracts_object_and_string_keys() {
+        use serde_json::json;
+
+        assert!(SetUnset::from_params(&json!({})).is_empty());
+        assert!(SetUnset::from_params(&json!({ "set": "not-an-object", "unset": [1, true, null] })).is_empty());
+
+        let patch = SetUnset::from_params(&json!({
+            "set": { "color": "#fff", "size": 18 },
+            "unset": ["font", 42, "shadow"]
+        }));
+        assert!(!patch.is_empty());
+        assert_eq!(patch.set.get("color"), Some(&json!("#fff")));
+        assert_eq!(patch.set.get("size"), Some(&json!(18)));
+        assert_eq!(patch.unset, vec!["font", "shadow"]);
     }
 }

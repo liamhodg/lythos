@@ -1,5 +1,17 @@
-//! What leaves Lythos: a PDF with one still per shot and a text layer behind it, and one HTML
-//! file holding the whole deck.
+//! Deck export backends: self-contained offline HTML and searchable multi-page PDF.
+//!
+//! # Architecture
+//!
+//! `lythos-export` transforms in-memory [`lythos_archive::Archive`] decks and rendered stage
+//! stills into portable deliverables without launching a browser itself:
+//!
+//! - [`html::standalone`] & [`html::extract`]: packs every deck member (including ES modules,
+//!   images, and CSS `url()` fonts) into a single double-clickable `.html` file backed by an
+//!   inline JSON member table and `standalone.js` virtual `fetch`/module shim, with lossless
+//!   round-trip extraction back into Lythos.
+//! - [`pdf::build`]: encodes rendered RGB stills in parallel across CPU cores (`Quality::Jpeg` or
+//!   `Quality::Lossless`), attaches outline bookmarks, and writes an invisible `/ToUnicode` text
+//!   layer supporting Latin-1 plus up to 60 extra Unicode math/Greek glyphs per page.
 
 pub mod html;
 pub mod pdf;

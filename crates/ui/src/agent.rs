@@ -139,7 +139,7 @@ pub(crate) struct Turn<'a> {
     pub read: Vec<PathBuf>,
     pub images: Vec<PathBuf>,
     pub session: Option<&'a str>,
-    pub mcp: Option<&'a crate::mcp::Server>,
+    pub mcp: Option<&'a crate::chat_mcp::Server>,
 }
 
 /// `codex exec`: reads and writes are limited by a permission profile, with no network.

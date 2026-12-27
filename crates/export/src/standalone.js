@@ -1,5 +1,11 @@
-/* Lythos standalone file: serves the deck's members from the table in this page, so a deck that
-   asks for text.json, a texture or its engine finds them without a server or the network. */
+/**
+ * @fileoverview Offline virtual filesystem & ES module loader (`standalone.js`).
+ *
+ * Injected by `lythos_export::html::standalone` immediately after the `#lys-files` base64 JSON
+ * member table so an exported single-file `.html` deck resolves `fetch()`, `XMLHttpRequest`,
+ * media URLs, and nested ES module imports (`window.__lysImport`) directly from memory with no
+ * local HTTP server and no network access.
+ */
 (function () {
   var table = null;
   try { table = JSON.parse(document.getElementById('lys-files').textContent); } catch (e) { return; }

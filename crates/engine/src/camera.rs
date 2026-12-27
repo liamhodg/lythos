@@ -1,6 +1,20 @@
-//! Camera maths for Scene editing: orbit, pan, dolly, frame subject, and
-//! evaluating a shot's keys. Pure functions; the page only displays the result.
+//! Pure 3D camera geometry and keyframe interpolation for scene editing.
+//!
+//! # Coordinate Convention
+//!
+//! Lythos uses Three.js's right-handed, Y-up world space (`+X` right, `+Y` up, `+Z` toward the
+//! viewer). All functions in this module are pure mathematical transformations; the Chromium stage
+//! only renders the resulting poses.
+//!
+//! # Operations
+//!
+//! - [`Cam::orbit`]: spherical yaw/pitch rotation around `target` at constant radius.
+//! - [`Cam::pan`]: screen-space translation along the camera's local `(right, up)` basis.
+//! - [`Cam::dolly`]: exponential zoom along the viewing ray, clamped to `[MIN_DISTANCE, MAX_DISTANCE]`.
+//! - [`Cam::frame`] & [`fit_camera`]: bounding-sphere projection for automatic framing beside slide cards.
+//! - [`eval`] & [`key_at`]: piecewise cubic-Hermite / linear keyframe evaluation with post-key drift.
 
+/// Three-dimensional world-space coordinate or direction vector `[x, y, z]`.
 pub type Vec3 = [f64; 3];
 
 fn sub(a: Vec3, b: Vec3) -> Vec3 {
@@ -26,11 +40,120 @@ fn norm(a: Vec3) -> Vec3 {
     if l < 1e-12 { [0.0, 0.0, -1.0] } else { scale(a, 1.0 / l) }
 }
 
-/// Degrees of yaw or pitch per stage pixel.
+/// Degrees of yaw or pitch rotated per stage pixel during an orbit drag.
 pub const ORBIT_DEG_PER_PX: f64 = 0.3;
+/// Minimum allowed camera-to-target distance in world units.
 pub const MIN_DISTANCE: f64 = 2.0;
+/// Maximum allowed camera-to-target distance in world units.
 pub const MAX_DISTANCE: f64 = 3500.0;
+/// Default vertical field of view in degrees (matching `studio.js`).
 pub const DEFAULT_FOV: f64 = 38.0;
+/// Default elevated 3/4 direction vector from subject center toward the camera.
+pub const DEFAULT_FRAME_DIR: Vec3 = [0.22, 0.42, 0.88];
+
+/// Parameters controlling automatic camera framing in [`fit_camera`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FramingOptions {
+    /// Vertical field of view in degrees (default [`DEFAULT_FOV`]).
+    pub fov_deg: f64,
+    /// Viewport width-to-height aspect ratio (e.g. `16.0 / 9.0`).
+    pub aspect: f64,
+    /// Horizontal screen-space offset of the subject (`-0.5..=0.5`; `0.2` clears a left card).
+    pub shift: f64,
+    /// Multiplicative distance padding (`1.0` fits tightly; `1.1` leaves clean margins).
+    pub margin: f64,
+    /// Direction vector from the subject center toward the camera (normalized internally).
+    pub dir: Vec3,
+    /// Fractional distance closed over the push-in (`0.0` holds still; `0.12` pushes in 12%).
+    pub push: f64,
+}
+
+impl Default for FramingOptions {
+    fn default() -> Self {
+        Self { fov_deg: DEFAULT_FOV, aspect: 16.0 / 9.0, shift: 0.2, margin: 1.1, dir: DEFAULT_FRAME_DIR, push: 0.12 }
+    }
+}
+
+/// Computed two-key camera path returned by [`fit_camera`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Framing {
+    /// Starting camera position at `t = 0`.
+    pub start: Vec3,
+    /// Ending camera position after applying `push`.
+    pub end: Vec3,
+    /// World-space look-at target (midpoint of the measured subject bounds).
+    pub target: Vec3,
+    /// Bounding radius of the measured subject relative to `target`.
+    pub radius: f64,
+}
+
+/// Compute a two-key camera path that frames a set of world-space bounding spheres beside a card.
+///
+/// Projects each sphere onto the orthonormal camera basis `(right, up, d)` derived from
+/// `opts.dir` rather than inflating spheres into axis-aligned cubes, then solves the perspective
+/// frustum extents:
+///
+/// `dist = (max(across / (tan(fov_x / 2) * room), up / (0.9 * tan(fov_y / 2))) + front) * margin`
+///
+/// # Arguments
+/// * `spheres` - Slice of `(center, radius)` world-space bounding spheres.
+/// * `opts` - Projection, framing offset, margin, view direction, and push-in parameters.
+///
+/// # Returns
+/// `None` if `spheres` is empty, any sphere coordinate/radius is non-finite or negative, `opts.dir`
+/// is non-finite or zero-length, `opts` has invalid projection/margin/push parameters
+/// (`opts.push >= 1.0`), or the resulting coordinates overflow to non-finite values.
+pub fn fit_camera(spheres: &[(Vec3, f64)], opts: FramingOptions) -> Option<Framing> {
+    if spheres.is_empty()
+        || !(opts.fov_deg.is_finite() && opts.fov_deg > 0.0 && opts.fov_deg < 180.0)
+        || !(opts.aspect.is_finite() && opts.aspect > 0.0)
+        || !(opts.margin.is_finite() && opts.margin > 0.0)
+        || !opts.shift.is_finite()
+        || !(opts.push.is_finite() && opts.push < 1.0)
+    {
+        return None;
+    }
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for (c, r) in spheres {
+        if !r.is_finite() || *r < 0.0 || c.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        for i in 0..3 {
+            lo[i] = lo[i].min(c[i] - r);
+            hi[i] = hi[i].max(c[i] + r);
+        }
+    }
+    let target = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+    let dir_len = len(opts.dir);
+    if target.iter().any(|v| !v.is_finite()) || !dir_len.is_finite() || dir_len < 1e-9 {
+        return None;
+    }
+    let d = scale(opts.dir, 1.0 / dir_len);
+    // Construct an orthonormal camera basis (right, up_ax, d) with world +Y as reference up.
+    let rx_raw = [d[2], 0.0, -d[0]];
+    let rlen = len(rx_raw);
+    let right = if rlen > 1e-6 { scale(rx_raw, 1.0 / rlen) } else { [1.0, 0.0, 0.0] };
+    let up_ax = cross(d, right);
+    let (mut across, mut up, mut front, mut radius) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    for (c, r) in spheres {
+        let rel = sub(*c, target);
+        across = across.max(dot(rel, right).abs() + *r);
+        up = up.max(dot(rel, up_ax).abs() + *r);
+        front = front.max(dot(rel, d));
+        radius = radius.max(len(rel) + *r);
+    }
+    let tv = (opts.fov_deg.to_radians() / 2.0).tan();
+    let th = tv * opts.aspect;
+    // The subject sits at `0.5 + shift` of the width, leaving `2 * (0.5 - |shift|)` usable span.
+    let room = (0.5 - opts.shift.abs()).max(0.12) * 2.0;
+    let dist = ((across / (th * room)).max(up / (tv * 0.9)) + front) * opts.margin;
+    let at = |k: f64| add(target, scale(d, dist * k));
+    let (start, end) = (at(1.0), at(1.0 - opts.push));
+    if !dist.is_finite() || !radius.is_finite() || start.iter().chain(end.iter()).any(|v| !v.is_finite()) {
+        return None;
+    }
+    Some(Framing { start, end, target, radius })
+}
 
 /// A camera: where it is and what it looks at.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -235,5 +358,35 @@ mod tests {
         assert!((eval(&smooth_keys, [0.0; 3], 0.5).map(|c| c.pos[0]).unwrap_or(0.0) - 1.5625).abs() < 1e-9);
         assert_eq!(key_at(&keys, 1.9), Some(1));
         assert_eq!(key_at(&keys, 0.04), Some(0));
+    }
+
+    #[test]
+    fn a_wide_plate_is_framed_to_fit_beside_the_card() {
+        let opts = FramingOptions { margin: 1.15, dir: [0.0, 0.0, 1.0], ..FramingOptions::default() };
+        let f = fit_camera(&[([904.0, 11.0, -1.4], 24.0)], opts).expect("framed");
+        assert_eq!(f.target[0], 904.0);
+        assert!(f.start[2] > f.end[2] && f.end[2] > 0.0, "the push-in comes closer: {f:?}");
+        assert!(f.radius > 20.0);
+
+        // Multi-sphere framing centres the combined bounding box, vertical dir uses fallback right
+        // axis cleanly, and push = 0.0 holds the camera still.
+        let top = fit_camera(&[([-10.0, 0.0, 0.0], 2.0), ([10.0, 0.0, 0.0], 2.0)], FramingOptions { dir: [0.0, 1.0, 0.0], push: 0.0, ..opts })
+            .expect("top-down multi-sphere framing");
+        assert_eq!(top.target, [0.0, 0.0, 0.0]);
+        assert_eq!(top.start, top.end);
+        assert!(top.start[1] > 0.0 && top.radius >= 12.0 - 1e-9);
+
+        // Invalid inputs are rejected cleanly.
+        assert!(fit_camera(&[], opts).is_none());
+        assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { dir: [0.0; 3], ..opts }).is_none());
+        assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { dir: [f64::NAN, 0.0, 1.0], ..opts }).is_none());
+        assert!(fit_camera(&[([f64::NAN, 0.0, 0.0], 1.0)], opts).is_none());
+        assert!(fit_camera(&[([0.0; 3], -1.0)], opts).is_none());
+        assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { fov_deg: 0.0, ..opts }).is_none());
+        assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { fov_deg: 180.0, ..opts }).is_none());
+        assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { aspect: 0.0, ..opts }).is_none());
+        assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { margin: 0.0, ..opts }).is_none());
+        assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { push: 1.0, ..opts }).is_none());
+        assert!(fit_camera(&[([f64::MAX, 0.0, 0.0], f64::MAX)], opts).is_none());
     }
 }

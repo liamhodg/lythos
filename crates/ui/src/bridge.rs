@@ -185,7 +185,11 @@ pub fn parse(v: &Value) -> Option<PageMsg> {
                 .collect();
             PageMsg::CamSampled(CamSampled { samples, settle: f("settle").unwrap_or(2.5), drift: v.get("drift").and_then(vec3).unwrap_or([0.0; 3]) })
         }
-        "cam.state" => PageMsg::CamState { pos: vec3(v.get("pos")?)?, target: vec3(v.get("target")?)?, fov: f("fov").unwrap_or(38.0) },
+        "cam.state" => PageMsg::CamState {
+            pos: vec3(v.get("pos")?)?,
+            target: vec3(v.get("target")?)?,
+            fov: f("fov").unwrap_or(lythos_engine::camera::DEFAULT_FOV),
+        },
         "cam.framed" => {
             PageMsg::CamFramed(v.get("spheres")?.as_array()?.iter().filter_map(|s| Some((vec3(s.get("c")?)?, s.get("r")?.as_f64()?))).collect())
         }

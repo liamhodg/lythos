@@ -105,7 +105,7 @@ pub struct Chat {
     /// Where the panel was drawn, so a file dropped on it is an attachment.
     pub(crate) panel_rect: Option<egui::Rect>,
     stick: bool,
-    mcp: Option<crate::mcp::Server>,
+    mcp: Option<crate::chat_mcp::Server>,
 }
 
 /// An embedded page the user has been asked about.
@@ -452,7 +452,7 @@ impl LythosApp {
             self.chat.applied = 0;
         }
         self.chat.shared.extend(attached.iter().map(|a| a.path.clone()));
-        let Some(server) = crate::mcp::start(self.chat.shared.clone(), dir.with_file_name("web")) else {
+        let Some(server) = crate::chat_mcp::start(self.chat.shared.clone(), dir.with_file_name("web")) else {
             self.chat.log.push(Line::Error("Could not start the local Lythos tools.".into()));
             return false;
         };

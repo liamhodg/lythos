@@ -149,13 +149,13 @@ fn pdf(path: &Path, pages: Option<(u64, u64)>) -> Result<String, String> {
 }
 
 pub fn run(a: &Value) -> Value {
-    let Some(path) = a.get("path").and_then(Value::as_str) else { return crate::mcp::text("`path` is required.", true) };
+    let Some(path) = a.get("path").and_then(Value::as_str) else { return crate::chat_mcp::text("`path` is required.", true) };
     let p = Path::new(path);
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let result = if ext == "pdf" {
         pdf(p, a.get("pages").and_then(xy).map(|(x, y)| (x as u64, y as u64)))
     } else {
-        let Ok(bytes) = std::fs::read(p) else { return crate::mcp::text("The file could not be read.", true) };
+        let Ok(bytes) = std::fs::read(p) else { return crate::chat_mcp::text("The file could not be read.", true) };
         match ext.as_str() {
             "png" | "jpg" | "jpeg" => picture(&bytes, a).map(|v| v.to_string()),
             "docx" | "pptx" | "xlsx" => office(&bytes),
@@ -172,9 +172,9 @@ pub fn run(a: &Value) -> Value {
                 t.truncate(cut);
                 t.push_str("\n[cut: ask for fewer pages]");
             }
-            crate::mcp::text(&t, false)
+            crate::chat_mcp::text(&t, false)
         }
-        Err(e) => crate::mcp::text(&e, true),
+        Err(e) => crate::chat_mcp::text(&e, true),
     }
 }
 

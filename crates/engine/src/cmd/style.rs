@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::block::{STYLE_KEYS, edit_block, resolve, style_value};
 use super::{CommandSpec, bad, cmd, has_doc};
@@ -68,19 +68,18 @@ struct Change {
 
 impl Change {
     fn read(p: &Value, cmd: &str, dims: super::block::Dims) -> Result<Change> {
-        let set: Map<String, Value> = p.get("set").and_then(Value::as_object).cloned().unwrap_or_default();
-        let unset: Vec<&str> = p.get("unset").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-        if set.is_empty() && unset.is_empty() {
+        let patch = super::SetUnset::from_params(p);
+        if patch.is_empty() {
             return Err(bad(cmd, "give `set` or `unset`"));
         }
         let known = |k: &str| {
             STYLE_KEYS.contains(&k) || k.strip_prefix("--").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
         };
-        if let Some(k) = set.keys().map(String::as_str).chain(unset.iter().copied()).find(|k| !known(k)) {
+        if let Some(k) = patch.set.keys().chain(patch.unset.iter()).map(String::as_str).find(|k| !known(k)) {
             return Err(bad(cmd, format!("`{k}` is not a style property; the names are {}", STYLE_KEYS.join(", "))));
         }
-        let set = set.iter().map(|(k, v)| Ok((css_name(k), style_value(cmd, k, v, dims)?))).collect::<Result<_>>()?;
-        Ok(Change { set, unset: unset.into_iter().map(css_name).collect() })
+        let set = patch.set.iter().map(|(k, v)| Ok((css_name(k), style_value(cmd, k, v, dims)?))).collect::<Result<_>>()?;
+        Ok(Change { set, unset: patch.unset.iter().map(|k| css_name(k)).collect() })
     }
 
     fn apply(&self, to: &mut Declarations) {

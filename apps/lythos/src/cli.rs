@@ -1,8 +1,10 @@
 //! `lythos export` and `lythos import`: the file conversions that need no window.
 //!
-//!   lythos export <deck> --html|--zip|--folder <out>
-//!   lythos import <zip|folder|html> --out <deck.lys>
-//!   lythos mcp                    the engine's commands as MCP tools over stdio
+//! ```text
+//! lythos export <deck> --html|--zip|--folder <out>
+//! lythos import <zip|folder|html> --out <deck.lys>
+//! lythos mcp                    the engine's commands as MCP tools over stdio
+//! ```
 //!
 //! A PDF needs the stage to draw each shot, so it is made from File > Export in the app.
 
@@ -15,7 +17,7 @@ const USAGE: &str = "usage:\n  lythos export <deck> --html|--zip|--folder <out>\
 pub fn run(args: &[String]) -> Option<i32> {
     let cmd = args.first()?.as_str();
     if cmd == "mcp" {
-        return Some(crate::mcp::serve());
+        return Some(crate::cli_mcp::serve());
     }
     if !matches!(cmd, "export" | "import" | "help" | "--help" | "-h") {
         return None;

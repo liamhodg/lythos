@@ -388,12 +388,11 @@ pub(crate) fn apply_style(b: &mut Block, dm: Dims, cmd: &str, set: &Map<String, 
 
 fn style(s: &mut Session, p: &Value) -> Result<Value> {
     let (slide, block) = resolve(s.doc()?, p, "block.style")?;
-    let set = p.get("set").and_then(Value::as_object).cloned().unwrap_or_default();
-    let unset: Vec<String> =
-        p.get("unset").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
-    if set.is_empty() && unset.is_empty() {
+    let patch = super::SetUnset::from_params(p);
+    if patch.is_empty() {
         return Err(bad("block.style", "give `set` or `unset`"));
     }
+    let (set, unset) = (patch.set, patch.unset);
     edit_block(s, "Block style", slide, block, true, |b, dm| {
         apply_style(b, dm, "block.style", &set, &unset)?;
         // The block's colour, size and face reach every word of it: inline ones would win over them.

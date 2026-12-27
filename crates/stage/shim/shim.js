@@ -1,5 +1,19 @@
-/* Lythos editor shim. Injected by the lys: scheme handler into the stage page; never saved in a
-   deck. It reports what the page shows and obeys the host's messages. */
+/**
+ * @fileoverview Lythos editor-only stage bridge (`/__lys/shim.js`).
+ *
+ * Injected dynamically by `lythos-stage`'s `lys://` scheme handler into `index.html`; never saved
+ * into user `.lys` archives.
+ *
+ * @namespace window.__lysShim
+ *
+ * Bidirectional Protocol:
+ * - Rust -> JS: `window.__lysShim.recv(msg)` dispatched via CEF `execute_java_script` for ops such
+ *   as `goto`, `time`, `play`, `block.set`, `card.set`, `stage.set`, `edit.*`, `exec`, `tex.render`,
+ *   `cam.sample`, `cam.get`, `cam.preview`, `cam.frame`, `label.pick`, `label.offset`, and `settle`.
+ * - JS -> Rust: `POST /__lys/msg` intercepted by the `lys://` scheme handler to report `ready`,
+ *   `rects`, `time`, `nav`, `text.input`, `sel.state`, `edit.*`, `tex.result`, `cam.*`, `settled`,
+ *   and runtime `error` events.
+ */
 (function () {
   if (window.__lysShim) return;
   var qs = new URLSearchParams(location.search);

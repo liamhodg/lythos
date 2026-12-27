@@ -435,12 +435,11 @@ fn block_place(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some(_) => return Err(bad("block.place", "`box` is {x, y, w} or null")),
     };
-    let set = p.get("set").and_then(Value::as_object).cloned().unwrap_or_default();
-    let unset: Vec<String> =
-        p.get("unset").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
-    if placement.is_none() && set.is_empty() && unset.is_empty() {
+    let patch = super::SetUnset::from_params(p);
+    if placement.is_none() && patch.is_empty() {
         return Err(bad("block.place", "give `box`, `set` or `unset`"));
     }
+    let (set, unset) = (patch.set, patch.unset);
     super::block::edit_block(s, "Move and resize", slide, block, true, |b, dm| {
         if let Some(bx) = placement {
             b.box_ = bx;

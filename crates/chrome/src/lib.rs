@@ -1,7 +1,15 @@
-//! The look of Lythos: DeckCraft's theme, code-drawn icons and ribbon widgets.
+//! Visual design system for Lythos: theme tokens, procedural vector icons, and ribbon widgets.
 //!
-//! Forked from `deckcraft-ui-egui` v0.20.0 (MIT OR Apache-2.0, see ATTRIBUTION.md). What is here
-//! is the part of that frontend that is about looks, with every slide-specific piece removed.
+//! # Architecture
+//!
+//! `lythos-chrome` is a pure egui presentation library with zero document or engine state.
+//! Forked from `deckcraft-ui-egui` v0.20.0 (`MIT OR Apache-2.0`; see `ATTRIBUTION.md`) with all
+//! deck-specific logic removed:
+//!
+//! - [`theme`]: light/dark color [`theme::Tokens`], typography, and embedded Inter font faces.
+//! - [`icons`]: 24×24 procedural vector [`icons::Icon`] drawings rendered via egui painter primitives.
+//! - [`widgets`]: Office-style ribbon controls (`big_button`, `split_menu`, `segmented`, `pill_tabs`).
+//! - [`clock`] & [`flavor`]: monotonic UI timer and application branding metadata.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 

@@ -308,59 +308,6 @@ fn ink_of(f: &crate::stage::Frame<'_>) -> f32 {
     diff as f32 / n as f32
 }
 
-/// A camera for a set of bounding spheres: where to stand so they fill the view beside the card,
-/// and the same view after a slow push-in. Returns (start, end, target, radius).
-fn fit_camera(
-    spheres: &[([f64; 3], f64)],
-    fov_deg: f64,
-    aspect: f64,
-    shift: f64,
-    margin: f64,
-    dir: [f64; 3],
-    push: f64,
-) -> Option<([f64; 3], [f64; 3], [f64; 3], f64)> {
-    if spheres.is_empty() {
-        return None;
-    }
-    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for (c, r) in spheres {
-        for i in 0..3 {
-            lo[i] = lo[i].min(c[i] - r);
-            hi[i] = hi[i].max(c[i] + r);
-        }
-    }
-    if lo.iter().chain(hi.iter()).any(|v| !v.is_finite()) {
-        return None;
-    }
-    let mid = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
-    let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-    if len < 1e-9 {
-        return None;
-    }
-    let d = [dir[0] / len, dir[1] / len, dir[2] / len];
-    // Orthonormal camera basis (right, up_ax, d) so bounding spheres project tightly without cube inflation.
-    let rx_raw = [d[2], 0.0, -d[0]];
-    let rlen = (rx_raw[0] * rx_raw[0] + rx_raw[2] * rx_raw[2]).sqrt();
-    let right = if rlen > 1e-6 { [rx_raw[0] / rlen, 0.0, rx_raw[2] / rlen] } else { [1.0, 0.0, 0.0] };
-    let up_ax = [d[1] * right[2] - d[2] * right[1], d[2] * right[0] - d[0] * right[2], d[0] * right[1] - d[1] * right[0]];
-    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let (mut across, mut up, mut front, mut radius) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    for (c, r) in spheres {
-        let rel = [c[0] - mid[0], c[1] - mid[1], c[2] - mid[2]];
-        across = across.max(dot(rel, right).abs() + *r);
-        up = up.max(dot(rel, up_ax).abs() + *r);
-        front = front.max(dot(rel, d));
-        radius = radius.max((rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt() + *r);
-    }
-    let tv = (fov_deg.to_radians() / 2.0).tan();
-    let th = tv * aspect;
-    // The scene sits at 0.5 + shift of the width: it may use the room to the right edge, twice over.
-    let room = (0.5 - shift.abs()).max(0.12) * 2.0;
-    let dist = ((across / (th * room)).max(up / (tv * 0.9)) + front) * margin;
-    let at = |k: f64| [mid[0] + d[0] * dist * k, mid[1] + d[1] * dist * k, mid[2] + d[2] * dist * k];
-    Some((at(1.0), at(1.0 - push), mid, radius))
-}
-
 fn png_of(f: &crate::stage::Frame<'_>) -> Option<Vec<u8>> {
     let k = (f.w as usize).div_ceil(1000).max(1);
     let (w, h) = (f.w as usize / k, f.h as usize / k);
@@ -506,30 +453,35 @@ impl LythosApp {
                 if spheres.is_empty() {
                     return text("Nothing visible to frame at that time: the groups are empty or hidden. Try another t.", true);
                 }
+                let defaults = lythos_engine::camera::FramingOptions::default();
                 let get = |k: &str, d: f64| args.get(k).and_then(Value::as_f64).unwrap_or(d);
-                let shift = get("shift", 0.2).clamp(-0.5, 0.5);
-                let margin = get("margin", 1.1).clamp(0.5, 4.0);
+                let shift = get("shift", defaults.shift).clamp(-0.5, 0.5);
+                let margin = get("margin", defaults.margin).clamp(0.5, 4.0);
                 let length = get("length", 10.0).clamp(0.5, 120.0);
-                let push = get("push", 0.12).clamp(0.0, 0.6);
+                let push = get("push", defaults.push).clamp(0.0, 0.6);
                 let dir = args
                     .get("dir")
                     .and_then(Value::as_array)
                     .filter(|a| a.len() == 3)
                     .map(|a| [a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0), a[2].as_f64().unwrap_or(1.0)])
-                    .unwrap_or([0.22, 0.42, 0.88]);
-                let Some(fit) =
-                    fit_camera(&spheres, 38.0, f64::from(1.0 / crate::app::height_over_width(self.session.active())), shift, margin, dir, push)
-                else {
+                    .unwrap_or(defaults.dir);
+                let opts = lythos_engine::camera::FramingOptions {
+                    aspect: f64::from(1.0 / crate::app::height_over_width(self.session.active())),
+                    shift,
+                    margin,
+                    dir,
+                    push,
+                    ..defaults
+                };
+                let Some(fit) = lythos_engine::camera::fit_camera(&spheres, opts) else {
                     return text("The bounds are not usable.", true);
                 };
-                let r = self.mcp_run(
-                    "camera.path",
-                    json!({ "keys": [{ "t": 0.0, "pos": fit.0, "target": fit.2 }, { "t": length, "pos": fit.1, "target": fit.2 }], "shift": shift }),
-                );
+                let keys = json!([{ "t": 0.0, "pos": fit.start, "target": fit.target }, { "t": length, "pos": fit.end, "target": fit.target }]);
+                let r = self.mcp_run("camera.path", json!({ "keys": keys, "shift": shift }));
                 if r["isError"] == true {
                     return r;
                 }
-                text(&json!({ "bounds_center": fit.2, "bounds_radius": fit.3, "keys": [{ "t": 0.0, "pos": fit.0, "target": fit.2 }, { "t": length, "pos": fit.1, "target": fit.2 }], "shift": shift }).to_string(), false)
+                text(&json!({ "bounds_center": fit.target, "bounds_radius": fit.radius, "keys": keys, "shift": shift }).to_string(), false)
             }
             "read_slide" => {
                 let Some(slide) = args.get("slide").and_then(Value::as_u64).map(|i| i as usize) else { return text("`slide` is required.", true) };
@@ -720,17 +672,6 @@ impl LythosApp {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
-
-    #[test]
-    fn a_wide_plate_is_framed_to_fit_beside_the_card() {
-        // 44 x 19 plate, as in the proof scenes.
-        let (a, b, mid, r) = fit_camera(&[([904.0, 11.0, -1.4], 24.0)], 38.0, 16.0 / 9.0, 0.2, 1.15, [0.0, 0.0, 1.0], 0.12).unwrap();
-        assert_eq!(mid[0], 904.0);
-        assert!(a[2] > b[2] && b[2] > 0.0, "the push-in comes closer: {a:?} {b:?}");
-        assert!(r > 20.0);
-        assert!(fit_camera(&[], 38.0, 1.78, 0.2, 1.0, [0.0, 0.0, 1.0], 0.1).is_none());
-        assert!(fit_camera(&[([0.0; 3], 1.0)], 38.0, 1.78, 0.2, 1.0, [0.0; 3], 0.1).is_none());
-    }
 
     fn post(port: u16, token: &str, body: &Value) -> (String, String) {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();

@@ -258,7 +258,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
             || v["method"] != "session/request_permission"
             || call["name"] != "call_mcp_tool"
             || raw["ServerName"] != "lythos"
-            || !crate::mcp::known_tool(name)
+            || !crate::chat_mcp::known_tool(name)
         {
             return Err("Gemini asked for access outside the Lythos tools. The request was stopped.".into());
         }

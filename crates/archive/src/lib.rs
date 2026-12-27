@@ -1,11 +1,26 @@
-//! `.lys` archives: an uncompressed POSIX ustar tar held entirely in memory.
+//! In-memory `.lys` deck archives (uncompressed POSIX `ustar` tar with PAX long-path support).
 //!
-//! * [`Archive`] is the in-memory structure every command mutates.
-//! * [`Archive::from_bytes`] reads a tar with the rules of section 3 and returns an
-//!   [`OpenReport`] naming every member it refused.
-//! * [`Archive::to_bytes`] and [`Archive::save`] write the deck back, byte for byte for untouched
-//!   members, atomically on disk.
-//! * [`convert`] imports and exports folders and zips.
+//! # Architecture
+//!
+//! `lythos-archive` is a leaf crate with zero UI or browser dependencies. Every higher layer
+//! mutates decks exclusively through [`Archive`], whose entries store reference-counted
+//! [`bytes::Bytes`] buffers so undo snapshots clone in `O(1)` per untouched member.
+//!
+//! # Key Components
+//!
+//! - [`Archive`]: ordered member map (`IndexMap<String, Entry>`) with deterministic priority
+//!   ordering (`index.html`, `text.json`, `stage.json`, `lythos.js`, `katex.css`) on write.
+//! - [`Archive::from_bytes`] & [`Archive::open`]: strict `ustar`/PAX parser returning an
+//!   [`OpenReport`] detailing skipped entries, duplicate paths, and stripped wrapper folders.
+//! - [`Archive::save`]: atomic persistence (serialize, verify round-trip parse, write sibling
+//!   temporary file, `sync_all`, verify disk readback, preserve permissions, atomic rename).
+//! - [`convert`]: lossless import/export bridges for directories and `.zip` containers.
+//!
+//! # Safety & Limits
+//!
+//! Enforces [`MAX_MEMBERS`] (10,000), [`MAX_MEMBER_BYTES`] (512 MiB), [`MAX_ARCHIVE_BYTES`]
+//! (2 GiB), and [`validate_path`] (relative UTF-8 paths without `..`, backslashes, or NULs).
+//! Untouched members retain their exact bytes and modification timestamps across saves.
 
 mod archive;
 pub mod convert;

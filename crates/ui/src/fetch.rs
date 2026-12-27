@@ -27,7 +27,7 @@ fn public_host(url: &str) -> Option<String> {
 pub fn fetch_image(args: &Value, dir: &Path) -> Value {
     match fetch(args, dir) {
         Ok(v) => v,
-        Err(e) => crate::mcp::text(&e, true),
+        Err(e) => crate::chat_mcp::text(&e, true),
     }
 }
 

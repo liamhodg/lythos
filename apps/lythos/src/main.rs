@@ -1,15 +1,26 @@
-//! The Lythos desktop app: boots Chromium, opens the window and runs the interface.
+//! Lythos desktop application entry point: CLI dispatch, CEF bootstrap, and `eframe` window shell.
 //!
-//! `lythos [deck.lys]` opens a deck. With `LYTHOS_SELFTEST=<dir>` set it saves the stage as PNGs,
-//! presses Right twice, logs the frame rates and quits, so a build can be checked without a screen.
+//! # Modes of Operation
+//!
+//! - `lythos [deck.lys]`: boots Chromium via `lythos_stage::boot`, opens the `eframe`/`wgpu`
+//!   window, connects OS [`Services`], and runs [`Shell`] (`impl eframe::App`).
+//! - `lythos export|import|mcp ...`: handled headlessly by [`cli`] before CEF initializes.
+//! - `--features selftest` (`LYTHOS_SELFTEST=<dir>`): compiles in the live-CEF end-to-end test
+//!   harness (excluded from default release binaries).
+//!
+//! # Safety Boundary
+//!
+//! Inherits workspace `unsafe_code = "forbid"`; all `unsafe` FFI lives in `lythos-platform` and
+//! `lythos-stage`.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 mod cli;
-mod mcp;
+mod cli_mcp;
 #[cfg(target_os = "macos")]
 mod native_menu;
+#[cfg(feature = "selftest")]
 mod selftest;
 
 use lythos_stage::{Boot, CefStage};
@@ -21,7 +32,12 @@ fn main() -> std::process::ExitCode {
     if let Some(code) = cli::run(&args) {
         return std::process::ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
-    // Self-tests run beside an open app: each gets a cache folder of its own.
+    #[cfg(not(feature = "selftest"))]
+    if std::env::var_os("LYTHOS_SELFTEST").is_some() {
+        eprintln!("Lythos: LYTHOS_SELFTEST is set, but this binary was built without `--features selftest`.");
+        return std::process::ExitCode::FAILURE;
+    }
+    // Custom cache folder lets parallel runs (such as self-tests) live beside an open app.
     lythos_platform::finder::install_early();
     let cache = std::env::var_os("LYTHOS_CACHE").map_or_else(|| std::env::temp_dir().join("lythos-chromium"), std::path::PathBuf::from);
     let runtime = match lythos_stage::boot(cache) {
@@ -97,6 +113,7 @@ fn main() -> std::process::ExitCode {
                 runtime,
                 started,
                 tagged: None,
+                #[cfg(feature = "selftest")]
                 selftest: std::env::var_os("LYTHOS_SELFTEST").map(|d| selftest::Run::new(PathBuf::from(d))),
             }))
         }),
@@ -159,6 +176,7 @@ struct Shell {
     started: Instant,
     /// Frames since the window's colour space was last set (it is set again now and then).
     tagged: Option<u32>,
+    #[cfg(feature = "selftest")]
     selftest: Option<selftest::Run>,
     #[cfg(target_os = "macos")]
     menu: native_menu::NativeMenu,
@@ -195,6 +213,7 @@ impl eframe::App for Shell {
         }
         // A safety net so the browser always gets a turn even if it missed asking for one.
         ctx.request_repaint_after(self.app.idle_repaint());
+        #[cfg(feature = "selftest")]
         if let Some(run) = self.selftest.as_mut() {
             selftest::tick(&mut self.app, run, self.started.elapsed().as_secs_f32(), ctx);
         }

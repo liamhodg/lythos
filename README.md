@@ -102,6 +102,8 @@ that folder.
 cargo test --locked
 ```
 
+If you want to see how the workspace crates and runtime pieces fit together, check [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Optional extras
 
 Depending on what you use, you might also want a few command-line tools installed:

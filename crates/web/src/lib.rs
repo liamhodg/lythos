@@ -1,6 +1,18 @@
-//! Assets embedded in the app and copied into a deck: the runtime that applies Lythos's data
-//! when the deck plays anywhere. No browser is needed to build or test this
-//! crate.
+//! Embedded browser runtime, starter deck templates, MIME registry, and KaTeX font subsetter.
+//!
+//! # Architecture
+//!
+//! `lythos-web` is a static asset crate with zero workspace or browser dependencies (compiled
+//! directly into the binary; no browser or filesystem access required at runtime). It supplies:
+//!
+//! - [`RUNTIME_JS`]: classic dependency-free `lythos.js` + `hold.js` runtime copied into edited
+//!   decks so saved `.lys` files play identically in any standalone browser.
+//! - [`THEMES`] & [`template_files`]: the five built-in presentation themes (`Parchment`,
+//!   `Harbour`, `Pinboard`, `Marigold`, `Bookends`) paired with the Three.js scene framework.
+//! - [`katex`]: the bundled KaTeX typesetter (`/__lys/katex.min.js`) and an on-demand CSS builder
+//!   ([`katex::stylesheet`]) that inlines base WOFF2 math fonts plus only the optional families
+//!   actually referenced by a deck's equations.
+//! - [`mime`]: shared content-type table used by both the `lys://` scheme handler and HTML export.
 
 /// `lythos.js`: one dependency-free classic script. It is copied into the archive unchanged
 /// the first time an edit needs it, and exposes `window.LYS`.

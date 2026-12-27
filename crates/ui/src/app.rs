@@ -631,7 +631,7 @@ impl LythosApp {
     }
 
     /// Hand an input event to the live page, as the keyboard or pointer would. For automation and
-    /// the self-test; the interface itself goes through [`Self::forward_input`].
+    /// the self-test; the interface itself goes through `Self::forward_input`.
     pub fn send_stage_input(&mut self, e: StageInput) {
         if let Some((_, page)) = self.live {
             self.stage.input(page, e);

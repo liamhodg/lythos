@@ -3,10 +3,10 @@
 //! last in `logic`, and [`before_ui`] first in `ui`; tests install with [`install_headless`].
 //!
 //! The runtime takes Escape, Tab and the clipboard events for the whole window unless one of Lythos's own egui
-//! widgets has the keyboard. The window's Escape is read with [`escape_pressed`] or [`window_escape`]; the
-//! document window is declared to the runtime with [`host_canvas`] each pass that draws it, which keeps the edit chords
+//! widgets has the keyboard. The window's Escape is read with `escape_pressed` or `window_escape`; the
+//! document window is declared to the runtime with `host_canvas` each pass that draws it, which keeps the edit chords
 //! and the clipboard events, and Tab while it has the focus and Tab has work, in egui's input for Lythos's own key
-//! routing (`LythosApp::keyboard`). That routing has the keyboard unless [`widget_has_keyboard`].
+//! routing (`LythosApp::keyboard`). That routing has the keyboard unless `widget_has_keyboard`.
 
 use std::sync::Arc;
 

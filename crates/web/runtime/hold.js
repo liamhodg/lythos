@@ -1,8 +1,12 @@
 
-/* "On key": until the key, nothing on the slide plays, however the deck or whoever wrote into it
-   animated it. The engine already stops the shot's own clock; this stops the rest: CSS animations
-   and transitions, element.animate(), SVG animation, video, sound, moving pictures, embedded pages
-   and 3D motion that runs off the frame time. The app and a saved deck both load this file. */
+/**
+ * @fileoverview "On key" slide animation gate (`hold.js`).
+ *
+ * Concatenated with `lythos.js` in `lythos_web::RUNTIME_JS` and injected alongside `shim.js` so
+ * both the live editor and exported decks freeze CSS animations, transitions, Web Animations
+ * (`element.animate`), SVG SMIL, media playback, and 3D frame-driven motion on On-key slides
+ * until the presenter advances the key.
+ */
 (function () {
   'use strict';
   if (window.__lysHold) return;

@@ -216,18 +216,16 @@ fn unset_shot_field(o: &mut ShotOverride, name: &str) -> Result<()> {
 
 fn shot_set(s: &mut Session, p: &Value) -> Result<Value> {
     let key = key_of(s.doc()?, p)?;
-    let set = p.get("set").and_then(Value::as_object).cloned().unwrap_or_default();
-    let unset: Vec<String> =
-        p.get("unset").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
-    if set.is_empty() && unset.is_empty() {
+    let patch = super::SetUnset::from_params(p);
+    if patch.is_empty() {
         return Err(bad("shot.set", "give `set` or `unset`"));
     }
     edit_stage(s, "Shot settings", false, |_, st| {
         let o = st.shots.get_or_insert_with(Default::default).entry(key.clone()).or_default();
-        for (k, v) in &set {
+        for (k, v) in &patch.set {
             set_shot_field(o, k, v)?;
         }
-        for k in &unset {
+        for k in &patch.unset {
             unset_shot_field(o, k)?;
         }
         Ok(())
@@ -484,9 +482,7 @@ fn camera_reset(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn label_set(s: &mut Session, p: &Value) -> Result<Value> {
     let id = p.get("id").and_then(Value::as_str).ok_or_else(|| bad("label.set", "`id` is required"))?.to_owned();
-    let set = p.get("set").and_then(Value::as_object).cloned().unwrap_or_default();
-    let unset: Vec<String> =
-        p.get("unset").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let super::SetUnset { set, unset } = super::SetUnset::from_params(p);
     let added = id.starts_with("lys-");
     edit_stage(s, "3D label", added, |_, st| {
         if added {

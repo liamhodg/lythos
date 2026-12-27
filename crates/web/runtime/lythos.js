@@ -1,6 +1,18 @@
-/* lythos.js: the Lythos deck runtime. It builds the cards from text.json (the job the deck's own
-   loader did), applies stage.json, and lets the editor change one block in place. A deck saved by
-   Lythos plays from this file in any browser; nothing else of Lythos is needed. */
+/**
+ * @fileoverview Portable Lythos deck runtime (`lythos.js`).
+ *
+ * Copied into a `.lys` archive on the first edit so saved decks play identically in any standalone
+ * browser with zero dependency on the Lythos desktop app.
+ *
+ * @namespace window.LYS
+ * @property {Object|null} text  Parsed `text.json` card model (`DeckText`).
+ * @property {Object|null} stage Parsed `stage.json` 3D override model (`StageData`).
+ *
+ * Lifecycle & Hook Contract:
+ * - `window.__lysPre({ shots, V })`  Called before shot count initialization to reorder/clone shots.
+ * - `window.__lysPost(handle)`       Called before first `go()` to bind camera, label, and card hooks.
+ * - `window.LYS.apply(msg)`          Hot-applies live editor updates (`block.set`, `card.set`, `stage.set`, `labels.set`).
+ */
 (function () {
   'use strict';
   var LYS = (window.LYS = window.LYS || {});

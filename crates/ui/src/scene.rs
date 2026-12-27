@@ -565,7 +565,7 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
         });
     });
     group(ui, |ui| {
-        let fov = app.scene.cam_state.map_or(38.0, |c| c.2);
+        let fov = app.scene.cam_state.map_or(lythos_engine::camera::DEFAULT_FOV, |c| c.2);
         rows(ui, |ui| {
             ui.horizontal(|ui| {
                 label(ui, "Offset X");
@@ -862,7 +862,7 @@ fn camera_rows(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, o: &ShotOver
             if i == 0 && keys {
                 app.run("camera.reset", json!({}));
             } else if i == 1 && !keys {
-                app.camera_op("fov", json!({ "fov": app.scene.cam_state.map_or(38.0, |c| c.2) }));
+                app.camera_op("fov", json!({ "fov": app.scene.cam_state.map_or(lythos_engine::camera::DEFAULT_FOV, |c| c.2) }));
             }
         }
     });

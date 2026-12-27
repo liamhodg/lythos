@@ -6,6 +6,9 @@ license.workspace = true
 description = "Lythos desktop app: a native editor for 3D camera decks"
 default-run = "lythos"
 
+[features]
+selftest = ["dep:lythos-model", "dep:lythos-archive"]
+
 [lints]
 workspace = true
 
@@ -28,8 +31,8 @@ path = "src/bin/bundle.rs"
 lythos-engine = { path = "../../crates/engine" }
 lythos-ui = { path = "../../crates/ui" }
 lythos-stage = { path = "../../crates/stage" }
-lythos-model = { path = "../../crates/model" }
-lythos-archive = { path = "../../crates/archive" }
+lythos-model = { path = "../../crates/model", optional = true }
+lythos-archive = { path = "../../crates/archive", optional = true }
 lythos-platform = { path = "../../crates/platform" }
 raw-window-handle = "0.6"
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "clipboard", "links", "wayland", "x11"] }

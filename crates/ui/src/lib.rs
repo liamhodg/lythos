@@ -1,6 +1,19 @@
-//! Lythos's egui frontend: a ribbon, card panel and status bar around the running deck, all
-//! driving `lythos-engine` through its command registry. The deck itself is drawn by a browser
-//! behind the [`stage::StageHost`] trait.
+//! Native `egui` editor frontend driving `lythos-engine` over an abstract [`stage::StageHost`].
+//!
+//! # Architecture
+//!
+//! `lythos-ui` coordinates all interactive workflows without linking Chromium directly (unit and
+//! integration tests run headlessly against [`stage::NullStage`]):
+//!
+//! - [`LythosApp`]: central controller owning [`lythos_engine::Session`], stage synchronization,
+//!   inline text editing bursts, and undo-safe command dispatch.
+//! - Chrome & formatting: `chrome`, `tabs`, `bars`, `cards`, `sorter`, `timeline`, `menu`,
+//!   `backstage`, `pane`, `format`, `colour`, `arrange`, and `drag`/`gesture` stage manipulation.
+//! - Equations, code & 3D scene: [`equation`] (LaTeX editor + async KaTeX render queue), `code`
+//!   (inline code sidebar), [`scene`] (3D camera orbit/pan/dolly, label placement), [`present`],
+//!   and [`export_job`].
+//! - AI sidebar: `chat`, `agent` (`Gemini` via `agy acp`, `Codex`, `Pi`), `gemini`, `fetch`,
+//!   `inspect`, `import`, and `chat_mcp` (localhost Bearer-authenticated HTTP JSON-RPC MCP server).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -12,6 +25,7 @@ pub mod bars;
 pub mod bridge;
 pub mod cards;
 mod chat;
+mod chat_mcp;
 mod chrome;
 mod code;
 pub mod colour;
@@ -25,7 +39,6 @@ mod gemini;
 pub mod gesture;
 mod import;
 mod inspect;
-mod mcp;
 pub mod menu;
 pub mod pane;
 mod picks;

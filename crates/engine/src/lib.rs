@@ -1,11 +1,30 @@
-//! The Lythos engine façade.
+//! Headless document engine: session state, 200-step undo history, and the unified command bus.
 //!
-//! Every user-visible action is a command with a stable id (`file.open`, `block.text`,
-//! `shot.set`…) and JSON parameters. The egui UI, the CLI, the control channel and MCP all go
-//! through [`Session::execute`], so every gesture is journaled, undoable and replayable.
+//! # Architecture
 //!
-//! This crate has no browser in it: `lythos-archive`, `lythos-model` and this crate build and test
-//! with no CEF present.
+//! `lythos-engine` owns all presentation state and editing semantics with **zero browser or GUI
+//! dependencies** (`lythos-archive`, `lythos-model`, `lythos-web`, `lythos-export`, and this crate
+//! build and run their full test suites headlessly).
+//!
+//! Every user-visible mutation — whether triggered by the egui ribbon, keyboard shortcuts, macOS
+//! native menus, CLI subcommands, or either MCP server — flows through [`Session::execute`]:
+//!
+//! ```text
+//! Caller (UI / CLI / MCP)
+//!   └─▶ Session::execute(id, params)
+//!         ├─ Validate CommandSpec::enabled
+//!         ├─ Snapshot DocState onto undo stack (O(1) via Archive Bytes)
+//!         ├─ Mutate Archive / DeckText / StageData via cmd::*
+//!         └─ Queue Vec<Request> for stage synchronization
+//! ```
+//!
+//! # Key Modules
+//!
+//! - [`cmd`]: stable command registry (115 commands), parameter DSL parser, and [`cmd::SetUnset`].
+//! - [`camera`]: pure 3D camera geometry (orbit, pan, dolly, keyframe evaluation, [`camera::fit_camera`]).
+//! - [`guard`]: editability invariant checker rejecting uneditable JS/CSS/SVG text from AI edits.
+//! - [`io`] & [`file_access`]: checked filesystem gateway enforcing path-root confinement.
+//! - [`recovery`], [`recent`], [`thumbs`]: AutoRecover snapshots, recent-deck list, and thumbnail fingerprints.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
