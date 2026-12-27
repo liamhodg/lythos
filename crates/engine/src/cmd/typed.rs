@@ -57,6 +57,27 @@ struct InspectShot {
     shot: Option<ShotIndex>,
 }
 
+impl Command {
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::Action(action) => action.id(),
+            Self::GoTo(_) => "nav.goto",
+            Self::SetTime(_) => "time.set",
+            Self::Select(_) => "select.set",
+            Self::InspectShot(_) => "inspect.shot",
+            Self::SetBlockText(_) => "block.text",
+            Self::SetBlockHtml(_) => "block.html",
+            Self::ChangeBlock(edit) => edit.id(),
+            Self::Format(edit) => edit.id(),
+            Self::CameraEdit(_) => "camera.edit",
+            Self::Save(request) => request.id(),
+            Self::Equation(op) => op.id(),
+            Self::Archive(op) => op.id(),
+            Self::Export(op) => op.id(),
+        }
+    }
+}
+
 impl Session {
     pub fn execute_typed(&mut self, context: EditContext, command: Command) -> Result<Value> {
         self.require_context(context)?;

@@ -23,18 +23,6 @@ pub(crate) fn frozen_moment(at: f64, rate: Option<f64>, t_off: Option<f64>, t_ma
     (at * rate.unwrap_or(1.0) + t_off.unwrap_or(0.0)).min(t_max.unwrap_or(f64::MAX)).max(0.0)
 }
 
-#[cfg(test)]
-mod freeze_tests {
-    use super::frozen_moment;
-
-    #[test]
-    fn a_freeze_holds_the_frame_that_is_drawn_not_the_raw_clock() {
-        assert!((frozen_moment(2.0, Some(2.0), Some(1.0), None) - 5.0).abs() < 1e-9);
-        assert!((frozen_moment(9.0, None, None, Some(4.0)) - 4.0).abs() < 1e-9);
-        assert!((frozen_moment(1.5, None, None, None) - 1.5).abs() < 1e-9);
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CamTool {
     Orbit,
@@ -1226,4 +1214,16 @@ pub fn elements_panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod freeze_tests {
+    use super::frozen_moment;
+
+    #[test]
+    fn a_freeze_holds_the_frame_that_is_drawn_not_the_raw_clock() {
+        assert!((frozen_moment(2.0, Some(2.0), Some(1.0), None) - 5.0).abs() < 1e-9);
+        assert!((frozen_moment(9.0, None, None, Some(4.0)) - 4.0).abs() < 1e-9);
+        assert!((frozen_moment(1.5, None, None, None) - 1.5).abs() < 1e-9);
+    }
 }

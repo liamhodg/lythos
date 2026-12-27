@@ -20,7 +20,7 @@ The [performance notes](PERFORMANCE.md) record the reference measurements and re
 |---|---|
 | Toolchains | Rust 1.95.0 compiled all targets with all features. Rust 1.100.1 built debug and optimized self-test apps, plus an optimized production app. |
 | Rust checks | 539 tests passed with all workspace features on one test thread. Six opt-in tests were skipped. The ribbon timing test previously exceeded its limit during a concurrent desktop run. Formatting, Clippy and rustdoc passed with the locked dependencies. The extended model test passed 2,000 steps for each of three seeds. The parser test passed 10,000 generated cases. |
-| Command policies | 115 registered IDs with 87 undoable, 19 recorded without undo and 9 queries. 67 commands have typed schemas, including 20 parameterless actions. The remaining 48 use the legacy object schema. |
+| Command policies | 115 registered IDs with 87 undoable, 19 recorded without undo and 9 queries. All 115 commands have typed JSON schemas and examples, enforced by the registry test. |
 | Offline browser | 17 cases passed in offline Chromium with Node 26.15.1 and Playwright 1.62.1, including a real rendered frame and decoded media in every rich theme. |
 | Recovery | The baseline lost its offer on the second simulated crash. The candidate passed the regression, fault injection and three packaged launches. |
 | Packaged macOS | CPU frames were logged for editing, camera and export. The packaged equation check verifies KaTeX output and both slide 7 conversions. Six GPU launches compared playback, equation replies and saving with the initial version. Earlier GPU checks covered renderer interruption and round trip. The export fixture produced 31 searchable PDF pages with outlines and 31 standalone shots. |

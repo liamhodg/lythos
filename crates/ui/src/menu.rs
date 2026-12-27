@@ -208,7 +208,7 @@ impl LythosApp {
             "shot.new" => self.new_slide("content"),
             _ if id.starts_with("layout.") => self.new_slide(&id["layout.".len()..]),
             "shot.continue" => {
-                self.run(id, json!({}));
+                self.run_typed(lythos_engine::Command::Action(lythos_engine::Action::ContinueCard));
             }
             "shot.duplicate" | "shot.hide" | "shot.join" | "shot.delete" => self.slide_command(id),
             "section" => self.edit_card_tag(),
@@ -234,7 +234,14 @@ impl LythosApp {
             }
             "kind.tag" | "kind.title" | "kind.text" => {
                 if let Some(t) = self.selected_block().filter(|_| self.editing.is_none()) {
-                    self.run("block.kind", json!({ "target": { "slide": t.slide, "block": t.block }, "kind": &id[5..] }));
+                    use lythos_engine::cmd::block::{BlockChange, BlockTarget, Change, TextKind};
+                    let kind = match id {
+                        "kind.tag" => TextKind::Tag,
+                        "kind.title" => TextKind::Title,
+                        _ => TextKind::Text,
+                    };
+                    let change = BlockChange { target: BlockTarget::at(t.slide, t.block), change: Change::Kind { kind } };
+                    self.run_typed(lythos_engine::Command::ChangeBlock(change));
                 }
             }
             "mark.bold" | "mark.italic" | "mark.underline" | "mark.strike" | "mark.sup" | "mark.sub" => {
@@ -245,7 +252,16 @@ impl LythosApp {
                 if self.editing.is_some() {
                     self.edit_exec(mark);
                 } else if self.selected_block().is_some() {
-                    self.run(&format!("format.{mark}"), json!({}));
+                    use lythos_engine::cmd::block::{Format, Formatting};
+                    let style = match mark {
+                        "bold" => Formatting::Bold {},
+                        "italic" => Formatting::Italic {},
+                        "underline" => Formatting::Underline {},
+                        "strike" => Formatting::Strike {},
+                        "sup" => Formatting::Superscript {},
+                        _ => Formatting::Subscript {},
+                    };
+                    self.run_typed(lythos_engine::Command::Format(Format { target: None, style }));
                 }
             }
             "list.bullets" => self.toggle_list(false),
@@ -261,10 +277,17 @@ impl LythosApp {
                 if self.session.active().is_some_and(|d| d.selection.targets.is_empty()) {
                     return;
                 }
-                match id.strip_prefix("align.") {
-                    Some(value) => self.run("format.align", json!({ "value": value })),
-                    None => self.run(id, json!({})),
+                use lythos_engine::cmd::block::{Alignment, Format, Formatting};
+                let style = match id {
+                    "align.left" => Formatting::Align { value: Alignment::Left },
+                    "align.center" => Formatting::Align { value: Alignment::Center },
+                    "align.right" => Formatting::Align { value: Alignment::Right },
+                    "format.grow" => Formatting::Grow { from: None },
+                    "format.shrink" => Formatting::Shrink { from: None },
+                    "format.clear" => Formatting::Clear {},
+                    _ => Formatting::Balance { value: None },
                 };
+                self.run_typed(lythos_engine::Command::Format(Format { target: None, style }));
             }
             "slide.previous" => self.step_slide(-1),
             "slide.next" => self.step_slide(1),

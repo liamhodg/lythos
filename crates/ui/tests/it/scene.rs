@@ -452,7 +452,7 @@ fn on_key_and_at_once_are_stored_per_shot_and_the_control_shows_what_is_stored()
 fn messages_written_while_chat_works_queue_and_stop_hands_them_back() {
     let mut app = super::app_with_deck();
     app.ui.chat_open = true;
-    app.chat.running = true;
+    app.chat.set_running_for_test();
     app.chat.input = "first".into();
     app.chat_send();
     app.chat.input = "second".into();

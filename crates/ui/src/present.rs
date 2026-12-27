@@ -98,7 +98,10 @@ impl LythosApp {
         // A hidden slide is never shown: the show starts at the first one that is not hidden.
         let start = self.session.active().map(|d| crate::export_job::nearest_visible(d, if from == From::Beginning { 0 } else { d.live.cur }));
         if let Some(shot) = start.filter(|s| from == From::Beginning || self.session.active().is_some_and(|d| *s != d.live.cur)) {
-            self.run("nav.goto", json!({ "shot": shot, "travel": false }));
+            self.run_typed(lythos_engine::Command::GoTo(lythos_engine::cmd::nav::GoTo {
+                shot: lythos_engine::cmd::nav::ShotRef::Index(lythos_engine::ShotIndex::new(shot)),
+                travel: false,
+            }));
         }
         if !self.ui.playing {
             self.ui.playing = true;
@@ -112,7 +115,7 @@ impl LythosApp {
         } else {
             self.present.want_fullscreen = Some(true);
         }
-        self.run("select.clear", json!({}));
+        self.run_typed(lythos_engine::Command::Action(lythos_engine::Action::Deselect));
     }
 
     pub fn end_show(&mut self) {
@@ -210,7 +213,7 @@ impl LythosApp {
         {
             let selected = self.session.active().is_some_and(|d| !d.selection.targets.is_empty());
             if selected {
-                self.run("select.clear", json!({}));
+                self.run_typed(lythos_engine::Command::Action(lythos_engine::Action::Deselect));
             } else {
                 self.end_show();
             }

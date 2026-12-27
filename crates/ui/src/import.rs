@@ -34,7 +34,7 @@ impl LythosApp {
             Some("Export it as a PDF from PowerPoint or Keynote, then import the PDF.")
         } else if extension != "pdf" {
             Some("Only a PDF of a slide deck can be imported.")
-        } else if self.importing.is_some() || self.chat.running {
+        } else if self.importing.is_some() || self.chat.is_running() {
             Some("Wait for the reply to finish, then import.")
         } else if self.edits_locked() {
             Some("Leave the slide show before importing.")

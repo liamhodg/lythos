@@ -167,8 +167,9 @@ pub(crate) fn human_size(n: u64) -> String {
 }
 
 fn info_page(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
-    let Some(deck) = app.run("inspect.deck", json!({})) else { return };
-    let members = app.run("archive.list", json!({})).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    let Some(deck) = app.run_typed(lythos_engine::Command::Action(lythos_engine::Action::InspectDeck)) else { return };
+    let members =
+        app.run_typed(lythos_engine::Command::Action(lythos_engine::Action::ListMembers)).and_then(|v| v.as_array().cloned()).unwrap_or_default();
     let (path, imported, level, shots) = app.session.active().map(|d| (d.path.clone(), d.imported, d.level, d.live.shots.len())).unwrap_or((
         None,
         false,

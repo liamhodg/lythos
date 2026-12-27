@@ -4,7 +4,6 @@ use egui::{Align2, CornerRadius, Rect, Sense, Ui, pos2, vec2};
 use lythos_chrome::icons::Icon;
 use lythos_chrome::theme::{self, Tokens};
 use lythos_chrome::widgets::{RIBBON_H, icon_toggle};
-use serde_json::json;
 
 use crate::app::LythosApp;
 use crate::state::ViewMode;
@@ -58,7 +57,7 @@ pub fn title_bar(app: &mut LythosApp, ui: &mut Ui) {
         if icon_toggle(&mut left, Icon::Undo, if cfg!(target_os = "macos") { "Undo (⌘Z)" } else { "Undo (Ctrl+Z)" }, enabled(app, "edit.undo"), false)
             .clicked()
         {
-            app.run("edit.undo", json!({}));
+            app.run_typed(lythos_engine::Command::Action(lythos_engine::Action::Undo));
         }
         if icon_toggle(
             &mut left,
@@ -69,7 +68,7 @@ pub fn title_bar(app: &mut LythosApp, ui: &mut Ui) {
         )
         .clicked()
         {
-            app.run("edit.redo", json!({}));
+            app.run_typed(lythos_engine::Command::Action(lythos_engine::Action::Redo));
         }
         if icon_toggle(&mut left, Icon::PlayFromStart, "Present from the beginning (F5)", has_doc && app.live.is_some(), false).clicked() {
             app.start_show(crate::present::From::Beginning);

@@ -36,7 +36,7 @@ pub fn show(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
                 app.ui.playing = true;
                 app.set_playing(true);
             }
-            app.run("nav.next", serde_json::json!({}));
+            app.run_typed(lythos_engine::Command::Action(lythos_engine::Action::Next));
         } else {
             app.ui.playing = !playing;
             app.set_playing(!playing);

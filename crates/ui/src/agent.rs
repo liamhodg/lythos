@@ -61,18 +61,7 @@ impl Agent {
             dirs.extend(std::env::split_paths(&p));
         }
         let name = self.command_name();
-        dirs.iter().flat_map(|d| exe.iter().map(move |e| d.join(format!("{name}{e}")))).find(|p| {
-            if !p.is_absolute() || !p.is_file() {
-                return false;
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
-            }
-            #[cfg(not(unix))]
-            true
-        })
+        dirs.iter().flat_map(|d| exe.iter().map(move |e| d.join(format!("{name}{e}")))).find(|p| p.is_absolute() && p.is_file() && is_executable(p))
     }
 
     pub(crate) fn load() -> Self {
@@ -87,6 +76,19 @@ impl Agent {
             }
             let _ = std::fs::write(f, self.command_name());
         }
+    }
+}
+
+fn is_executable(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = p;
+        true
     }
 }
 

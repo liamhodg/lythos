@@ -147,3 +147,13 @@ fn file_and_export_adapters_share_errors_and_outputs() {
     assert_eq!(err.to_string(), decks.1.execute("archive.remove", &json!({"member":"index.html"})).unwrap_err().to_string());
     assert!(before == observe(&decks.0) && before == observe(&decks.1));
 }
+
+#[test]
+fn every_registered_command_has_an_explicit_schema_and_example() {
+    for spec in lythos_engine::command_specs() {
+        let schema = spec.input_schema();
+        assert_eq!(schema["type"], "object", "{}", spec.id);
+        assert!(schema.get("properties").is_some(), "{} lacks explicit properties schema", spec.id);
+        assert!(schema.get("examples").and_then(|e| e.as_array()).is_some_and(|a| !a.is_empty()), "{} lacks schema examples", spec.id);
+    }
+}

@@ -30,7 +30,7 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
                 }
                 run.sub += 1;
             }
-            if !app.chat.running && t > run.mark + 3.0 {
+            if !app.chat.is_running() && t > run.mark + 3.0 {
                 run.step = 2;
                 run.mark = t;
             }

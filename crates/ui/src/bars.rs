@@ -97,7 +97,7 @@ pub fn show(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     let changed = app.bars.changed.contains(&uid);
     let level_note = d.level_note.clone();
     let skip_bar = !skipped.is_empty() && !app.bars.dismissed.contains(&uid);
-    let rejected = app.editing.as_ref().is_some_and(|e| e.rejected);
+    let rejected = app.editing.as_ref().is_some_and(crate::app::Editing::is_rejected);
     if !(rejected
         || skip_bar
         || text_error.is_some()
@@ -112,7 +112,7 @@ pub fn show(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     }
     egui::Panel::top("lythos-bars").frame(egui::Frame::NONE).show(ui, |ui| {
         if rejected {
-            let large = app.editing.as_ref().is_some_and(|e| e.browser_only);
+            let large = app.editing.as_ref().is_some_and(crate::app::Editing::is_browser_only);
             let message = if large {
                 "Draft exceeds 256 KiB. Shorten it or copy it in sections before leaving."
             } else {

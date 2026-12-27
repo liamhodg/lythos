@@ -566,7 +566,7 @@ fn insert(app: &mut LythosApp, ui: &mut Ui) {
         }
         rows(ui, |ui| {
             if small_button(ui, Icon::AddAnimation, "Continue card", ready && scene, false).clicked() {
-                app.run("shot.continue", json!({}));
+                app.run_typed(lythos_engine::Command::Action(lythos_engine::Action::ContinueCard));
             }
             if small_button(ui, Icon::DuplicateSlide, "Duplicate", ready && scene, false).clicked() {
                 app.slide_command("shot.duplicate");

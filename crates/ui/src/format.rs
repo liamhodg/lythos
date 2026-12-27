@@ -142,20 +142,6 @@ fn parse_hex(s: &str) -> Option<Color32> {
     Some(Color32::from_rgb(r, g, b))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hex_colours_parse_in_both_lengths_and_reject_the_rest() {
-        assert_eq!(parse_hex("#B3301A"), Some(Color32::from_rgb(0xB3, 0x30, 0x1A)));
-        assert_eq!(parse_hex("#fff"), Some(Color32::from_rgb(255, 255, 255)));
-        assert_eq!(parse_hex("red"), None);
-        assert_eq!(parse_hex("#12345"), None);
-        assert_eq!(parse_hex("#zzzzzz"), None);
-    }
-}
-
 fn family_choices(page: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for f in page.iter().map(|f| f.trim().trim_matches(['"', '\'']).to_owned()).chain(["serif", "sans-serif", "monospace"].map(String::from)) {
@@ -210,6 +196,20 @@ fn font_missing(family: &str, declared: &[String]) -> bool {
         return false;
     }
     !declared.iter().any(|d| d.trim_matches(['"', '\'']).eq_ignore_ascii_case(&first))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_colours_parse_in_both_lengths_and_reject_the_rest() {
+        assert_eq!(parse_hex("#B3301A"), Some(Color32::from_rgb(0xB3, 0x30, 0x1A)));
+        assert_eq!(parse_hex("#fff"), Some(Color32::from_rgb(255, 255, 255)));
+        assert_eq!(parse_hex("red"), None);
+        assert_eq!(parse_hex("#12345"), None);
+        assert_eq!(parse_hex("#zzzzzz"), None);
+    }
 }
 
 #[cfg(test)]

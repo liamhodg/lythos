@@ -57,11 +57,28 @@ pub struct Queued {
 pub(crate) const MAX_ATTACH: u64 = 32 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 10;
 
+struct ActiveTurn {
+    child: Option<Process>,
+    rx: Receiver<Ev>,
+    mcp: Option<crate::chat_mcp::Server>,
+    deadline: Option<Instant>,
+    /// Restored if model selection or the connection fails before sending.
+    unsent: Option<Queued>,
+    /// Pi only: written by the extension that holds it to the folder.
+    guard: Option<PathBuf>,
+    stderr: String,
+}
+
+#[derive(Default)]
+enum TurnState {
+    #[default]
+    Idle,
+    Running(Box<ActiveTurn>),
+}
+
 #[derive(Default)]
 pub struct Chat {
     pub agent: Agent,
-    /// Pi only: written by the extension that holds it to the folder.
-    guard: Option<PathBuf>,
     pub log: Vec<Line>,
     pub input: String,
     uid: Option<u64>,
@@ -71,24 +88,17 @@ pub struct Chat {
     pub(crate) workspace: Option<tempfile::TempDir>,
     pub(crate) shared: HashSet<PathBuf>,
     picker: crate::gemini::Picker,
-    deadline: Option<Instant>,
-    /// Restored if model selection or the connection fails before sending.
-    unsent: Option<Queued>,
     pub(crate) audit: Option<String>,
     session_id: Option<String>,
-    child: Option<Process>,
-    rx: Option<Receiver<Ev>>,
-    stderr: String,
+    turn: TurnState,
     sent_back: u8,
     applied: usize,
     pub(crate) embeds: Vec<Embed>,
     answers: Vec<String>,
-    pub running: bool,
     pub attachments: Vec<Attachment>,
     pub queue: Vec<Queued>,
     pub(crate) panel_rect: Option<egui::Rect>,
     stick: bool,
-    mcp: Option<crate::chat_mcp::Server>,
 }
 
 pub(crate) struct Embed {
@@ -169,13 +179,25 @@ impl Chat {
         self.uid
     }
 
+    pub fn is_running(&self) -> bool {
+        matches!(self.turn, TurnState::Running(_))
+    }
+
+    fn active_turn_mut(&mut self) -> Option<&mut ActiveTurn> {
+        match &mut self.turn {
+            TurnState::Running(turn) => Some(turn),
+            TurnState::Idle => None,
+        }
+    }
+
+    pub fn set_running_for_test(&mut self) {
+        let (_tx, rx) = channel();
+        self.turn =
+            TurnState::Running(Box::new(ActiveTurn { child: None, rx, mcp: None, deadline: None, unsent: None, guard: None, stderr: String::new() }));
+    }
+
     pub fn stop(&mut self) {
-        self.mcp = None;
-        self.rx = None;
-        self.child = None;
-        self.deadline = None;
-        self.unsent = None;
-        self.running = false;
+        self.turn = TurnState::Idle;
         self.audit = None;
     }
 
@@ -336,7 +358,7 @@ impl LythosApp {
     }
 
     fn set_chat_agent(&mut self, agent: Agent) {
-        if self.chat.running || agent == self.chat.agent {
+        if self.chat.is_running() || agent == self.chat.agent {
             return;
         }
         self.chat.agent = agent;
@@ -392,7 +414,7 @@ impl LythosApp {
         if text.is_empty() {
             return;
         }
-        if self.chat.running {
+        if self.chat.is_running() {
             let attachments = std::mem::take(&mut self.chat.attachments);
             self.chat.queue.push(Queued { text, attachments });
             self.chat.input.clear();
@@ -485,7 +507,7 @@ impl LythosApp {
             self.chat.log.push(Line::Error("Could not start the local Lythos tools.".into()));
             return false;
         };
-        self.chat.guard = None;
+        let mut guard = None;
         let turn = Turn {
             dir: &dir,
             read: attached.iter().filter_map(|a| a.path.parent()).map(|p| p.canonicalize().unwrap_or_else(|_| p.to_owned())).collect(),
@@ -502,7 +524,7 @@ impl LythosApp {
             Agent::Gemini => crate::gemini::acp(&bin, &work),
             Agent::Codex => Ok(crate::agent::codex(&bin, &turn)),
             Agent::Pi => crate::agent::pi(&bin, &turn).map(|(cmd, ready)| {
-                self.chat.guard = Some(ready);
+                guard = Some(ready);
                 cmd
             }),
         };
@@ -540,6 +562,8 @@ impl LythosApp {
             let files: Vec<String> = attached.iter().map(|a| format!("{} ({})", a.path.display(), a.name)).collect();
             message.push_str(&format!("\n\n[User attachments. Use view_image or inspect_file to read each as data. {}]", files.join("; ")));
         }
+        let mut deadline = None;
+        let mut unsent = None;
         let (tx, rx) = channel();
         if agent == Agent::Gemini {
             let mut session = json!({"cwd":work, "mcpServers":[{
@@ -550,9 +574,9 @@ impl LythosApp {
                 session["sessionId"] = json!(id);
             }
             let model = self.chat.picker.selected.clone();
-            self.chat.deadline = Some(Instant::now() + Duration::from_secs(90));
+            deadline = Some(Instant::now() + Duration::from_secs(90));
             if shown.is_none() && !again {
-                self.chat.unsent = Some(Queued { text: text.into(), attachments: attached.to_vec() });
+                unsent = Some(Queued { text: text.into(), attachments: attached.to_vec() });
             }
             std::thread::spawn(move || {
                 let mut client = crate::gemini::Client { reader: BufReader::new(output), writer: input, events: tx.clone() };
@@ -587,7 +611,6 @@ impl LythosApp {
                 let _ = tx.send(Ev::End);
             });
         }
-        self.chat.mcp = Some(server);
         let shown = if let Some(s) = shown {
             s.to_owned()
         } else if attached.is_empty() {
@@ -598,19 +621,17 @@ impl LythosApp {
         if !again {
             self.chat.log.push(Line::User(shown));
         }
-        self.chat.child = Some(child);
-        self.chat.rx = Some(rx);
-        self.chat.stderr.clear();
-        self.chat.running = true;
+        self.chat.turn =
+            TurnState::Running(Box::new(ActiveTurn { child: Some(child), rx, mcp: Some(server), deadline, unsent, guard, stderr: String::new() }));
         self.chat.stick = true;
         true
     }
 
     pub(crate) fn chat_poll(&mut self, ctx: &egui::Context) {
-        if !self.chat.running {
+        let TurnState::Running(turn) = &mut self.chat.turn else {
             return;
-        }
-        if self.chat.deadline.is_some_and(|d| Instant::now() >= d) {
+        };
+        if turn.deadline.is_some_and(|d| Instant::now() >= d) {
             self.chat_fail("Gemini timed out.".into());
             return;
         }
@@ -619,7 +640,7 @@ impl LythosApp {
             return;
         }
         let mut jobs = Vec::new();
-        if let Some(m) = &self.chat.mcp {
+        if let Some(m) = &turn.mcp {
             while let Ok(j) = m.rx.try_recv() {
                 jobs.push(j);
             }
@@ -629,13 +650,15 @@ impl LythosApp {
             self.chat_refresh();
             let _ = j.reply.send(r);
         }
-        let events: Vec<_> = self.chat.rx.iter().flat_map(|rx| rx.try_iter()).collect();
+        let events: Vec<_> = self.chat.active_turn_mut().map(|t| t.rx.try_iter().collect()).unwrap_or_default();
         for e in events {
             self.chat.stick = true;
             match e {
                 Ev::Sending => {
-                    self.chat.unsent = None;
-                    self.chat.deadline = Some(Instant::now() + Duration::from_secs(1800));
+                    if let Some(turn) = self.chat.active_turn_mut() {
+                        turn.unsent = None;
+                        turn.deadline = Some(Instant::now() + Duration::from_secs(1800));
+                    }
                 }
                 Ev::Models(models) => self.chat.picker.update(models),
                 Ev::Said(Said::Session(id)) => self.chat.session_id = Some(id),
@@ -643,14 +666,16 @@ impl LythosApp {
                 Ev::Said(Said::Tool(t)) => self.chat.log.push(Line::Tool(t)),
                 Ev::Said(Said::Error(e)) => self.chat.log.push(Line::Error(e)),
                 Ev::Said(Said::Began) => {
-                    if self.chat.guard.as_ref().is_some_and(|g| !g.is_file()) {
+                    if self.chat.active_turn_mut().is_some_and(|t| t.guard.as_ref().is_some_and(|g| !g.is_file())) {
                         self.chat_fail("Pi did not load the extension that keeps it in the deck's folder.".into());
                         return;
                     }
                 }
                 Ev::Err(l) => {
-                    self.chat.stderr.push_str(&l);
-                    self.chat.stderr.push('\n');
+                    if let Some(turn) = self.chat.active_turn_mut() {
+                        turn.stderr.push_str(&l);
+                        turn.stderr.push('\n');
+                    }
                 }
                 Ev::Gemini(Err(why)) => {
                     self.chat_fail(why);
@@ -663,9 +688,16 @@ impl LythosApp {
                     return;
                 }
                 Ev::End => {
-                    let ok = self.chat.child.as_mut().and_then(|c| c.0.wait().ok()).is_some_and(|s| s.success());
-                    if !ok && !self.chat.stderr.trim().is_empty() {
-                        self.chat.log.push(Line::Error(format!("{}\nCheck {} sign-in.", self.chat.stderr.trim(), self.chat.agent.name())));
+                    let (ok, stderr) = self
+                        .chat
+                        .active_turn_mut()
+                        .map(|t| {
+                            let ok = t.child.as_mut().and_then(|c| c.0.wait().ok()).is_some_and(|s| s.success());
+                            (ok, t.stderr.trim().to_owned())
+                        })
+                        .unwrap_or((false, String::new()));
+                    if !ok && !stderr.is_empty() {
+                        self.chat.log.push(Line::Error(format!("{stderr}\nCheck {} sign-in.", self.chat.agent.name())));
                     }
                     self.chat_finish(ok);
                     return;
@@ -676,7 +708,7 @@ impl LythosApp {
     }
 
     fn chat_fail(&mut self, why: String) {
-        if let Some(unsent) = self.chat.unsent.take() {
+        if let Some(unsent) = self.chat.active_turn_mut().and_then(|t| t.unsent.take()) {
             for f in &unsent.attachments {
                 self.chat.shared.remove(&f.path);
             }
@@ -1095,7 +1127,7 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     }
     ui.horizontal(|ui| {
         let mut agent = app.chat.agent;
-        ui.add_enabled_ui(!app.chat.running, |ui| {
+        ui.add_enabled_ui(!app.chat.is_running(), |ui| {
             let chosen = egui::ComboBox::from_id_salt("chat-agent")
                 .selected_text(RichText::new(agent.name()).font(theme::bold(SIZE + 2.0)).color(tk.text))
                 .show_ui(ui, |ui| {
@@ -1110,14 +1142,14 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
             if small_button(ui, Icon::Close, "Close", true, false).clicked() {
                 app.ui.chat_open = false;
             }
-            if ui.add_enabled(!app.chat.running, egui::Button::new("New chat")).clicked() {
+            if ui.add_enabled(!app.chat.is_running(), egui::Button::new("New chat")).clicked() {
                 app.new_chat();
             }
         });
     });
     ui.add_space(6.0);
     if app.chat.agent == Agent::Gemini {
-        app.chat.picker.show(ui, app.chat.running);
+        app.chat.picker.show(ui, app.chat.is_running());
     }
     egui::Panel::bottom("chat-composer").resizable(false).show_separator_line(false).frame(egui::Frame::NONE).show(ui, |ui| composer(app, ui, tk));
     egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
@@ -1156,7 +1188,7 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
             }
             ui.add_space(if is_tool { 2.0 } else { 12.0 });
         }
-        if app.chat.running {
+        if app.chat.is_running() {
             let dots = ".".repeat(((ui.input(|i| i.time) * 2.5) as usize) % 4);
             ui.label(RichText::new(format!("Working{dots}")).font(theme::font(SIZE - 1.0)).color(tk.text_dim));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
@@ -1296,14 +1328,14 @@ fn composer(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let ready = !app.chat.input.trim().is_empty();
-                    let label = if app.chat.running { "Queue" } else { "Send" };
+                    let label = if app.chat.is_running() { "Queue" } else { "Send" };
                     let b = egui::Button::new(RichText::new(label).color(if ready { tk.accent_text } else { tk.text_dim })).fill(if ready {
                         tk.accent
                     } else {
                         tk.control
                     });
                     send_clicked = ui.add_enabled(ready, b).clicked();
-                    if app.chat.running && ui.button("Stop").clicked() {
+                    if app.chat.is_running() && ui.button("Stop").clicked() {
                         app.chat.stop();
                         app.chat.embeds.clear();
                         app.chat.log.push(Line::Note("Stopped.".into()));
@@ -1352,11 +1384,11 @@ mod tests {
             app.chat.input = prompt.into();
             app.chat_send();
             let start = Instant::now();
-            while app.chat.running && start.elapsed() < Duration::from_secs(150) {
+            while app.chat.is_running() && start.elapsed() < Duration::from_secs(150) {
                 app.chat_poll(&ctx);
                 std::thread::sleep(Duration::from_millis(50));
             }
-            assert!(!app.chat.running);
+            assert!(!app.chat.is_running());
             for line in &app.chat.log {
                 if let Line::Error(e) = line {
                     panic!("{e}");
@@ -1406,15 +1438,21 @@ mod tests {
     fn startup_failure_restores_the_message_and_drops_late_events() {
         let mut app = LythosApp::new(Box::new(crate::stage::NullStage::default()), crate::services::Services::default());
         let (tx, rx) = channel();
-        app.chat.running = true;
-        app.chat.rx = Some(rx);
-        app.chat.unsent = Some(Queued { text: "draft".into(), attachments: vec![] });
+        app.chat.turn = TurnState::Running(Box::new(ActiveTurn {
+            child: None,
+            rx,
+            mcp: None,
+            deadline: None,
+            unsent: Some(Queued { text: "draft".into(), attachments: vec![] }),
+            guard: None,
+            stderr: String::new(),
+        }));
         tx.send(Ev::Gemini(Err("model unavailable".into()))).unwrap();
         tx.send(Ev::Gemini(Ok(("stale".into(), "late".into())))).unwrap();
         app.chat_poll(&egui::Context::default());
         assert_eq!(app.chat.input, "draft");
         assert_eq!(app.chat.session_id, None);
-        assert!(!app.chat.running && app.chat.rx.is_none());
+        assert!(!app.chat.is_running());
         assert!(matches!(&app.chat.log[..], [Line::Error(_)]));
     }
 
