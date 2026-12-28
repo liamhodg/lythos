@@ -23,7 +23,7 @@ pub fn specs() -> Vec<CommandSpec> {
         format_spec!("format.bold", "Bold", ["Home", "Font"]).shortcut("Cmd+B"),
         format_spec!("format.italic", "Italic", ["Home", "Font"]).shortcut("Cmd+I"),
         format_spec!("format.underline", "Underline", ["Home", "Font"]).shortcut("Cmd+U"),
-        format_spec!("format.strike", "Strikethrough", ["Home", "Font"]),
+        format_spec!("format.strike", "Strikethrough", ["Home", "Font"]).shortcut("Cmd+Shift+X"),
         format_spec!("format.sup", "Superscript", ["Home", "Font"]),
         format_spec!("format.sub", "Subscript", ["Home", "Font"]),
         format_spec!("format.maths", "Inline Maths", ["Home", "Font"]).shortcut("Cmd+M"),

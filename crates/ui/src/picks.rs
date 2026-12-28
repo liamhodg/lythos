@@ -21,6 +21,31 @@ pub(crate) fn card_lookup(shots: &[ShotInfo]) -> impl Fn(usize) -> usize + use<>
     move |i| card_at(&heads, i)
 }
 
+/// A slide is identified by its first shot, including after a reorder.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SlidePicks {
+    keys: Vec<String>,
+    anchor: Option<String>,
+    pub(crate) focused: bool,
+}
+
+impl SlidePicks {
+    fn cards(&self, shots: &[ShotInfo], heads: &[usize], cur: usize) -> Vec<usize> {
+        let here = card_at(heads, cur);
+        if heads.is_empty() {
+            return Vec::new();
+        }
+        if !self.keys.contains(&shots[heads[here]].key) {
+            return vec![here];
+        }
+        heads
+            .iter()
+            .enumerate()
+            .filter_map(|(card, &shot)| self.keys.contains(&shots[shot].key).then_some(card))
+            .collect()
+    }
+}
+
 impl LythosApp {
     fn listed(&self) -> (&[ShotInfo], usize) {
         let Some(d) = self.session.active() else {
@@ -31,16 +56,7 @@ impl LythosApp {
 
     pub(crate) fn picked_cards(&self) -> Vec<usize> {
         let (shots, cur) = self.listed();
-        if shots.is_empty() {
-            return Vec::new();
-        }
-        let heads = heads(shots);
-        let here = card_at(&heads, cur);
-        let mut out: Vec<usize> =
-            self.ui.picks.iter().filter_map(|k| heads.iter().position(|&h| shots[h].key == *k)).collect();
-        out.sort_unstable();
-        out.dedup();
-        if out.contains(&here) { out } else { vec![here] }
+        self.ui.picks.cards(shots, &heads(shots), cur)
     }
 
     pub fn picked_slide_keys(&self) -> Vec<String> {
@@ -64,14 +80,15 @@ impl LythosApp {
         let (anchor, cards) = if m.shift {
             let anchor = self
                 .ui
-                .pick_anchor
+                .picks
+                .anchor
                 .as_ref()
-                .filter(|_| self.ui.picks.len() > 1)
+                .filter(|_| self.ui.picks.keys.len() > 1)
                 .and_then(|k| heads.iter().position(|&h| shots[h].key == *k))
                 .unwrap_or_else(|| card_at(&heads, cur));
             (anchor, (anchor.min(card)..=anchor.max(card)).collect())
         } else if m.command || m.ctrl {
-            let mut cards = self.picked_cards();
+            let mut cards = self.ui.picks.cards(shots, &heads, cur);
             if let Some(at) = cards.iter().position(|&c| c == card) {
                 cards.remove(at);
                 // Keep a selected slide on screen, preferring the next one.
@@ -87,8 +104,8 @@ impl LythosApp {
         let anchor = shots[heads[anchor]].key.clone();
         let travel = travel && !(m.shift || m.command || m.ctrl);
         if self.goto_shot(target, travel) {
-            self.ui.picks = self.keys_for_cards(cards);
-            self.ui.pick_anchor = Some(anchor);
+            self.ui.picks.keys = self.keys_for_cards(cards);
+            self.ui.picks.anchor = Some(anchor);
         }
     }
 
@@ -132,14 +149,14 @@ impl LythosApp {
 
     pub(crate) fn after_slides(&mut self, id: &str, out: &Value) {
         if matches!(id, "shot.duplicate" | "shot.paste") {
-            self.ui.picks = out["keys"]
+            self.ui.picks.keys = out["keys"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|k| k.as_str().map(str::to_owned))
                 .collect();
         } else if matches!(id, "shot.delete" | "shot.cut") {
-            self.ui.picks.clear();
+            self.ui.picks.keys.clear();
         }
         if let Some(d) = self.session.active().filter(|d| self.thumbs.doc == Some(d.uid)) {
             self.thumbs.follow(&d.live.shots);
@@ -170,13 +187,13 @@ impl LythosApp {
         let to = before - cards.iter().filter(|&&c| c < before).count();
         let keys = self.keys_for_cards(cards);
         if self.run("shot.move", json!({ "keys": keys, "to": to })).is_some() {
-            self.ui.picks = keys;
+            self.ui.picks.keys = keys;
         }
     }
 
     pub(crate) fn list_has_keys(&self, ctx: &egui::Context) -> bool {
         (self.ui.view == ViewMode::Sorter
-            || (self.ui.view == ViewMode::Normal && self.ui.show_thumbs && self.ui.pane_focus))
+            || (self.ui.view == ViewMode::Normal && self.ui.show_thumbs && self.ui.picks.focused))
             && !self.edit.is_active()
             && !self.ui.backstage
             && !self.presenting()
@@ -227,7 +244,7 @@ impl LythosApp {
                         }
                         Key::Enter => {
                             self.new_slide("content");
-                            self.ui.picks.clear();
+                            self.ui.picks.keys.clear();
                         }
                         Key::D if cmd => {
                             if *pressed {
@@ -236,7 +253,7 @@ impl LythosApp {
                         }
                         Key::A if cmd => {
                             if *pressed {
-                                self.ui.picks =
+                                self.ui.picks.keys =
                                     ShotInfo::card_groups(shots).map(|g| shots[g.start].key.clone()).collect();
                             }
                         }

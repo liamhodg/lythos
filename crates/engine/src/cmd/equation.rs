@@ -12,7 +12,8 @@ use crate::{DocState, EngineError, Request, Result, Session, now_secs};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd("insert.equation", "Equation", &["Insert", "Maths"], insert_schema, insert_equation),
+        cmd("insert.equation", "Equation", &["Insert", "Maths"], insert_schema, insert_equation)
+            .shortcut("Cmd+Shift+M"),
         super::typed::<TexEdit>("Edit LaTeX", &["Equation"]),
         cmd("equation.convert", "Convert to LaTeX", &["Equation"], convert_schema, convert),
         cmd(

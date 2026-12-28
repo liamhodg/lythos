@@ -1,19 +1,100 @@
-const MAX_BYTES: usize = 20 << 20;
-const MAX_SIDE: u32 = 8000;
+use crate::{LythosApp, toast::Toast};
+use serde_json::json;
+
 const OFFER_SIDE: u32 = 4000;
 
-#[derive(Clone, Debug)]
-pub struct Large {
-    pub bytes: Vec<u8>,
-    pub name: String,
+pub(crate) struct Large {
+    bytes: Vec<u8>,
+    name: String,
 }
 
 impl Large {
-    pub fn describe(&self) -> String {
+    fn describe(&self) -> String {
         let mb = self.bytes.len() as f64 / 1_048_576.0;
         match lythos_model::image_size(&self.bytes) {
             Some((w, h)) => format!("{mb:.1} MB, {w} × {h} px"),
             None => format!("{mb:.1} MB"),
+        }
+    }
+}
+
+impl LythosApp {
+    /// Paste a picture from the system clipboard as a free picture. False if there is none.
+    pub fn paste_picture(&mut self) -> bool {
+        let Some(get) = self.services.clipboard_image.as_mut() else {
+            return false;
+        };
+        let Some(png) = get() else { return false };
+        self.insert_picture_bytes(png, "pasted.png".to_owned());
+        true
+    }
+
+    pub fn insert_picture_file(&mut self) {
+        let Some(pick) = self.services.pick_picture.as_mut() else {
+            return;
+        };
+        if let Some(p) = pick() {
+            self.insert_picture_path(&p);
+        }
+    }
+
+    pub fn insert_picture_path(&mut self, p: &std::path::Path) {
+        let path = p.to_string_lossy().into_owned();
+        match lythos_engine::io::read_file(&path) {
+            Ok(bytes) => {
+                let name =
+                    p.file_name().map_or_else(|| "picture".to_owned(), |n| n.to_string_lossy().into_owned());
+                self.insert_picture_bytes(bytes, name);
+            }
+            Err(e) => self.toast = Some(Toast::error(e)),
+        }
+    }
+
+    pub fn insert_picture_bytes(&mut self, bytes: Vec<u8>, name: String) {
+        if is_large(&bytes) {
+            self.interaction.picture = Some(Large { bytes, name });
+        } else {
+            self.insert_image(&bytes, &name, false);
+        }
+    }
+
+    fn insert_image(&mut self, bytes: &[u8], name: &str, as_is: bool) {
+        let base64 = lythos_engine::cmd::base64_encode(bytes);
+        self.run("insert.picture", json!({ "base64": base64, "name": name, "as_is": as_is }));
+    }
+
+    pub(crate) fn picture_dialog(&mut self, ctx: &egui::Context) {
+        let Some(big) = self.interaction.picture.take() else { return };
+        let mut done = false;
+        egui::Window::new("Large picture")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(format!("{} is {}.", big.name, big.describe()));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Shrink to 4000 px").clicked() {
+                        if let Some(jpg) = downscale(&big.bytes) {
+                            let stem = big.name.rsplit_once('.').map_or(big.name.as_str(), |(a, _)| a);
+                            self.insert_image(&jpg, &format!("{stem}.jpg"), false);
+                        } else {
+                            self.toast = Some(Toast::error(
+                                "This kind of picture cannot be shrunk here. Insert it as it is, or shrink it first.",
+                            ));
+                        }
+                        done = true;
+                    }
+                    if ui.button("Insert as it is").clicked() {
+                        self.insert_image(&big.bytes, &big.name, true);
+                        done = true;
+                    }
+                    done |= ui.button("Cancel").clicked();
+                });
+            });
+        if !done {
+            self.interaction.picture = Some(big);
         }
     }
 }
@@ -23,7 +104,7 @@ pub(crate) fn is_extension(ext: &str) -> bool {
 }
 
 pub fn is_large(bytes: &[u8]) -> bool {
-    bytes.len() > MAX_BYTES || lythos_model::image_size(bytes).is_some_and(|(w, h)| w > MAX_SIDE || h > MAX_SIDE)
+    lythos_engine::cmd::layout::large_picture(bytes.len(), lythos_model::image_size(bytes))
 }
 
 /// Pixels as 8-bit RGB, width, height, from a PNG or JPEG.

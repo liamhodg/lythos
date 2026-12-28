@@ -152,8 +152,7 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
                 {
                     eprintln!("[recovery] verified saved edit");
                 }
-                app.quit_confirmed = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                app.docs.confirm_quit(ctx);
             }
         }
         Ok("recovery_b" | "recovery_c") => {}
@@ -293,8 +292,7 @@ fn roundtrip(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
                 app.errors
             );
             save(app, &run.dir, "roundtrip-inplace.png");
-            app.quit_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            app.docs.confirm_quit(ctx);
             run.step = 4;
         }
         _ => {}
@@ -377,8 +375,7 @@ fn edit(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             eprintln!("[edit] undo history: {:?}", h.map(|h| h["undo"].clone()));
             app.run("edit.undo", json!({}));
             eprintln!("[edit] after undo: {:?}", title(app));
-            app.quit_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            app.docs.confirm_quit(ctx);
             run.step = 8;
         }
         _ => {}
@@ -516,8 +513,7 @@ fn boxes_drag(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             );
             save(app, &run.dir, "boxes-final.png");
             eprintln!("[boxes] errors: {:?}", app.errors);
-            app.quit_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            app.docs.confirm_quit(ctx);
             run.step = 10;
         }
         _ => {}

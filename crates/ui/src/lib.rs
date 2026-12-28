@@ -47,9 +47,10 @@ pub mod timeline;
 pub mod toast;
 
 pub use agent::Agent;
-pub use app::{Dialog, LythosApp, stage_size};
+pub use app::{LythosApp, stage_size};
 pub use chat::Line as ChatLine;
-pub use documents::DocumentManager;
+pub use code::CodeDraft;
+pub use documents::{Dialog, DocumentManager};
 pub use editing::{EditController, Editing};
 pub use lythos_chrome::{clock, flavor, icons, theme};
 pub use present::From as ShowFrom;

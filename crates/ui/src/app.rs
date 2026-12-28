@@ -34,24 +34,17 @@ impl SelectedBlock {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dialog {
-    Quit,
-    Close(lythos_engine::EditContext),
-}
-
 pub struct LythosApp {
     pub session: Session,
     pub ui: UiState,
     pub services: Services,
     pub toast: Option<Toast>,
-    pub dialog: Option<Dialog>,
-    pub quit_confirmed: bool,
     pub(crate) framework_host: Arc<craft_host::Host>,
     pub renderer: StageRenderer,
     pub edit: EditController,
     pub(crate) interaction: crate::input::StageInteraction,
     pub docs: DocumentManager,
+    pub(crate) code: crate::code::CodeEditor,
     pub thumbs: Thumbs,
     pub palette: Option<String>,
     /// Commands that were refused or failed, newest last; the control channel and tests read it.
@@ -73,13 +66,12 @@ impl LythosApp {
             ui: UiState::default(),
             services,
             toast: None,
-            dialog: None,
-            quit_confirmed: false,
             framework_host: crate::framework::host(),
             renderer: StageRenderer::new(stage),
             edit: EditController::default(),
             interaction: Default::default(),
             docs: DocumentManager::default(),
+            code: Default::default(),
             thumbs: Thumbs::default(),
             palette: None,
             errors: Vec::new(),
@@ -168,7 +160,7 @@ impl LythosApp {
         let now = Instant::now();
         self.renderer.pump();
         self.import_pump(ctx);
-        self.sync_stage();
+        self.sync_document();
         self.renderer.window_focused = ctx.input(|i| i.focused);
         self.pump_bridge(ctx);
         let manipulating = self.interaction.drag.is_some() || self.edit.is_active() || self.scene.camera;
@@ -197,56 +189,12 @@ impl LythosApp {
         self.tick_edit(now);
     }
 
-    pub(crate) fn edit_history(&mut self, redo: bool) {
-        self.run(if redo { "edit.redo" } else { "edit.undo" }, json!({}));
-    }
-
     pub fn paste_text(&mut self, text: &str) {
         if lythos_engine::BlockClip::from_text(text).is_some() {
             self.run("edit.paste", json!({ "text": text }));
         } else if self.session.clipboard.is_some() {
             self.run("edit.paste", json!({}));
         }
-    }
-
-    /// Paste a picture from the system clipboard as a free picture. False if there is none.
-    pub fn paste_picture(&mut self) -> bool {
-        let Some(get) = self.services.clipboard_image.as_mut() else {
-            return false;
-        };
-        let Some(png) = get() else { return false };
-        self.insert_picture_bytes(png, "pasted.png".to_owned());
-        true
-    }
-
-    pub fn insert_picture_file(&mut self) {
-        let Some(pick) = self.services.pick_picture.as_mut() else {
-            return;
-        };
-        if let Some(p) = pick() {
-            self.insert_picture_path(&p);
-        }
-    }
-
-    pub fn insert_picture_path(&mut self, p: &std::path::Path) {
-        let path = p.to_string_lossy().into_owned();
-        match lythos_engine::io::read_file(&path) {
-            Ok(bytes) => {
-                let name =
-                    p.file_name().map_or_else(|| "picture".to_owned(), |n| n.to_string_lossy().into_owned());
-                self.insert_picture_bytes(bytes, name);
-            }
-            Err(e) => self.toast = Some(Toast::error(e)),
-        }
-    }
-
-    pub fn insert_picture_bytes(&mut self, bytes: Vec<u8>, name: String) {
-        if crate::picture::is_large(&bytes) {
-            self.docs.big_picture = Some(crate::picture::Large { bytes, name });
-            return;
-        }
-        let b64 = lythos_engine::cmd::base64_encode(&bytes);
-        self.run("insert.picture", json!({ "base64": b64, "name": name }));
     }
 
     pub fn drag_stage(&mut self, from: (f64, f64), to: (f64, f64)) {
@@ -302,10 +250,6 @@ impl LythosApp {
         self.renderer.send(&StageCommand::Exec { cmd: "colour", value: Some(value) });
     }
 
-    pub(crate) fn has_unsaved_draft(&self) -> bool {
-        self.edit.has_unsaved_draft() || self.eq.has_draft() || self.ui.code.is_dirty()
-    }
-
     pub fn ui(&mut self, ui: &mut egui::Ui, rs: Option<&RenderState>) {
         let ctx = ui.ctx().clone();
         if !self.fonts_installed {
@@ -332,98 +276,14 @@ impl LythosApp {
         self.audience_window(&ctx);
         crate::chrome::draw(self, ui);
         crate::toast::show(&mut self.toast, &ctx);
-        self.dialogs(&ctx);
+        self.recovery_dialog(&ctx);
+        self.command_search(&ctx);
+        self.picture_dialog(&ctx);
+        self.save_error_dialog(&ctx);
+        self.unsaved_dialog(&ctx);
         if let Some(text) = self.edit.pending_clip.take() {
             ctx.copy_text(text);
         }
-    }
-
-    fn dialogs(&mut self, ctx: &egui::Context) {
-        self.recovery_dialog(ctx);
-        self.command_search(ctx);
-        if let Some(big) = self.docs.big_picture.clone() {
-            let mut choice = None;
-            egui::Window::new("Large picture")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .show(ctx, |ui| {
-                    ui.set_max_width(420.0);
-                    ui.label(format!("{} is {}.", big.name, big.describe()));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Shrink to 4000 px").clicked() {
-                            choice = Some("shrink");
-                        }
-                        if ui.button("Insert as it is").clicked() {
-                            choice = Some("asis");
-                        }
-                        if ui.button("Cancel").clicked() {
-                            choice = Some("cancel");
-                        }
-                    });
-                });
-            match choice {
-                Some("shrink") => {
-                    self.docs.big_picture = None;
-                    match crate::picture::downscale(&big.bytes) {
-                        Some(jpg) => {
-                            let stem = big.name.rsplit_once('.').map_or(big.name.as_str(), |(a, _)| a).to_owned();
-                            self.run("insert.picture", json!({ "base64": lythos_engine::cmd::base64_encode(&jpg), "name": format!("{stem}.jpg") }));
-                        }
-                        None => {
-                            self.toast = Some(Toast::error(
-                                "This kind of picture cannot be shrunk here. Insert it as it is, or shrink it first.",
-                            ))
-                        }
-                    }
-                }
-                Some("asis") => {
-                    self.docs.big_picture = None;
-                    self.run("insert.picture", json!({ "base64": lythos_engine::cmd::base64_encode(&big.bytes), "name": big.name, "as_is": true }));
-                }
-                Some(_) => self.docs.big_picture = None,
-                None => {}
-            }
-        }
-        if let Some(msg) = self.docs.save_error.clone() {
-            let changed_on_disk = self.docs.is_conflict_for(&self.session);
-            let mut then = 0;
-            egui::Window::new("Could not save")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .show(ctx, |ui| {
-                    ui.set_max_width(420.0);
-                    ui.label(msg);
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if changed_on_disk {
-                            if ui.button("Save As").clicked() {
-                                then = 1;
-                            }
-                            if ui.button("Overwrite").clicked() {
-                                then = 2;
-                            }
-                        }
-                        if ui.button(if changed_on_disk { "Cancel" } else { "OK" }).clicked() {
-                            self.docs.save_error = None;
-                        }
-                    });
-                });
-            match then {
-                1 => {
-                    self.docs.save_error = None;
-                    self.request_save(true);
-                }
-                2 => {
-                    self.docs.save_error = None;
-                    self.confirm_overwrite();
-                }
-                _ => {}
-            }
-        }
-        self.unsaved_dialog(ctx);
     }
 
     pub fn edits_locked(&self) -> bool {

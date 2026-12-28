@@ -8,13 +8,13 @@ use serde_json::json;
 
 use crate::app::LythosApp;
 use crate::bridge::{self, Hit, StageCommand};
-use crate::documents::{DocumentManager, OpenAction};
 use crate::editing::PressReplay;
 use crate::stage::{KeyMods, PageId, StageInput, StageKey, StageSize};
 
 /// A gesture and its geometry are only valid on the stage that started it.
 #[derive(Default)]
 pub(crate) struct StageInteraction {
+    pub(crate) picture: Option<crate::picture::Large>,
     pub(crate) hover: Option<Hit>,
     pub(crate) drag: Option<crate::drag::Drag>,
     pub(crate) last_stage: Option<(egui::Rect, StageSize)>,
@@ -389,27 +389,25 @@ impl LythosApp {
                     }
                     let cmd = modifiers.command;
                     if cmd && pressed && !repeat {
-                        let exec = match key {
-                            egui::Key::B => Some("bold"),
-                            egui::Key::I => Some("italic"),
-                            egui::Key::U => Some("underline"),
-                            _ => None,
+                        let matches = |id: &str| {
+                            crate::menu::binding(id)
+                                .is_some_and(|b| b.logical_key == key && modifiers.matches_exact(b.modifiers))
                         };
-                        if key == egui::Key::M {
-                            self.open_inline_popover();
-                            continue;
-                        }
-                        if let Some(c) = exec {
-                            self.edit_exec(c);
-                            continue;
-                        }
-                        if key == egui::Key::A {
+                        if matches("edit.select_all") {
                             self.renderer.host.send(page, &StageCommand::EditSelectAll);
                             continue;
                         }
-                        if key == egui::Key::Z {
-                            self.edit_history(modifiers.shift);
+                        if let Some(id) = ["edit.undo", "edit.redo"].into_iter().find(|id| matches(id)) {
+                            self.run_command(id);
                             return;
+                        }
+                        if let Some(id) =
+                            ["format.bold", "format.italic", "format.underline", "format.strike", "format.maths"]
+                                .into_iter()
+                                .find(|id| matches(id))
+                        {
+                            self.run_command(id);
+                            continue;
                         }
                     }
                     if cmd
@@ -509,18 +507,12 @@ impl LythosApp {
         let on_chat = self.ui.chat_open
             && !dropped.is_empty()
             && self.chat.panel_rect.is_some_and(|r| self.file_pointer(ctx).is_some_and(|p| r.contains(p)));
-        if on_chat && !dropped.is_empty() {
+        if on_chat {
             self.chat_attach(dropped);
             return;
         }
         for p in dropped {
-            match DocumentManager::classify_open_path(&p, self.session.active().is_some()) {
-                OpenAction::InsertPicture => self.insert_picture_path(&p),
-                OpenAction::OpenDeck if DocumentManager::is_openable_drop(&p) => {
-                    self.run("file.open", json!({ "path": p }));
-                }
-                OpenAction::OpenDeck => {}
-            }
+            self.open_file(&p, true);
         }
     }
 }

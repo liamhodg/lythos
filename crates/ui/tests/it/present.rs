@@ -171,14 +171,16 @@ fn opening_another_deck_commits_pending_typing_and_keeps_code_drafts_separate() 
     app.begin_edit(6, 1, None);
     say(&log, 1, json!({"op":"text.input", "slide":6, "block":1, "html":"Last words"}));
     app.logic(&ctx);
-    app.ui.code.member = "app.js".into();
-    app.ui.code.buf = "draft".into();
+    let draft = app.code_draft().unwrap();
+    draft.member = "app.js".into();
+    draft.buf = "draft".into();
     app.run("file.new", json!({})).unwrap();
+    let fresh = app.code_draft().unwrap();
+    assert!(fresh.member.is_empty() && fresh.buf.is_empty());
     app.logic(&ctx);
-    assert!(app.ui.code.member.is_empty() && app.ui.code.buf.is_empty());
     app.session.set_active(0);
     app.logic(&ctx);
-    assert_eq!(app.ui.code.buf, "draft");
+    assert_eq!(app.code_draft().unwrap().buf, "draft");
     assert_eq!(
         app.session.doc().unwrap().text().unwrap().slides[6].blocks[1].title.as_deref(),
         Some("Last words")

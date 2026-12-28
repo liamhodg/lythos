@@ -53,8 +53,7 @@ pub(super) fn export_all(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui:
         }
         3 if t > run.mark + 5.0 => {
             save(app, &run.dir, "export-standalone.png");
-            app.quit_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            app.docs.confirm_quit(ctx);
             run.step = 4;
         }
         _ => {}
@@ -77,8 +76,7 @@ pub(super) fn blank(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
         }
         1 if t > run.mark + 3.0 && !app.export_busy() => {
             if run.sub >= N {
-                app.quit_confirmed = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                app.docs.confirm_quit(ctx);
                 run.step = 99;
                 return;
             }
@@ -118,8 +116,7 @@ pub(super) fn freezex(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Co
         }
         2 if t > run.mark + 1.0 && !app.export_busy() => {
             let Some((name, frozen, moment)) = PLAN.get(run.sub).copied() else {
-                app.quit_confirmed = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                app.docs.confirm_quit(ctx);
                 run.step = 99;
                 return;
             };

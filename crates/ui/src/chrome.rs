@@ -433,7 +433,7 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
         ui.data_mut(|d| d.remove_temp::<usize>(drag_id));
     }
     if ui.input(|i| i.pointer.any_pressed()) && !egui::Popup::is_any_open(ui.ctx()) {
-        app.ui.pane_focus =
+        app.ui.picks.focused =
             ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| panel.response.rect.contains(p));
     }
     if let Some((shot, travel, modifiers)) = go {

@@ -245,6 +245,19 @@ fn the_panel_and_the_equation_tab_draw_without_accessibility_problems() {
 }
 
 #[test]
+fn typing_requests_one_preview_in_the_input_frame() {
+    let (mut app, log) = slide_7_app();
+    insert(&mut app);
+    let mut h = super::harness(app);
+    h.run();
+    h.event(egui::Event::Text("x".into()));
+    h.step();
+    assert_eq!(renders(&log).last().unwrap()["tex"], "x");
+    h.state_mut().logic(&egui::Context::default());
+    assert_eq!(renders(&log).len(), 1);
+}
+
+#[test]
 fn typing_a_backslash_in_the_equation_editor_keeps_the_panel_steady() {
     let (mut app, _log) = slide_7_app();
     insert(&mut app);

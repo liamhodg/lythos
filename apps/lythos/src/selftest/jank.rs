@@ -100,8 +100,7 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
                     Ok(()) => eprintln!("[jank] done"),
                     Err(error) => eprintln!("[jank] cannot write measurements: {error}"),
                 }
-                app.quit_confirmed = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                app.docs.confirm_quit(ctx);
                 run.step = 9;
                 return;
             };

@@ -134,8 +134,7 @@ pub(super) fn scene(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
                 .and_then(|s| s.shots.as_ref())
                 .map(|m| m.values().filter(|o| o.cam.is_some()).count());
             eprintln!("[scene] shots with a camera override after Reset to Authored: {left:?}");
-            app.quit_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            app.docs.confirm_quit(ctx);
             run.step = 12;
         }
         _ => {}
@@ -205,8 +204,7 @@ pub(super) fn hide(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Conte
         }
         5 if t > run.mark + 4.0 => {
             save(app, &run.dir, "removed.png");
-            app.quit_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            app.docs.confirm_quit(ctx);
             run.step = 6;
         }
         _ => {}
@@ -267,8 +265,7 @@ pub(super) fn present(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Co
                 .run("block.text", json!({ "target": { "slide": 6, "block": 1 }, "html": "Edited after leaving" }))
                 .is_some();
             eprintln!("[present] editing is back: {ok}");
-            app.quit_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            app.docs.confirm_quit(ctx);
             run.step = 5;
         }
         _ => {}

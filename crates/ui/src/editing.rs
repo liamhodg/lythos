@@ -365,7 +365,7 @@ mod tests {
         let mut app = LythosApp::new(Box::new(NullStage::default()), Default::default());
         app.session.execute("file.new", &json!({})).unwrap();
         app.session.execute("insert.text", &json!({"slide": 0, "kind": "text"})).unwrap();
-        app.sync_stage();
+        app.sync_document();
         app.begin_edit(0, 0, None);
         assert!(app.edit.is_active());
         app

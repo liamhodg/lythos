@@ -31,8 +31,32 @@ fn contextual(app: &LythosApp) -> Vec<&'static str> {
     v
 }
 
-fn enabled(app: &LythosApp, id: &str) -> bool {
-    app.command_enabled(id)
+struct Toolbar {
+    actions: Vec<(Icon, &'static lythos_engine::CommandSpec, String)>,
+    first: String,
+    here: String,
+}
+
+fn toolbar(ctx: &egui::Context) -> &'static Toolbar {
+    static BAR: std::sync::OnceLock<Toolbar> = std::sync::OnceLock::new();
+    BAR.get_or_init(|| {
+        let tip = |id: &str, label: &str| match crate::menu::binding(id) {
+            Some(key) => format!("{label} ({})", ctx.format_shortcut(&key)),
+            None => label.to_owned(),
+        };
+        let actions = [(Icon::Save, "file.save"), (Icon::Undo, "edit.undo"), (Icon::Redo, "edit.redo")]
+            .into_iter()
+            .filter_map(|(icon, id)| {
+                let spec = lythos_engine::find_command(id)?;
+                Some((icon, spec, tip(id, spec.label)))
+            })
+            .collect();
+        Toolbar {
+            actions,
+            first: tip("present.first", "Present from the beginning"),
+            here: tip("present.here", "Present from the current shot"),
+        }
+    })
 }
 
 pub fn title_bar(app: &mut LythosApp, ui: &mut Ui) {
@@ -52,43 +76,16 @@ pub fn title_bar(app: &mut LythosApp, ui: &mut Ui) {
         if icon_toggle(&mut left, Icon::Home, "File", true, false).clicked() {
             app.ui.backstage = true;
         }
-        if icon_toggle(
-            &mut left,
-            Icon::Save,
-            if cfg!(target_os = "macos") { "Save (⌘S)" } else { "Save (Ctrl+S)" },
-            enabled(app, "file.save"),
-            false,
-        )
-        .clicked()
-        {
-            app.run_command("file.save");
-        }
-        if icon_toggle(
-            &mut left,
-            Icon::Undo,
-            if cfg!(target_os = "macos") { "Undo (⌘Z)" } else { "Undo (Ctrl+Z)" },
-            enabled(app, "edit.undo"),
-            false,
-        )
-        .clicked()
-        {
-            app.run_command("edit.undo");
-        }
-        if icon_toggle(
-            &mut left,
-            Icon::Redo,
-            if cfg!(target_os = "macos") { "Redo (⇧⌘Z)" } else { "Redo (Ctrl+Shift+Z)" },
-            enabled(app, "edit.redo"),
-            false,
-        )
-        .clicked()
-        {
-            app.run_command("edit.redo");
+        let toolbar = toolbar(ui.ctx());
+        for (icon, spec, tip) in &toolbar.actions {
+            if icon_toggle(&mut left, *icon, tip, app.can_offer(spec), false).clicked() {
+                app.run_command(spec.id);
+            }
         }
         if icon_toggle(
             &mut left,
             Icon::PlayFromStart,
-            "Present from the beginning (F5)",
+            &toolbar.first,
             has_doc && app.renderer.live.is_some(),
             false,
         )
@@ -96,7 +93,7 @@ pub fn title_bar(app: &mut LythosApp, ui: &mut Ui) {
         {
             app.start_show(crate::present::From::Beginning);
         }
-        let dirty = app.session.active().is_some_and(|d| d.is_dirty()) || app.has_unsaved_draft();
+        let dirty = app.is_dirty();
         let title = app
             .session
             .active()
@@ -134,15 +131,7 @@ pub fn title_bar(app: &mut LythosApp, ui: &mut Ui) {
                     .fill(t.accent)
                     .corner_radius(13.0)
                     .min_size(vec2(84.0, 26.0));
-            if right
-                .add_enabled(app.stage_ready(), pill)
-                .on_hover_text(if cfg!(target_os = "macos") {
-                    "Present from the current shot (⇧F5)"
-                } else {
-                    "Present from the current shot (Shift+F5)"
-                })
-                .clicked()
-            {
+            if right.add_enabled(app.stage_ready(), pill).on_hover_text(&toolbar.here).clicked() {
                 app.start_show(crate::present::From::CurrentShot);
             }
         }
@@ -273,7 +262,7 @@ pub fn status_bar(app: &mut LythosApp, ui: &mut Ui) {
         let kb = d.archive().total_bytes() as f64 / 1_048_576.0;
         let unsaved = if let Some(elapsed) = app.session.save_elapsed(d.uid) {
             if elapsed.as_secs() >= 30 { " · still saving, waiting for disk" } else { " · saving…" }
-        } else if d.is_dirty() || app.has_unsaved_draft() {
+        } else if app.is_dirty() {
             " · unsaved"
         } else {
             ""

@@ -46,8 +46,7 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
                 app.run("file.save_as", json!({ "path": out }));
             }
             eprintln!("[chat] finished after {:.0} s", t - 6.0);
-            app.quit_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            app.docs.confirm_quit(ctx);
             run.step = 99;
         }
         _ => {}

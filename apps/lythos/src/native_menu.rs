@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 use egui::{Event, Key, Modifiers};
 use lythos_ui::LythosApp;
-use lythos_ui::menu::{ABOUT, Does, Entry, MENUS, QUIT, SETTINGS};
+use lythos_ui::menu::{ABOUT, Entry, MENUS, QUIT, SETTINGS, replay_key, shortcut};
 use muda::accelerator::Accelerator;
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
@@ -18,28 +18,30 @@ pub struct NativeMenu {
     used: bool,
 }
 
-fn accelerator(shortcut: &str) -> Option<Accelerator> {
-    if shortcut.is_empty() { None } else { shortcut.parse().ok() }
+fn item(id: &str, label: &str) -> MenuItem {
+    let accelerator = shortcut(id).and_then(|key| key.parse::<Accelerator>().ok());
+    MenuItem::with_id(id, label, true, accelerator)
 }
 
-fn item(id: &str, label: &str, shortcut: &str) -> MenuItem {
-    MenuItem::with_id(id, label, true, accelerator(shortcut))
-}
-
-fn fill(into: &Submenu, entries: &[Entry], path: &str, recent: &[(String, String)]) -> muda::Result<()> {
+fn fill(into: &Submenu, entries: &[Entry], recent: &[(String, String)]) -> muda::Result<()> {
     for entry in entries {
-        match entry {
-            Entry::Item(label, shortcut, _) => into.append(&item(&format!("{path}/{label}"), label, shortcut))?,
+        match *entry {
+            Entry::Command(id) => {
+                if let Some(spec) = lythos_engine::find_command(id) {
+                    into.append(&item(id, spec.label))?;
+                }
+            }
+            Entry::Item(id, label) => into.append(&item(id, label))?,
             Entry::Menu(label, children) => {
-                let menu = Submenu::new(*label, true);
-                fill(&menu, children, &format!("{path}/{label}"), recent)?;
+                let menu = Submenu::new(label, true);
+                fill(&menu, children, recent)?;
                 into.append(&menu)?;
             }
             Entry::Line => into.append(&PredefinedMenuItem::separator())?,
             Entry::Recent => {
                 let menu = Submenu::new("Open Recent", !recent.is_empty());
                 for (title, file) in recent {
-                    menu.append(&item(&format!("recent:{file}"), title, ""))?;
+                    menu.append(&item(&format!("recent:{file}"), title))?;
                 }
                 into.append(&menu)?;
             }
@@ -51,9 +53,9 @@ fn fill(into: &Submenu, entries: &[Entry], path: &str, recent: &[(String, String
 fn build(recent: &[(String, String)]) -> muda::Result<Menu> {
     let bar = Menu::new();
     let application = Submenu::new("Lythos", true);
-    application.append(&item(ABOUT, "About Lythos", ""))?;
+    application.append(&item(ABOUT, "About Lythos"))?;
     application.append(&PredefinedMenuItem::separator())?;
-    application.append(&item(SETTINGS, "Settings…", "Cmd+,"))?;
+    application.append(&item(SETTINGS, "Settings…"))?;
     application.append(&PredefinedMenuItem::separator())?;
     application.append(&PredefinedMenuItem::services(None))?;
     application.append(&PredefinedMenuItem::separator())?;
@@ -62,11 +64,11 @@ fn build(recent: &[(String, String)]) -> muda::Result<Menu> {
     application.append(&PredefinedMenuItem::show_all(None))?;
     application.append(&PredefinedMenuItem::separator())?;
     // Our own item, so that unsaved changes are asked about.
-    application.append(&item(QUIT, "Quit Lythos", "Cmd+Q"))?;
+    application.append(&item(QUIT, "Quit Lythos"))?;
     bar.append(&application)?;
     for (label, entries) in MENUS {
         let menu = Submenu::new(*label, true);
-        fill(&menu, entries, label, recent)?;
+        fill(&menu, entries, recent)?;
         bar.append(&menu)?;
     }
     let window = Submenu::new("Window", true);
@@ -78,20 +80,6 @@ fn build(recent: &[(String, String)]) -> muda::Result<Menu> {
     bar.append(&window)?;
     window.set_as_windows_menu_for_nsapp();
     Ok(bar)
-}
-
-fn find(id: &str) -> Option<Does> {
-    fn look(entries: &[Entry], rest: &str) -> Option<Does> {
-        entries.iter().find_map(|entry| match entry {
-            Entry::Item(label, _, does) if *label == rest => Some(*does),
-            Entry::Menu(label, children) => {
-                rest.strip_prefix(label).and_then(|r| r.strip_prefix('/')).and_then(|r| look(children, r))
-            }
-            _ => None,
-        })
-    }
-    let (top, rest) = id.split_once('/')?;
-    MENUS.iter().find(|(label, _)| *label == top).and_then(|(_, entries)| look(entries, rest))
 }
 
 fn press(key: Key, modifiers: Modifiers) -> Event {
@@ -123,34 +111,31 @@ impl NativeMenu {
         }
     }
 
-    pub fn choose(&mut self, id: &str, raw: &mut egui::RawInput) {
-        self.used = true;
-        match find(id) {
-            Some(Does::Press(modifiers, key)) => raw.events.push(press(key, modifiers)),
-            Some(Does::Cut) => raw.events.push(Event::Cut),
-            Some(Does::Copy) => raw.events.push(Event::Copy),
-            Some(Does::Paste) => {
-                let text = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).unwrap_or_default();
-                // The key press first: it is how a picture on the clipboard gets pasted.
-                raw.events.push(press(Key::V, Modifiers::COMMAND));
-                if !text.is_empty() {
-                    raw.events.push(Event::Paste(text));
-                }
-            }
-            Some(Does::Run(action)) => self.pending.push(action.to_owned()),
-            None => self.pending.push(id.to_owned()),
-        }
-    }
-
     pub fn input(&mut self, raw: &mut egui::RawInput) {
-        for id in self.chosen.try_iter().collect::<Vec<_>>() {
-            self.choose(&id, raw);
+        for id in self.chosen.try_iter() {
+            self.used = true;
+            match id.as_str() {
+                "edit.cut" => raw.events.push(Event::Cut),
+                "edit.copy" => raw.events.push(Event::Copy),
+                "edit.paste" => {
+                    let text =
+                        arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).unwrap_or_default();
+                    raw.events.push(press(Key::V, Modifiers::COMMAND));
+                    if !text.is_empty() {
+                        raw.events.push(Event::Paste(text));
+                    }
+                }
+                _ => match replay_key(&id) {
+                    Some(key) => raw.events.push(press(key.logical_key, key.modifiers)),
+                    None => self.pending.push(id),
+                },
+            }
         }
     }
 
     pub fn act(&mut self, app: &mut LythosApp, ctx: &egui::Context) {
         if std::mem::take(&mut self.used) {
-            app.menu_opened();
+            app.palette = None;
         }
         for action in self.pending.drain(..) {
             app.menu_action(ctx, &action);
@@ -163,21 +148,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_system_accepts_every_shortcut_and_every_entry_is_found() {
-        fn walk(entries: &[Entry], path: &str) {
+    fn the_system_accepts_every_shortcut() {
+        fn walk(entries: &[Entry]) {
             for entry in entries {
-                match entry {
-                    Entry::Item(label, shortcut, does) => {
-                        assert!(shortcut.is_empty() || accelerator(shortcut).is_some(), "{shortcut}");
-                        assert_eq!(find(&format!("{path}/{label}")), Some(*does), "{path}/{label}");
+                match *entry {
+                    Entry::Command(id) | Entry::Item(id, _) => {
+                        if let Some(key) = shortcut(id) {
+                            assert!(key.parse::<Accelerator>().is_ok(), "{key}");
+                        }
                     }
-                    Entry::Menu(label, children) => walk(children, &format!("{path}/{label}")),
+                    Entry::Menu(_, children) => walk(children),
                     Entry::Line | Entry::Recent => {}
                 }
             }
         }
-        for (label, entries) in MENUS {
-            walk(entries, label);
+        for (_, entries) in MENUS {
+            walk(entries);
         }
     }
 }

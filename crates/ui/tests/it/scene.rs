@@ -123,9 +123,10 @@ fn text_drawn_by_the_page_in_a_plot_is_editable_from_the_inset() {
 fn the_code_panel_keeps_its_width_from_frame_to_frame() {
     let mut app = super::app_with_deck();
     app.ui.code_open = true;
-    app.ui.code.member = "index.html".into();
-    app.ui.code.loaded = "<p>x</p>".into();
-    app.ui.code.buf = "<p>x</p>".into();
+    let draft = app.code_draft().unwrap();
+    draft.member = "index.html".into();
+    draft.loaded = "<p>x</p>".into();
+    draft.buf = "<p>x</p>".into();
     let mut h = super::harness(app);
     h.run();
     let x0 = h.get_by_label("Next").rect().min.x;
@@ -141,10 +142,10 @@ fn the_code_panel_keeps_its_width_from_frame_to_frame() {
 fn the_code_panel_find_and_replace_rows_are_one_line_high_and_leave_the_editor_its_room() {
     let mut app = super::app_with_deck();
     app.ui.code_open = true;
-    app.ui.code.member = "index.html".into();
+    app.code_draft().unwrap().member = "index.html".into();
     let text = "<p>x</p>\n".repeat(80);
-    app.ui.code.loaded = text.clone();
-    app.ui.code.buf = text;
+    app.code_draft().unwrap().loaded = text.clone();
+    app.code_draft().unwrap().buf = text;
     let mut h = super::harness(app);
     h.run();
     for _ in 0..4 {
@@ -306,15 +307,15 @@ fn panels_do_not_make_frames_slow() {
             "code panel, 300 KB script",
             Box::new(|a: &mut LythosApp| {
                 a.ui.code_open = true;
-                a.ui.code.member = "app.js".into();
+                a.code_draft().unwrap().member = "app.js".into();
                 let t = a
                     .session
                     .active()
                     .and_then(|d| d.archive().get("app.js"))
                     .map(|e| String::from_utf8_lossy(&e.bytes[..300_000]).into_owned())
                     .unwrap_or_default();
-                a.ui.code.loaded = t.clone();
-                a.ui.code.buf = t;
+                a.code_draft().unwrap().loaded = t.clone();
+                a.code_draft().unwrap().buf = t;
             }),
         ),
         (
@@ -397,9 +398,10 @@ fn any_window_size_with_every_panel_open_draws_without_panicking_or_crawling() {
         app.ui.elements_open = true;
         app.ui.chat_open = true;
         app.ui.code_open = true;
-        app.ui.code.member = "app.js".into();
-        app.ui.code.buf = "const a = 1;\n".repeat(2000);
-        app.ui.code.loaded = app.ui.code.buf.clone();
+        let draft = app.code_draft().unwrap();
+        draft.member = "app.js".into();
+        draft.buf = "const a = 1;\n".repeat(2000);
+        draft.loaded = draft.buf.clone();
         app.ui.pane_hidden = false;
         let mut h = super::harness(app);
         for (w, hgt) in sizes {
@@ -480,8 +482,8 @@ fn clicking_every_button_on_every_tab_never_panics_or_stalls() {
             }
             h.key_press(egui::Key::Escape);
             h.run();
-            if h.state().dialog.is_some() {
-                h.state_mut().dialog = None;
+            if h.state().docs.dialog.is_some() {
+                h.state_mut().docs.dialog = None;
             }
         }
     }
@@ -545,10 +547,10 @@ fn messages_written_while_chat_works_queue_and_stop_hands_them_back() {
 fn a_large_idle_script_can_receive_keyboard_focus_and_edits() {
     let mut app = super::app_with_deck();
     app.ui.code_open = true;
-    app.ui.code.member = "app.js".into();
+    app.code_draft().unwrap().member = "app.js".into();
     let source = "// editable source line\n".repeat(11_000);
-    app.ui.code.loaded = source.clone();
-    app.ui.code.buf = source;
+    app.code_draft().unwrap().loaded = source.clone();
+    app.code_draft().unwrap().buf = source;
     let mut h = super::harness(app);
     h.run();
     let role = egui::accesskit::Role::MultilineTextInput;
@@ -557,6 +559,7 @@ fn a_large_idle_script_can_receive_keyboard_focus_and_edits() {
     h.get_by_role_and_label(role, "Code").type_text("inserted text");
     h.step();
     h.step();
-    assert!(h.state().ui.code.buf.contains("inserted text"));
-    assert!(!h.state().ui.code.loaded.contains("inserted text"));
+    let draft = h.state_mut().code_draft().unwrap();
+    assert!(draft.buf.contains("inserted text"));
+    assert!(!draft.loaded.contains("inserted text"));
 }

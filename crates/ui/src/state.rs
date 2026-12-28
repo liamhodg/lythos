@@ -16,30 +16,12 @@ pub enum Strip {
 
 pub const TABS: [&str; 7] = ["File", "Home", "Insert", "Design", "Scene", "Slide Show", "View"];
 
-#[derive(Clone, Debug, Default)]
-pub struct CodeDraft {
-    pub member: String,
-    pub loaded: String,
-    pub buf: String,
-    /// Byte offset where the next search starts.
-    pub pos: usize,
-}
-
-impl CodeDraft {
-    pub(crate) fn is_dirty(&self) -> bool {
-        self.buf != self.loaded
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct UiState {
     pub brightness: Brightness,
     pub text_colour: Option<String>,
     pub tab: &'static str,
-    /// The slides picked in a list, by their first shot's key, and where a range started.
-    pub picks: Vec<String>,
-    pub pick_anchor: Option<String>,
-    pub pane_focus: bool,
+    pub(crate) picks: crate::picks::SlidePicks,
     pub view: ViewMode,
     pub strip: Strip,
     pub show_thumbs: bool,
@@ -73,10 +55,6 @@ pub struct UiState {
     pub elements_open: bool,
     pub code_open: bool,
     pub chat_open: bool,
-    pub code: CodeDraft,
-    pub code_find: String,
-    pub code_repl: String,
-    pub code_case: bool,
     pub link: Option<String>,
 }
 
@@ -109,9 +87,7 @@ impl Default for UiState {
             text_colour: None,
             brightness: Brightness::Light,
             tab: "Home",
-            picks: Vec::new(),
-            pick_anchor: None,
-            pane_focus: false,
+            picks: Default::default(),
             view: ViewMode::Normal,
             strip: Strip::Timeline,
             show_thumbs: true,
@@ -142,10 +118,6 @@ impl Default for UiState {
             elements_open: false,
             code_open: false,
             chat_open: false,
-            code: Default::default(),
-            code_find: String::new(),
-            code_repl: String::new(),
-            code_case: false,
             link: None,
         }
     }

@@ -56,7 +56,22 @@ pub(crate) struct DeferredCommand {
 }
 
 impl LythosApp {
-    fn can_offer(&self, spec: &CommandSpec) -> bool {
+    // Text and equations commit before a transition. Code stays private until Apply.
+    pub(crate) fn commit_drafts(&mut self) -> bool {
+        self.commit_burst() && self.commit_equation()
+    }
+
+    pub(crate) fn document_dirty(&self, doc: &lythos_engine::DocState) -> bool {
+        doc.is_dirty() || self.code.dirty(doc)
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.edit.has_unsaved_draft()
+            || self.eq.has_draft()
+            || self.session.active().is_some_and(|d| self.document_dirty(d))
+    }
+
+    pub(crate) fn can_offer(&self, spec: &CommandSpec) -> bool {
         Intent::for_command(spec.id).allowed(self.edits_locked()) && spec.check_enabled(&self.session).is_ok()
     }
 
@@ -88,6 +103,7 @@ impl LythosApp {
         match intent {
             Intent::History if self.edit.is_active() => self.finish_edit(),
             Intent::Navigate => self.scene.cancel_frame(),
+            Intent::Save => self.stash_thumbs(),
             Intent::Close => return self.ready_to_close(),
             _ => {}
         }
@@ -121,9 +137,6 @@ impl LythosApp {
         let intent = Intent::for_command(id);
         if !self.prepare_command(intent) {
             return None;
-        }
-        if intent == Intent::Save {
-            self.stash_thumbs();
         }
         match run(&mut self.session) {
             Ok(v) => {
@@ -276,7 +289,7 @@ impl LythosApp {
 
     pub fn global_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers as M};
-        if self.dialog.is_some() || self.docs.save_error.is_some() {
+        if self.docs.dialog.is_some() || self.docs.save_error.is_some() {
             return;
         }
         if self.palette.is_some() {
@@ -285,7 +298,7 @@ impl LythosApp {
             }
             return;
         }
-        let pressed = |ctx: &egui::Context, m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        let pressed = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         if let Some(mut pending) = self.docs.deferred.take()
             && self.session.active().is_some_and(|d| d.uid == pending.uid)
         {
@@ -297,23 +310,16 @@ impl LythosApp {
                 ctx.request_repaint();
             }
         }
-        if pressed(ctx, M::COMMAND, Key::Slash) {
+        // Deferred file commands still advance on frames without keyboard input.
+        if !ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))) {
+            return;
+        }
+        let triggered =
+            |id: &str| crate::menu::binding(id).is_some_and(|key| ctx.input_mut(|i| i.consume_shortcut(&key)));
+        if triggered("command.search") {
             self.palette = Some(String::new());
         }
-        let file_command = if pressed(ctx, M::COMMAND | M::SHIFT, Key::S) {
-            Some("file.save_as")
-        } else if pressed(ctx, M::COMMAND, Key::S) {
-            Some("file.save")
-        } else if pressed(ctx, M::COMMAND, Key::W) {
-            Some("file.close")
-        } else if pressed(ctx, M::COMMAND, Key::N) {
-            Some("file.new")
-        } else if pressed(ctx, M::COMMAND, Key::O) {
-            Some("file.open")
-        } else {
-            None
-        };
-        if let Some(id) = file_command {
+        if let Some(id) = crate::menu::FILE_SHORTCUTS.into_iter().find(|id| triggered(id)) {
             if let Some(focus) = ctx.memory(|m| m.focused())
                 && let Some(doc) = self.session.active()
             {
@@ -331,16 +337,16 @@ impl LythosApp {
         let typing = self.edit.is_active() || ctx.egui_wants_keyboard_input();
         let selected = self.session.active().is_none_or(|d| !d.selection.targets.is_empty());
         if !typing && !selected && !self.presenting() && !self.scene.camera && !self.list_has_keys(ctx) {
-            if pressed(ctx, M::NONE, Key::ArrowRight) || pressed(ctx, M::NONE, Key::ArrowDown) {
+            if pressed(M::NONE, Key::ArrowRight) || pressed(M::NONE, Key::ArrowDown) {
                 self.step_slide(1);
-            } else if pressed(ctx, M::NONE, Key::ArrowLeft) || pressed(ctx, M::NONE, Key::ArrowUp) {
+            } else if pressed(M::NONE, Key::ArrowLeft) || pressed(M::NONE, Key::ArrowUp) {
                 self.step_slide(-1);
             }
         }
         if !typing {
-            if pressed(ctx, M::COMMAND | M::SHIFT, Key::Z) || pressed(ctx, M::COMMAND, Key::Y) {
+            if triggered("edit.redo") || pressed(M::COMMAND, Key::Y) {
                 self.run_command("edit.redo");
-            } else if pressed(ctx, M::COMMAND, Key::Z) {
+            } else if triggered("edit.undo") {
                 self.run_command("edit.undo");
             }
         }

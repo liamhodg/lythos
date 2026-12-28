@@ -101,8 +101,7 @@ pub(super) fn savecheck(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
         4 if t > run.mark + 1.0 => {
             if !app.request_save(false) {
                 eprintln!("[savecheck] did not start: {:?}", app.docs.save_error);
-                app.quit_confirmed = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                app.docs.confirm_quit(ctx);
                 return;
             }
             run.step = 5;
@@ -130,8 +129,7 @@ pub(super) fn savecheck(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
             })
             .unwrap_or_default();
             eprintln!("[savecheck] stray temp files: {strays:?}");
-            app.quit_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            app.docs.confirm_quit(ctx);
             run.step = 6;
         }
         _ => {}

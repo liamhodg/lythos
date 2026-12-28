@@ -140,8 +140,8 @@ impl Session {
         Ok(target)
     }
 
-    fn prepare_save(&mut self, request: &SaveRequest) -> Result<Plan> {
-        let d = self.doc()?;
+    fn prepare_save(&mut self, uid: u64, request: &SaveRequest) -> Result<Plan> {
+        let d = self.document(uid).ok_or(EngineError::Stale)?;
         let path = request
             .path
             .as_ref()
@@ -171,7 +171,7 @@ impl Session {
                 return Err(EngineError::DestinationExists(path));
             }
         }
-        let d = self.doc_mut()?;
+        let d = self.document_mut(uid).ok_or(EngineError::Stale)?;
         d.sync_models()?;
         let mut archive = d.archive.clone();
         if d.is_dirty() {
@@ -212,7 +212,7 @@ impl Session {
     }
 
     pub(crate) fn save_now(&mut self, request: &SaveRequest) -> Result<Value> {
-        let written = self.prepare_save(request)?.write()?;
+        let written = self.prepare_save(self.doc()?.uid, request)?.write()?;
         self.acknowledge(written)
     }
 
@@ -231,17 +231,18 @@ impl Session {
     /// Schedule a verified write. A second write to this document or destination
     /// is refused until the first receipt has been collected.
     pub fn start_save(&mut self, request: SaveRequest) -> Result<SaveId> {
-        self.start_save_with_notify(request, || {})
+        self.start_save_for(self.doc()?.uid, request, || {})
     }
 
-    pub fn start_save_with_notify(
+    /// Save All can snapshot a background deck without activating it.
+    pub fn start_save_for(
         &mut self,
+        uid: u64,
         request: SaveRequest,
         notify: impl FnOnce() + Send + 'static,
     ) -> Result<SaveId> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        self.enabled_command(request.id())?;
-        let plan = self.prepare_save(&request)?;
+        let plan = self.prepare_save(uid, &request)?;
         let context = plan.context;
         let target = plan.target.clone();
         let id = SaveId(NEXT.fetch_add(1, Ordering::Relaxed));
@@ -319,7 +320,7 @@ mod tests {
         let (release, wait) = mpsc::channel();
         let timeout = Duration::from_secs(10);
         let id = session
-            .start_save_with_notify(request, move || {
+            .start_save_for(session.doc().unwrap().uid, request, move || {
                 notify.send(()).unwrap();
                 let _ = wait.recv_timeout(timeout);
             })
@@ -361,7 +362,10 @@ mod tests {
             }
             let mut s = edited();
             let plan = s
-                .prepare_save(&SaveRequest { path: Some(file.to_string_lossy().into_owned()), overwrite: true })
+                .prepare_save(
+                    s.doc().unwrap().uid,
+                    &SaveRequest { path: Some(file.to_string_lossy().into_owned()), overwrite: true },
+                )
                 .unwrap();
             let result = plan.write_in_scope(|| std::fs::write(&file, b"external change").unwrap());
             assert!(matches!(result, Err(EngineError::DiskConflict)));
@@ -427,7 +431,7 @@ mod tests {
         let mut s = edited();
         let permitted = inside.path().join("save.lys");
         let request = SaveRequest::save_as(permitted.to_string_lossy().into_owned());
-        let plan = file_access::confine(Some(&roots), || s.prepare_save(&request)).unwrap();
+        let plan = file_access::confine(Some(&roots), || s.prepare_save(s.doc().unwrap().uid, &request)).unwrap();
         let denied = outside.path().join("denied.lys");
         let scope = plan.scope.clone();
         let path = denied.clone();

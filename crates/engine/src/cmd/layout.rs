@@ -724,6 +724,10 @@ fn insert_member(s: &mut Session, p: &Value, member: &str) -> Result<Value> {
     Ok(json!({ "slide": slide, "block": out, "member": member }))
 }
 
+pub fn large_picture(bytes: usize, size: Option<(u32, u32)>) -> bool {
+    bytes > 20 << 20 || size.is_some_and(|(w, h)| w > 8000 || h > 8000)
+}
+
 fn insert_picture(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(member) = optional::<&str>(p, "member", "insert.picture")? {
         return insert_member(s, p, member);
@@ -733,7 +737,7 @@ fn insert_picture(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| bad("insert.picture", "this is not a PNG, JPEG, GIF or WebP picture"))?;
     let size = lythos_model::image_size(&bytes);
     let as_is = optional(p, "as_is", "insert.picture")?.unwrap_or(false);
-    if !as_is && (bytes.len() > 20 << 20 || size.is_some_and(|(w, h)| w > 8000 || h > 8000)) {
+    if !as_is && large_picture(bytes.len(), size) {
         return Err(bad(
             "insert.picture",
             "the picture is over 20 MB or 8000 px; shrink it first, or pass `as_is: true` to insert it anyway",

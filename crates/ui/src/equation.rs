@@ -169,10 +169,12 @@ impl EqState {
         self.chat_result.take_if(|(_, r)| r.id == id).map(Some).ok_or("Equation request expired or superseded.")
     }
 
+    fn draft(&self) -> Option<&Latex> {
+        self.latex.as_ref().filter(|l| !l.converting && l.source != l.committed)
+    }
+
     pub(crate) fn has_draft(&self) -> bool {
-        self.content_job.is_some()
-            || self.macro_job.is_some()
-            || self.latex.as_ref().is_some_and(|l| !l.converting && l.source != l.committed)
+        self.content_job.is_some() || self.macro_job.is_some() || self.draft().is_some()
     }
 
     fn cancel_content(&mut self) {
@@ -260,15 +262,10 @@ impl LythosApp {
         Some(id)
     }
 
-    // Save, tab switch, export, history and staged file application all require
-    // the currently visible source. Pending KaTeX can never acknowledge a save.
-    pub(crate) fn commit_drafts(&mut self) -> bool {
-        if !self.commit_burst() {
-            return false;
-        }
+    pub(crate) fn commit_equation(&mut self) -> bool {
         if self.eq.content_job.is_some()
             || self.eq.macro_job.is_some()
-            || self.eq.latex.as_ref().is_some_and(|l| !l.converting && l.source != l.committed && !l.settled())
+            || self.eq.draft().is_some_and(|l| !l.settled())
         {
             let msg = "Waiting for equations to finish typesetting. Try again when the preview is ready.";
             self.toast = Some(Toast::info(msg));
@@ -281,7 +278,7 @@ impl LythosApp {
     }
 
     fn keep_equation_source(&mut self) -> bool {
-        let Some(l) = self.eq.latex.as_ref().filter(|l| !l.converting && l.source != l.committed) else {
+        let Some(l) = self.eq.draft() else {
             return true;
         };
         let edit = TexEdit {
@@ -419,6 +416,10 @@ impl LythosApp {
                 self.reject_tex(id, p.job, reason);
             }
         }
+        self.request_preview();
+    }
+
+    fn request_preview(&mut self) {
         let Some(l) = self.eq.latex.as_ref() else { return };
         if l.in_flight.is_some() || l.source == l.sent {
             return;

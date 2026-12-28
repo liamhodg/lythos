@@ -1,166 +1,198 @@
-use egui::{Key, Modifiers};
+use egui::{Key, KeyboardShortcut, Modifiers};
 use serde_json::json;
 
 use crate::app::LythosApp;
 use crate::backstage::Page;
 use crate::state::{Strip, ViewMode};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Does {
-    Press(Modifiers, Key),
-    Cut,
-    Copy,
-    Paste,
-    Run(&'static str),
-}
-
+/// The command registry supplies labels and accelerators. Items override the
+/// label for the desktop menu or name an action local to the editor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Entry {
-    /// Label, shortcut as the system writes it ("" for none), effect.
-    Item(&'static str, &'static str, Does),
+    Command(&'static str),
+    Item(&'static str, &'static str),
     Menu(&'static str, &'static [Entry]),
     Line,
-    /// The decks opened lately; the host fills it.
     Recent,
 }
 
-use Does::{Press, Run};
-use Entry::{Item, Line, Menu, Recent};
+use Entry::{Command, Item, Line, Menu, Recent};
 
-const CMD: Modifiers = Modifiers::COMMAND;
-const CMD_SHIFT: Modifiers = Modifiers { alt: false, ctrl: false, shift: true, mac_cmd: false, command: true };
+pub fn shortcut(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "page.settings" => "Cmd+,",
+        "quit" => "Cmd+Q",
+        "page.export" => "Cmd+Shift+E",
+        "command.search" => "Cmd+/",
+        "list.bullets" => "Cmd+Shift+8",
+        "list.numbers" => "Cmd+Shift+7",
+        "align.left" => "Cmd+Shift+L",
+        "align.center" => "Cmd+Shift+C",
+        "align.right" => "Cmd+Shift+R",
+        "view.normal" => "Cmd+1",
+        "view.sorter" => "Cmd+2",
+        "show.chat" => "Cmd+Shift+A",
+        "zoom.in" => "Cmd+=",
+        "zoom.out" => "Cmd+-",
+        "zoom.fit" => "Cmd+0",
+        "present.first" => "F5",
+        "present.here" => "Shift+F5",
+        _ => return lythos_engine::find_command(id)?.shortcut,
+    })
+}
+
+// Match Save As before egui can consume it as Save.
+pub(crate) const FILE_SHORTCUTS: [&str; 5] = ["file.save_as", "file.save", "file.close", "file.new", "file.open"];
+
+pub(crate) fn binding(id: &str) -> Option<KeyboardShortcut> {
+    let text = shortcut(id)?;
+    let (mods, key) = match text.rsplit_once('+') {
+        Some(("Cmd+Shift", key)) => (Modifiers::COMMAND | Modifiers::SHIFT, key),
+        Some(("Cmd", key)) => (Modifiers::COMMAND, key),
+        Some(("Shift", key)) => (Modifiers::SHIFT, key),
+        None => (Modifiers::NONE, text),
+        _ => return None,
+    };
+    Some(KeyboardShortcut::new(mods, Key::from_name(key)?))
+}
+
+/// macOS intercepts accelerators before egui. Replay editing keys so the
+/// focused field, slide list or stage gets the same event as a physical key.
+pub fn replay_key(id: &str) -> Option<KeyboardShortcut> {
+    match id {
+        "edit.delete" => Some(KeyboardShortcut::new(Modifiers::NONE, Key::Backspace)),
+        "command.search" | "format.maths" | "edit.duplicate" | "edit.select_all" | "edit.undo" | "edit.redo" => {
+            binding(id)
+        }
+        _ if FILE_SHORTCUTS.contains(&id) => binding(id),
+        _ => None,
+    }
+}
 
 const FILE: &[Entry] = &[
-    Item("New", "Cmd+N", Press(CMD, Key::N)),
-    Item("Open…", "Cmd+O", Press(CMD, Key::O)),
-    Item("Close", "Cmd+W", Press(CMD, Key::W)),
+    Command("file.new"),
+    Item("file.open", "Open…"),
+    Command("file.close"),
     Recent,
     Line,
-    Item("Save", "Cmd+S", Press(CMD, Key::S)),
-    Item("Save As…", "Cmd+Shift+S", Press(CMD_SHIFT, Key::S)),
+    Command("file.save"),
+    Item("file.save_as", "Save As…"),
     Line,
-    Item("Import…", "", Run("import")),
-    Item("Export…", "Cmd+Shift+E", Run("page.export")),
-    Item("Export Folder…", "", Run("export.folder")),
-    Item("Add Font File…", "", Run("font.add")),
+    Item("import", "Import…"),
+    Item("page.export", "Export…"),
+    Item("export.folder", "Export Folder…"),
+    Item("font.add", "Add Font File…"),
     Line,
-    Item("Deck Info", "", Run("page.info")),
+    Item("page.info", "Deck Info"),
 ];
 
 const EDIT: &[Entry] = &[
-    Item("Undo", "Cmd+Z", Press(CMD, Key::Z)),
-    Item("Redo", "Cmd+Shift+Z", Press(CMD_SHIFT, Key::Z)),
+    Command("edit.undo"),
+    Command("edit.redo"),
     Line,
-    Item("Cut", "Cmd+X", Does::Cut),
-    Item("Copy", "Cmd+C", Does::Copy),
-    Item("Paste", "Cmd+V", Does::Paste),
-    Item("Duplicate", "Cmd+D", Press(CMD, Key::D)),
-    Item("Delete", "", Press(Modifiers::NONE, Key::Backspace)),
-    Item("Select All", "Cmd+A", Press(CMD, Key::A)),
+    Command("edit.cut"),
+    Command("edit.copy"),
+    Command("edit.paste"),
+    Command("edit.duplicate"),
+    Item("edit.delete", "Delete"),
+    Command("edit.select_all"),
     Line,
-    Item("Find a Command…", "Cmd+/", Press(CMD, Key::Slash)),
+    Item("command.search", "Find a Command…"),
 ];
 
 const LAYOUT: &[Entry] = &[
-    Item("Title Slide", "", Run("layout.title")),
-    Item("Title and Text", "", Run("layout.content")),
-    Item("Two Columns", "", Run("layout.columns")),
-    Item("Section Header", "", Run("layout.section")),
-    Item("Centred Text", "", Run("layout.centred")),
-    Item("Title Only", "", Run("layout.title-only")),
-    Item("Blank", "", Run("layout.blank")),
+    Item("layout.title", "Title Slide"),
+    Item("layout.content", "Title and Text"),
+    Item("layout.columns", "Two Columns"),
+    Item("layout.section", "Section Header"),
+    Item("layout.centred", "Centred Text"),
+    Item("layout.title-only", "Title Only"),
+    Item("layout.blank", "Blank"),
 ];
 
 const INSERT: &[Entry] = &[
-    Item("New Slide", "Cmd+Shift+N", Run("shot.new")),
+    Item("shot.new", "New Slide"),
     Menu("New Slide with Layout", LAYOUT),
-    Item("Continue This Card", "", Run("shot.continue")),
-    Item("Duplicate Slide", "", Run("shot.duplicate")),
-    Item("Section Name…", "", Run("section")),
+    Item("shot.continue", "Continue This Card"),
+    Item("shot.duplicate", "Duplicate Slide"),
+    Item("section", "Section Name…"),
     Line,
-    Item("Text Box", "", Run("insert.text")),
-    Item("Equation", "Cmd+Shift+M", Run("insert.equation")),
-    Item("Picture…", "", Run("insert.picture")),
-    Item("Box from This Deck…", "", Run("insert.box")),
-    Item("3D Label", "", Run("insert.label")),
-    Item("Link…", "Cmd+K", Run("insert.link")),
+    Item("insert.text", "Text Box"),
+    Command("insert.equation"),
+    Item("insert.picture", "Picture…"),
+    Item("insert.box", "Box from This Deck…"),
+    Item("insert.label", "3D Label"),
+    Item("insert.link", "Link…"),
 ];
 
-const STYLE: &[Entry] = &[
-    Item("Tag", "", Run("kind.tag")),
-    Item("Title", "", Run("kind.title")),
-    Item("Paragraph", "", Run("kind.text")),
-];
+const STYLE: &[Entry] = &[Item("kind.tag", "Tag"), Item("kind.title", "Title"), Item("kind.text", "Paragraph")];
 
 const FORMAT: &[Entry] = &[
-    Item("Bold", "Cmd+B", Run("format.bold")),
-    Item("Italic", "Cmd+I", Run("format.italic")),
-    Item("Underline", "Cmd+U", Run("format.underline")),
-    Item("Strikethrough", "Cmd+Shift+X", Run("format.strike")),
-    Item("Superscript", "", Run("format.sup")),
-    Item("Subscript", "", Run("format.sub")),
-    Item("Inline Maths", "Cmd+M", Press(CMD, Key::M)),
+    Command("format.bold"),
+    Command("format.italic"),
+    Command("format.underline"),
+    Command("format.strike"),
+    Command("format.sup"),
+    Command("format.sub"),
+    Command("format.maths"),
     Line,
-    Item("Bigger", "Cmd+Shift+.", Run("format.grow")),
-    Item("Smaller", "Cmd+Shift+,", Run("format.shrink")),
-    Item("Clear Formatting", "", Run("format.clear")),
+    Item("format.grow", "Bigger"),
+    Item("format.shrink", "Smaller"),
+    Command("format.clear"),
     Line,
-    Item("Bullets", "Cmd+Shift+8", Run("list.bullets")),
-    Item("Numbering", "Cmd+Shift+7", Run("list.numbers")),
+    Item("list.bullets", "Bullets"),
+    Item("list.numbers", "Numbering"),
     Line,
-    Item("Align Left", "Cmd+Shift+L", Run("align.left")),
-    Item("Centre", "Cmd+Shift+C", Run("align.center")),
-    Item("Align Right", "Cmd+Shift+R", Run("align.right")),
-    Item("Balance Lines", "", Run("format.balance")),
+    Item("align.left", "Align Left"),
+    Item("align.center", "Centre"),
+    Item("align.right", "Align Right"),
+    Command("format.balance"),
     Line,
     Menu("Block Style", STYLE),
 ];
 
 const SLIDE: &[Entry] = &[
-    Item("Previous Slide", "", Run("slide.previous")),
-    Item("Next Slide", "", Run("slide.next")),
+    Item("slide.previous", "Previous Slide"),
+    Item("slide.next", "Next Slide"),
     Line,
-    Item("Start On Key", "", Run("start.key")),
-    Item("Start At Once", "", Run("start.once")),
+    Item("start.key", "Start On Key"),
+    Item("start.once", "Start At Once"),
     Line,
-    Item("Hide or Show Slide", "Cmd+Shift+H", Run("shot.hide")),
-    Item("Join Previous Slide", "", Run("shot.join")),
-    Item("Delete Slide", "", Run("shot.delete")),
+    Item("shot.hide", "Hide or Show Slide"),
+    Command("shot.join"),
+    Item("shot.delete", "Delete Slide"),
     Line,
-    Item("Move Camera", "", Run("camera")),
+    Item("camera", "Move Camera"),
 ];
 
-const APPEARANCE: &[Entry] = &[
-    Item("Light", "", Run("theme.light")),
-    Item("Dark", "", Run("theme.dark")),
-    Item("Match System", "", Run("theme.system")),
-];
+const APPEARANCE: &[Entry] =
+    &[Item("theme.light", "Light"), Item("theme.dark", "Dark"), Item("theme.system", "Match System")];
 
 const VIEW: &[Entry] = &[
-    Item("Normal", "Cmd+1", Run("view.normal")),
-    Item("Slide Sorter", "Cmd+2", Run("view.sorter")),
+    Item("view.normal", "Normal"),
+    Item("view.sorter", "Slide Sorter"),
     Line,
-    Item("Thumbnails", "", Run("show.thumbs")),
-    Item("Timeline", "", Run("show.timeline")),
-    Item("Speaker Notes", "", Run("show.notes")),
+    Item("show.thumbs", "Thumbnails"),
+    Item("show.timeline", "Timeline"),
+    Item("show.notes", "Speaker Notes"),
     Line,
-    Item("Format Pane", "", Run("show.format")),
-    Item("3D Elements", "", Run("show.elements")),
-    Item("Code", "", Run("show.code")),
-    Item("Chat", "Cmd+Shift+A", Run("show.chat")),
+    Item("show.format", "Format Pane"),
+    Item("show.elements", "3D Elements"),
+    Item("show.code", "Code"),
+    Item("show.chat", "Chat"),
     Line,
-    Item("Zoom In", "Cmd+=", Run("zoom.in")),
-    Item("Zoom Out", "Cmd+-", Run("zoom.out")),
-    Item("Fit to Window", "Cmd+0", Run("zoom.fit")),
+    Item("zoom.in", "Zoom In"),
+    Item("zoom.out", "Zoom Out"),
+    Item("zoom.fit", "Fit to Window"),
     Line,
     Menu("Appearance", APPEARANCE),
 ];
 
 const SHOW: &[Entry] = &[
-    Item("Present from Beginning", "F5", Run("present.first")),
-    Item("Present from This Slide", "Shift+F5", Run("present.here")),
+    Item("present.first", "Present from Beginning"),
+    Item("present.here", "Present from This Slide"),
     Line,
-    Item("Presenter View", "", Run("presenter")),
+    Item("presenter", "Presenter View"),
 ];
 
 pub const MENUS: &[(&str, &[Entry])] = &[
@@ -186,10 +218,6 @@ impl LythosApp {
     fn open_page(&mut self, page: Page) {
         self.ui.backstage = true;
         self.ui.backstage_page = page;
-    }
-
-    pub fn menu_opened(&mut self) {
-        self.palette = None;
     }
 
     pub fn menu_action(&mut self, ctx: &egui::Context, id: &str) {
@@ -267,27 +295,43 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
+    fn native_editing_keys_follow_the_command_shortcuts() {
+        assert_eq!(replay_key("command.search"), Some(KeyboardShortcut::new(Modifiers::COMMAND, Key::Slash)));
+        assert_eq!(replay_key("file.save"), Some(KeyboardShortcut::new(Modifiers::COMMAND, Key::S)));
+        assert_eq!(
+            replay_key("file.save_as"),
+            Some(KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::S))
+        );
+        assert_eq!(replay_key("edit.delete"), Some(KeyboardShortcut::new(Modifiers::NONE, Key::Backspace)));
+        assert_eq!(replay_key("format.bold"), None);
+    }
+
+    #[test]
     fn no_two_entries_share_a_shortcut_or_a_place() {
-        fn walk(
-            entries: &'static [Entry],
-            path: &str,
-            keys: &mut HashSet<&'static str>,
-            ids: &mut HashSet<String>,
-        ) {
-            for e in entries {
-                match e {
-                    Item(label, key, _) => {
-                        assert!(ids.insert(format!("{path}/{label}")), "{path}/{label} twice");
-                        assert!(key.is_empty() || keys.insert(key), "{key} twice");
+        fn walk(entries: &[Entry], keys: &mut HashSet<&str>, ids: &mut HashSet<&str>) {
+            let mut labels = HashSet::new();
+            for entry in entries {
+                let (id, label) = match *entry {
+                    Command(id) => (id, lythos_engine::find_command(id).unwrap().label),
+                    Item(id, label) => (id, label),
+                    Menu(label, children) => {
+                        assert!(labels.insert(label));
+                        walk(children, keys, ids);
+                        continue;
                     }
-                    Menu(label, children) => walk(children, &format!("{path}/{label}"), keys, ids),
-                    Line | Recent => {}
+                    Line | Recent => continue,
+                };
+                assert!(ids.insert(id), "{id} twice");
+                assert!(labels.insert(label), "{label} twice");
+                if let Some(key) = shortcut(id) {
+                    assert!(binding(id).is_some(), "cannot parse {key} for {id}");
+                    assert!(keys.insert(key), "{key} twice");
                 }
             }
         }
         let (mut keys, mut ids) = (HashSet::new(), HashSet::new());
-        for (label, entries) in MENUS {
-            walk(entries, label, &mut keys, &mut ids);
+        for (_, entries) in MENUS {
+            walk(entries, &mut keys, &mut ids);
         }
     }
 }

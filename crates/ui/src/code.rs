@@ -43,15 +43,42 @@ const KEYWORDS: &[&str] = &[
     "void",
 ];
 
+#[derive(Default)]
+pub struct CodeDraft {
+    pub member: String,
+    pub loaded: String,
+    pub buf: String,
+    /// Byte offset where the next search starts.
+    pos: usize,
+}
+
+impl CodeDraft {
+    fn is_dirty(&self) -> bool {
+        self.buf != self.loaded
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct CodeEditor {
+    drafts: std::collections::HashMap<u64, CodeDraft>,
+    find: String,
+    replacement: String,
+    match_case: bool,
+}
+
+impl CodeEditor {
+    pub(crate) fn retain_open(&mut self, session: &lythos_engine::Session) {
+        self.drafts.retain(|&uid, _| session.document(uid).is_some());
+    }
+
+    pub(crate) fn dirty(&self, doc: &lythos_engine::DocState) -> bool {
+        self.drafts.get(&doc.uid).is_some_and(CodeDraft::is_dirty)
+    }
+}
+
 impl LythosApp {
-    /// Stash an unfinished draft with its own deck. A closed deck releases its buffer.
-    pub(crate) fn switch_code(&mut self, previous: u64, active: Option<u64>) {
-        let drafts = &mut self.docs.code_drafts;
-        drafts.retain(|&uid, _| self.session.document(uid).is_some());
-        if self.session.document(previous).is_some() && !self.ui.code.member.is_empty() {
-            drafts.insert(previous, std::mem::take(&mut self.ui.code));
-        }
-        self.ui.code = active.and_then(|uid| drafts.remove(&uid)).unwrap_or_default();
+    pub fn code_draft(&mut self) -> Option<&mut CodeDraft> {
+        Some(self.code.drafts.entry(self.session.active()?.uid).or_default())
     }
 }
 
@@ -243,21 +270,10 @@ fn drawn(ui: &egui::Ui, text: &str, find: &str, case: bool, lang: Lang, tk: &Tok
 
 pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     use lythos_chrome::{icons::Icon, widgets::small_button};
-    let members: Vec<String> = app
-        .session
-        .active()
-        .map(|d| {
-            d.archive()
-                .iter()
-                .filter(|(k, e)| {
-                    (k.ends_with(".js") || k.ends_with(".css") || *k == "index.html")
-                        && !k.contains("lib/three")
-                        && e.bytes.len() < 400_000
-                })
-                .map(|(k, _)| k.to_owned())
-                .collect()
-        })
-        .unwrap_or_default();
+    let can_apply = !app.edits_locked();
+    let Some(doc) = app.session.active() else { return };
+    let uid = doc.uid;
+    let draft = app.code.drafts.entry(uid).or_default();
     ui.set_max_width(ui.available_width());
     ui.horizontal(|ui| {
         ui.label(RichText::new("Code").font(theme::bold(14.0)).color(tk.text));
@@ -269,203 +285,195 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     });
     ui.add_space(6.0);
     let mut pick: Option<String> = None;
-    let shown =
-        if app.ui.code.member.is_empty() { "Choose a file".to_owned() } else { app.ui.code.member.clone() };
+    let shown = if draft.member.is_empty() { "Choose a file".to_owned() } else { draft.member.clone() };
     let combo = egui::ComboBox::from_id_salt("code-member")
         .width(ui.available_width())
         .selected_text(shown)
         .show_ui(ui, |ui| {
-            for m in &members {
-                if ui.selectable_label(*m == app.ui.code.member, m).clicked() {
-                    pick = Some(m.clone());
+            for (name, entry) in doc.archive().iter() {
+                if (name.ends_with(".js") || name.ends_with(".css") || name == "index.html")
+                    && !name.contains("lib/three")
+                    && entry.bytes.len() < 400_000
+                    && ui.selectable_label(name == draft.member, name).clicked()
+                {
+                    pick = Some(name.to_owned());
                 }
             }
         });
     combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "File"));
-    if pick.is_some() && app.ui.code.is_dirty() {
+    if pick.is_some() && draft.is_dirty() {
         app.toast = Some(crate::toast::Toast::info("Apply or revert the current file before switching files."));
     } else if let Some(m) = pick {
-        let text = app
-            .session
-            .active()
-            .and_then(|d| d.archive().get(&m))
-            .map(|e| String::from_utf8_lossy(&e.bytes).into_owned())
-            .unwrap_or_default();
-        app.ui.code.member = m;
-        app.ui.code.loaded = text.clone();
-        app.ui.code.buf = text;
-        app.ui.code.pos = 0;
+        let text =
+            doc.archive().get(&m).map(|e| String::from_utf8_lossy(&e.bytes).into_owned()).unwrap_or_default();
+        *draft = CodeDraft { member: m, loaded: text.clone(), buf: text, pos: 0 };
     }
-    if app.ui.code.member.is_empty() {
+    if draft.member.is_empty() {
         return;
     }
-    let dirty = app.ui.code.is_dirty();
-    ui.horizontal(|ui| {
-        if ui.add_enabled(dirty && !app.edits_locked(), egui::Button::new("Apply")).clicked()
-            && app.commit_drafts()
-            && let Some(d) = app.session.active()
-        {
-            let member = app.ui.code.member.clone();
-            if d.archive().get(&member).is_none_or(|e| e.bytes.as_ref() != app.ui.code.loaded.as_bytes()) {
-                app.toast = Some(crate::toast::Toast::error(
-                    "This file has changed since you opened it. Copy your edits before reloading it.",
-                ));
-            } else {
-                let op = ArchiveOperation::Replace { member, bytes: app.ui.code.buf.as_bytes().to_vec() };
-                match app.session.execute_archive(d.context(), op) {
-                    Ok(_) => app.ui.code.loaded.clone_from(&app.ui.code.buf),
-                    Err(e) => app.toast = Some(crate::toast::Toast::error(e.to_string())),
-                }
+    let dirty = draft.is_dirty();
+    let apply = ui
+        .horizontal(|ui| {
+            let apply = ui.add_enabled(dirty && can_apply, egui::Button::new("Apply")).clicked();
+            if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
+                draft.buf.clone_from(&draft.loaded);
+            }
+            apply
+        })
+        .inner;
+    if apply
+        && app.commit_drafts()
+        && let Some(doc) = app.session.active()
+    {
+        let draft = app.code.drafts.entry(uid).or_default();
+        if doc.archive().get(&draft.member).is_none_or(|e| e.bytes.as_ref() != draft.loaded.as_bytes()) {
+            app.toast = Some(crate::toast::Toast::error(
+                "This file has changed since you opened it. Copy your edits before reloading it.",
+            ));
+        } else {
+            let op =
+                ArchiveOperation::Replace { member: draft.member.clone(), bytes: draft.buf.as_bytes().to_vec() };
+            match app.session.execute_archive(doc.context(), op) {
+                Ok(_) => draft.loaded.clone_from(&draft.buf),
+                Err(e) => app.toast = Some(crate::toast::Toast::error(e.to_string())),
             }
         }
-        if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
-            app.ui.code.buf = app.ui.code.loaded.clone();
-        }
-    });
+    }
     ui.add_space(4.0);
+    app.code.editor(uid, ui, tk);
+}
 
-    let editor_id =
-        egui::Id::unique("lythos-code-editor").with((app.session.active().map(|d| d.uid), &app.ui.code.member));
-    let lang = lang_of(&app.ui.code.member);
-    let ms = drawn(ui, &app.ui.code.buf, &app.ui.code_find, app.ui.code_case, lang, tk).matches.clone();
-    let go_next = std::cell::Cell::new(false);
-    let replace_one = std::cell::Cell::new(false);
-    let replace_every = std::cell::Cell::new(false);
-    let dim = tk.text_dim;
-    let small = |t: &str| RichText::new(t.to_owned()).font(theme::font(12.0)).color(dim);
-    egui::Sides::new().show(
-        ui,
-        |ui| {
-            let lid = ui.label(small("Find")).id;
-            let r = ui
-                .add(
-                    egui::TextEdit::singleline(&mut app.ui.code_find)
+impl CodeEditor {
+    fn editor(&mut self, uid: u64, ui: &mut egui::Ui, tk: &Tokens) {
+        let draft = self.drafts.entry(uid).or_default();
+        let editor_id = egui::Id::unique("lythos-code-editor").with((uid, &draft.member));
+        let lang = lang_of(&draft.member);
+        let ms = &drawn(ui, &draft.buf, &self.find, self.match_case, lang, tk).matches;
+        let dim = tk.text_dim;
+        let small = |t: &str| RichText::new(t.to_owned()).font(theme::font(12.0)).color(dim);
+        let (enter, next) = egui::Sides::new().show(
+            ui,
+            |ui| {
+                let lid = ui.label(small("Find")).id;
+                let r = ui
+                    .add(egui::TextEdit::singleline(&mut self.find).desired_width(ui.available_width().max(40.0)))
+                    .labelled_by(lid);
+                if r.changed() {
+                    draft.pos = 0;
+                }
+                r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            },
+            |ui| {
+                let next = ui.add_enabled(!ms.is_empty(), egui::Button::new("Next")).clicked();
+                ui.label(small(&format!("{} found", ms.len())));
+                next
+            },
+        );
+        let (_, (replace_every, replace_one)) = egui::Sides::new().show(
+            ui,
+            |ui| {
+                let lid = ui.label(small("Replace")).id;
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.replacement)
                         .desired_width(ui.available_width().max(40.0)),
                 )
                 .labelled_by(lid);
-            if r.changed() {
-                app.ui.code.pos = 0;
-            }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                go_next.set(true);
-            }
-        },
-        |ui| {
-            if ui.add_enabled(!ms.is_empty(), egui::Button::new("Next")).clicked() {
-                go_next.set(true);
-            }
-            ui.label(small(&format!("{} found", ms.len())));
-        },
-    );
-    egui::Sides::new().show(
-        ui,
-        |ui| {
-            let lid = ui.label(small("Replace")).id;
-            ui.add(
-                egui::TextEdit::singleline(&mut app.ui.code_repl).desired_width(ui.available_width().max(40.0)),
-            )
-            .labelled_by(lid);
-        },
-        |ui| {
-            if ui.add_enabled(!ms.is_empty(), egui::Button::new("Replace all")).clicked() {
-                replace_every.set(true);
-            }
-            if ui.add_enabled(!ms.is_empty(), egui::Button::new("Replace")).clicked() {
-                replace_one.set(true);
-            }
-        },
-    );
-    let (mut go_next, replace_one, replace_every) = (go_next.get(), replace_one.get(), replace_every.get());
-    ui.checkbox(&mut app.ui.code_case, "Match case");
-    ui.add_space(4.0);
+            },
+            |ui| {
+                let all = ui.add_enabled(!ms.is_empty(), egui::Button::new("Replace all")).clicked();
+                let one = ui.add_enabled(!ms.is_empty(), egui::Button::new("Replace")).clicked();
+                (all, one)
+            },
+        );
+        let mut go_next = enter || next;
+        ui.checkbox(&mut self.match_case, "Match case");
+        ui.add_space(4.0);
 
-    if replace_every {
-        app.ui.code.buf = replace_all(&app.ui.code.buf, &ms, &app.ui.code_repl);
-        app.ui.code.pos = 0;
-    } else if replace_one && let Some(m) = next_match(&ms, app.ui.code.pos) {
-        app.ui.code.buf.replace_range(m.clone(), &app.ui.code_repl);
-        app.ui.code.pos = m.start + app.ui.code_repl.len();
-        go_next = true;
-    }
-    if go_next
-        && let Some(m) =
-            next_match(&find_all(&app.ui.code.buf, &app.ui.code_find, app.ui.code_case), app.ui.code.pos)
-    {
-        let (a, b) = (char_index(&app.ui.code.buf, m.start), char_index(&app.ui.code.buf, m.end));
-        app.ui.code.pos = m.end;
-        let ctx = ui.ctx().clone();
-        let mut st = egui::text_edit::TextEditState::load(&ctx, editor_id).unwrap_or_default();
-        st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
-        st.store(&ctx, editor_id);
-        ui.memory_mut(|m| m.request_focus(editor_id));
-    }
-
-    let d = drawn(ui, &app.ui.code.buf, &app.ui.code_find, app.ui.code_case, lang, tk);
-    let plain = tk.text;
-    let mut layouter = move |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
-        // While a key is being typed the text is a step ahead of the colouring: draw it plain
-        // for that frame rather than colour it by stale ranges.
-        let job = if d.job.text == text.as_str() {
-            d.job.clone()
-        } else {
-            let mut j = LayoutJob::default();
-            j.wrap.max_width = f32::INFINITY;
-            j.append(
-                text.as_str(),
-                0.0,
-                TextFormat { font_id: FontId::monospace(12.5), color: plain, ..Default::default() },
-            );
-            j
-        };
-        ui.fonts_mut(|f| f.layout_job(job))
-    };
-    egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-        let buf = &mut app.ui.code.buf;
-        let large = buf.len() > LARGE_SCRIPT;
-        let editor = |ui: &mut egui::Ui| {
-            // TextEdit builds per-character accessibility runs for the entire
-            // file. While idle, expose one focusable field and its full value.
-            // Use the same widget id and layout for keyboard, pointer and IME.
-            let idle = large
-                && !ui.memory(|m| m.has_focus(editor_id))
-                && !ui.rect_contains_pointer(ui.clip_rect())
-                && !ui.input(|i| {
-                    i.events
-                        .iter()
-                        .any(|event| matches!(event, egui::Event::AccessKitActionRequest(_) | egui::Event::Ime(_)))
-                });
-            if idle {
-                let galley = layouter(ui, buf, f32::INFINITY);
-                let size = galley.size().max(egui::vec2(
-                    ui.available_width(),
-                    40. * ui.text_style_height(&egui::TextStyle::Monospace),
-                ));
-                let (_, rect) = ui.allocate_space(size);
-                let r = ui.interact(rect, editor_id, egui::Sense::click_and_drag());
-                ui.painter().galley(rect.min, galley, plain);
-                r.widget_info(|| {
-                    let mut info = egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "Code");
-                    info.current_text_value = Some(buf.clone());
-                    info
-                });
-                return;
-            }
-            let edit = egui::TextEdit::multiline(buf)
-                .id(editor_id)
-                .code_editor()
-                .layouter(&mut layouter)
-                .desired_width(f32::INFINITY)
-                .desired_rows(40)
-                .lock_focus(true);
-            let r = ui.add(if large { edit.frame(egui::Frame::NONE).margin(0) } else { edit });
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "Code"));
-        };
-        if large {
-            egui::Frame::new().fill(tk.card).inner_margin(4).show(ui, editor);
-        } else {
-            ui.scope(editor);
+        if replace_every {
+            draft.buf = replace_all(&draft.buf, ms, &self.replacement);
+            draft.pos = 0;
+        } else if replace_one && let Some(m) = next_match(ms, draft.pos) {
+            draft.buf.replace_range(m.clone(), &self.replacement);
+            draft.pos = m.start + self.replacement.len();
+            go_next = true;
         }
-    });
+        if go_next && let Some(m) = next_match(&find_all(&draft.buf, &self.find, self.match_case), draft.pos) {
+            let (a, b) = (char_index(&draft.buf, m.start), char_index(&draft.buf, m.end));
+            draft.pos = m.end;
+            let ctx = ui.ctx().clone();
+            let mut st = egui::text_edit::TextEditState::load(&ctx, editor_id).unwrap_or_default();
+            st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
+            st.store(&ctx, editor_id);
+            ui.memory_mut(|m| m.request_focus(editor_id));
+        }
+
+        let d = drawn(ui, &draft.buf, &self.find, self.match_case, lang, tk);
+        let plain = tk.text;
+        let mut layouter = move |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
+            // While a key is being typed the text is a step ahead of the colouring: draw it plain
+            // for that frame rather than colour it by stale ranges.
+            let job = if d.job.text == text.as_str() {
+                d.job.clone()
+            } else {
+                let mut j = LayoutJob::default();
+                j.wrap.max_width = f32::INFINITY;
+                j.append(
+                    text.as_str(),
+                    0.0,
+                    TextFormat { font_id: FontId::monospace(12.5), color: plain, ..Default::default() },
+                );
+                j
+            };
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
+        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+            let buf = &mut draft.buf;
+            let large = buf.len() > LARGE_SCRIPT;
+            let editor = |ui: &mut egui::Ui| {
+                // TextEdit builds per-character accessibility runs for the entire
+                // file. While idle, expose one focusable field and its full value.
+                // Use the same widget id and layout for keyboard, pointer and IME.
+                let idle = large
+                    && !ui.memory(|m| m.has_focus(editor_id))
+                    && !ui.rect_contains_pointer(ui.clip_rect())
+                    && !ui.input(|i| {
+                        i.events.iter().any(|event| {
+                            matches!(event, egui::Event::AccessKitActionRequest(_) | egui::Event::Ime(_))
+                        })
+                    });
+                if idle {
+                    let galley = layouter(ui, buf, f32::INFINITY);
+                    let size = galley.size().max(egui::vec2(
+                        ui.available_width(),
+                        40. * ui.text_style_height(&egui::TextStyle::Monospace),
+                    ));
+                    let (_, rect) = ui.allocate_space(size);
+                    let r = ui.interact(rect, editor_id, egui::Sense::click_and_drag());
+                    ui.painter().galley(rect.min, galley, plain);
+                    r.widget_info(|| {
+                        let mut info = egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "Code");
+                        info.current_text_value = Some(buf.clone());
+                        info
+                    });
+                    return;
+                }
+                let edit = egui::TextEdit::multiline(buf)
+                    .id(editor_id)
+                    .code_editor()
+                    .layouter(&mut layouter)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(40)
+                    .lock_focus(true);
+                let r = ui.add(if large { edit.frame(egui::Frame::NONE).margin(0) } else { edit });
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "Code"));
+            };
+            if large {
+                egui::Frame::new().fill(tk.card).inner_margin(4).show(ui, editor);
+            } else {
+                ui.scope(editor);
+            }
+        });
+    }
 }
 
 #[cfg(test)]

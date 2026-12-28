@@ -146,8 +146,7 @@ pub(super) fn equations(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
             app.run("file.save_as", json!({ "path": out }));
             eprintln!("[equations] katex.css after deleting them and saving: {}", has_css(app));
             eprintln!("[equations] errors: {:?}", app.errors);
-            app.quit_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            app.docs.confirm_quit(ctx);
             run.step = 9;
         }
         _ => {}

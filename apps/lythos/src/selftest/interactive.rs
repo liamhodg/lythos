@@ -47,8 +47,7 @@ impl Samples {
 fn finish(app: &mut LythosApp, run: &mut Run, ctx: &egui::Context, reason: &str) {
     eprintln!("[interactive] {reason}");
     run.step = 9;
-    app.quit_confirmed = true;
-    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    app.docs.confirm_quit(ctx);
 }
 
 pub(super) fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {

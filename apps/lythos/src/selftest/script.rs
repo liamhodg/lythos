@@ -47,8 +47,7 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
         std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let Some(step) = steps.get(run.sub) else {
         eprintln!("[script] done");
-        app.quit_confirmed = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        app.docs.confirm_quit(ctx);
         run.step = 99;
         return;
     };

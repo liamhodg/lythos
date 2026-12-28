@@ -310,14 +310,12 @@ impl LythosApp {
         }
     }
 
-    pub(crate) fn sync_stage(&mut self) {
-        let active = self.session.active().map(|d| d.uid);
-        if self.renderer.live_uid() == active {
-            return;
-        }
-        if let Some(uid) = self.renderer.close_live() {
-            self.keep_thumbnails(uid);
-            self.switch_code(uid, active);
+    pub(crate) fn replace_stage(&mut self) {
+        if let Some(uid) = self.renderer.close_live()
+            && self.thumbs.doc == Some(uid)
+            && self.thumbs.done() > 0
+        {
+            self.stash_thumbs();
         }
         if let Some(page) = self.thumbs.page.take() {
             self.renderer.host.close(page);
@@ -325,34 +323,12 @@ impl LythosApp {
         let gap = self.thumbs.gap;
         self.thumbs = Thumbs::default();
         self.thumbs.gap = gap;
-        self.forget_half_done_work();
+        self.renderer.reset_for_deck();
         let Some(d) = self.session.active() else { return };
         if let Err(e) = self.renderer.open_live(d) {
             self.errors.push(e.clone());
             self.toast = Some(Toast::error(format!("The stage could not start: {e}")));
         }
-    }
-
-    /// Pending gestures and edits belong to the outgoing deck.
-    fn forget_half_done_work(&mut self) {
-        self.eq = Default::default();
-        self.scene.reset_for_deck();
-        self.interaction = Default::default();
-        self.edit.reset_for_deck();
-        self.renderer.reset_for_deck();
-        self.docs.reset_for_deck();
-        self.ui.pane_hidden = true;
-        self.ui.picks.clear();
-        self.ui.pick_anchor = None;
-        self.ui.pane_focus = false;
-        self.ui.section_edit = None;
-    }
-
-    fn keep_thumbnails(&mut self, uid: u64) {
-        if self.thumbs.doc != Some(uid) || self.thumbs.done() == 0 {
-            return;
-        }
-        self.stash_thumbs();
     }
 
     pub fn shutdown_stage(&mut self) {

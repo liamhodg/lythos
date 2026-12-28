@@ -74,22 +74,21 @@ fn command_s_saves_the_deck() {
     let (mut app, _log) = app_on(&path, Services::default());
     app.run("block.text", json!({ "target": { "slide": 6, "block": 1 }, "html": "Saved by the keyboard" }))
         .unwrap();
-    let mut h = egui_kittest::Harness::builder()
-        .with_size(egui::vec2(1500.0, 900.0))
-        .build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
+    let copy = dir.path().join("copy.lys");
+    app.services.pick_save = Some(Box::new(move |_| Some(copy.clone())));
+    let mut h = super::harness(app);
     h.run();
-    h.event(egui::Event::Key {
-        key: egui::Key::S,
-        physical_key: Some(egui::Key::S),
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::COMMAND,
-    });
-    h.run();
+    super::tap(&mut h, egui::Key::S, egui::Modifiers::COMMAND);
     assert!(h.state().session.saves_pending());
     wait_for_saves(h.state_mut());
     assert_eq!(saved_title(&path), "Saved by the keyboard");
     assert!(!h.state().session.active().unwrap().is_dirty());
+
+    h.state_mut().run("block.text", json!({"slide":6,"block":1,"html":"Copy only"})).unwrap();
+    super::tap(&mut h, egui::Key::S, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+    wait_for_saves(h.state_mut());
+    assert_eq!(saved_title(&dir.path().join("copy.lys")), "Copy only");
+    assert_eq!(saved_title(&path), "Saved by the keyboard");
 }
 
 #[test]
@@ -407,7 +406,7 @@ fn palette_close_preserves_recovery_until_explicit_discard_of_that_tab() {
     h.run();
     h.get_by_label("Close   Cmd+W").click();
     h.run();
-    assert_eq!(h.state().dialog, Some(lythos_ui::Dialog::Close(other)));
+    assert_eq!(h.state().docs.dialog, Some(lythos_ui::Dialog::Close(other)));
     assert_eq!(copies(), 2);
     h.get_by_label("Cancel").click();
     h.run();
@@ -419,7 +418,29 @@ fn palette_close_preserves_recovery_until_explicit_discard_of_that_tab() {
     h.run();
     assert_eq!(h.state().session.doc().unwrap().context(), keep);
     assert_eq!(copies(), 1);
-    assert!(!h.state().quit_confirmed);
+    assert!(!h.state().docs.quit_confirmed);
+}
+
+#[test]
+fn save_all_writes_each_deck_and_keeps_the_active_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = temp_deck(dir.path());
+    let second = dir.path().join("second.lys");
+    std::fs::copy(&first, &second).unwrap();
+    let (mut app, _) = app_on(&first, Services::default());
+    app.run("block.text", json!({"slide":6,"block":1,"html":"One"})).unwrap();
+    app.run("file.open", json!({"path":second})).unwrap();
+    app.run("block.text", json!({"slide":6,"block":1,"html":"Two"})).unwrap();
+    let active = app.session.doc().unwrap().context();
+    app.docs.dialog = Some(lythos_ui::Dialog::Quit);
+    let mut h = super::harness(app);
+    h.run();
+    h.get_by_label("Save").click();
+    h.run();
+    wait_for_saves(h.state_mut());
+    assert_eq!(h.state().session.doc().unwrap().context(), active);
+    assert_eq!(saved_title(&first), "One");
+    assert_eq!(saved_title(&second), "Two");
 }
 
 #[test]
@@ -474,14 +495,15 @@ fn cancelled_or_failed_save_on_close_keeps_the_tab_open() {
 fn stale_close_and_unapplied_code_cannot_silently_drop_work() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, _) = app_on(&temp_deck(dir.path()), Services::default());
-    app.ui.code.member = "index.html".into();
-    app.ui.code.buf = "An unapplied change".into();
+    let draft = app.code_draft().unwrap();
+    draft.member = "index.html".into();
+    draft.buf = "An unapplied change".into();
     app.run_command("file.close");
-    assert!(matches!(app.dialog, Some(lythos_ui::Dialog::Close(_))));
+    assert!(matches!(app.docs.dialog, Some(lythos_ui::Dialog::Close(_))));
     app.run("file.new", json!({})).unwrap();
     let mut h = super::harness(app);
     h.run();
-    assert!(h.state().dialog.is_none());
+    assert!(h.state().docs.dialog.is_none());
     assert_eq!(h.state().session.documents().len(), 2);
 }
 

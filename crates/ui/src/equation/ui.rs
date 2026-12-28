@@ -72,6 +72,8 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
         .resizable(true)
         .frame(egui::Frame::new().fill(tk.canvas).inner_margin(egui::Margin::symmetric(12, PANEL_INSET)))
         .show(ui, |ui| panel_body(app, ui, tk));
+    // Let the renderer work on this keystroke before the next logic tick.
+    app.request_preview();
 }
 
 fn panel_body(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {

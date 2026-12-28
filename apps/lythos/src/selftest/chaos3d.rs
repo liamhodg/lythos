@@ -208,8 +208,7 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
         }
         6 if !app.export_busy() && t > run.mark + 2.0 => {
             eprintln!("[chaos3d] export (end moment): {}", app.export_status().unwrap_or_default());
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            app.quit_confirmed = true;
+            app.docs.confirm_quit(ctx);
             run.step = 99;
         }
         _ => {}

@@ -13,7 +13,7 @@ use craft_ui::runtime::frame::{FrameInput, FrameOutput};
 use craft_ui::runtime::keys::{Intent, with_window_intents};
 use craft_ui::shell::embed::{self, CloseDecision};
 
-use crate::app::{Dialog, LythosApp};
+use crate::app::LythosApp;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use craft_ui::shell::embed::before_ui;
@@ -62,22 +62,7 @@ impl LythosApp {
     }
 
     pub fn close_path(&mut self, ctx: &egui::Context) {
-        embed::logic(ctx, || {
-            if !self.quit_confirmed && !self.commit_drafts() {
-                return CloseDecision::Hold;
-            }
-            if self.session.saves_pending() {
-                self.docs.close_when_idle = true;
-                return CloseDecision::Hold;
-            }
-            if self.quit_confirmed || !self.has_unsaved_documents() {
-                return CloseDecision::Close;
-            }
-            if self.dialog != Some(Dialog::Quit) {
-                self.dialog = Some(Dialog::Quit);
-            }
-            CloseDecision::Hold
-        });
+        embed::logic(ctx, || if self.ready_to_quit() { CloseDecision::Close } else { CloseDecision::Hold });
     }
 }
 

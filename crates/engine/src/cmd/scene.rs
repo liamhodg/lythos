@@ -47,7 +47,7 @@ pub fn specs() -> Vec<CommandSpec> {
             labels::label_delete_schema,
             labels::label_delete,
         ),
-        shot("shot.new", "New Shot", shots::shot_new_schema, shots::shot_new),
+        shot("shot.new", "New Shot", shots::shot_new_schema, shots::shot_new).shortcut("Cmd+Shift+N"),
         shot("shot.continue", "Continue Card", schema::empty, shots::shot_continue),
         shot("shot.duplicate", "Duplicate Shot", shots::shot_keys_schema, shots::shot_duplicate),
         shot("shot.copy", "Copy Slides", shots::shot_keys_schema, shots::shot_copy).noundo(),
@@ -56,7 +56,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd("scene.remove_object", "Remove 3D Object", &["Scene"], shots::object_schema, shots::remove_object)
             .requires(Requires::Shots),
         cmd("scene.restore_object", "Restore 3D Object", &["Scene"], shots::object_schema, shots::restore_object),
-        shot("shot.hide", "Hide Shot", shots::shot_hide_schema, shots::shot_hide),
+        shot("shot.hide", "Hide Shot", shots::shot_hide_schema, shots::shot_hide).shortcut("Cmd+Shift+H"),
         shot("shot.join", "Join Previous Slide", shots::shot_key_schema, shots::shot_join),
         shot("shot.delete", "Delete Shot", shots::shot_keys_schema, shots::shot_delete),
         shot("shot.move", "Move Shot", shots::shot_move_schema, shots::shot_move),
