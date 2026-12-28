@@ -10,29 +10,33 @@ pub mod nav;
 pub mod scene;
 mod schema;
 pub mod style;
-pub mod typed;
+mod typed;
+pub use typed::Command;
 
 use base64::{Engine as _, alphabet, engine::general_purpose};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{EngineError, Result, Session};
 
 pub type Run = fn(&mut Session, &Value) -> Result<Value>;
-pub type Enabled = fn(&Session) -> std::result::Result<(), String>;
+#[derive(Clone, Copy, PartialEq)]
+enum Requires {
+    Nothing,
+    Document,
+    Shots,
+    Undo,
+    Redo,
+}
 
 pub struct CommandSpec {
     pub id: &'static str,
     pub label: &'static str,
     pub menu: &'static [&'static str],
     pub shortcut: Option<&'static str>,
-    /// Parameter help shown by the CLI and automation tools. `?` marks
-    /// an optional key, a spaced ` | ` separates alternative sets of keys (so alternative values
-    /// are written unspaced, `ms|null`), `(…)` is a remark and `→` starts the answer.
-    pub params: &'static str,
-    pub enabled: Enabled,
-    pub run: Run,
-    pub journal: bool,
+    schema: std::sync::LazyLock<Value>,
+    requires: Requires,
+    run: Run,
     pub undoable: bool,
 }
 
@@ -42,64 +46,110 @@ pub struct CommandInfo {
     pub label: &'static str,
     pub menu: Vec<&'static str>,
     pub shortcut: Option<&'static str>,
-    pub params: &'static str,
+    pub params: String,
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disabled_reason: Option<String>,
 }
 
 impl CommandSpec {
+    /// The palette, UI controls, JSON and typed dispatch all use the same
+    /// capability check. Raw archive edits remain available for repair.
+    pub fn check_enabled(&self, s: &Session) -> std::result::Result<(), String> {
+        use Requires::*;
+        let doc = s.active();
+        match self.requires {
+            Nothing => (),
+            Undo if doc.is_none_or(|d| d.history.undo.is_empty()) => return Err("nothing to undo".into()),
+            Redo if doc.is_none_or(|d| d.history.redo.is_empty()) => return Err("nothing to redo".into()),
+            _ if doc.is_none() => return Err("no deck open".into()),
+            Shots if doc.is_some_and(|d| d.live.shots.is_empty()) => return Err("the stage has not reported this deck's shots (its engine does not expose them, or it is still starting)".into()),
+            _ => (),
+        }
+        if self.undoable
+            && !self.id.starts_with("archive.")
+            && let Some(doc) = doc
+        {
+            doc.check_editable()?;
+        }
+        Ok(())
+    }
+
+    /// The palette, automation and JSON decoder share one immutable schema.
     pub fn input_schema(&self) -> Value {
-        schema::input(self.id)
+        self.schema.clone()
+    }
+
+    pub(crate) fn run_json(&self, session: &mut Session, params: &Value) -> Result<Value> {
+        if !params.is_object() {
+            return Err(bad(self.id, "command parameters must be an object"));
+        }
+        schema::check_fields(params, &self.schema, self.id)?;
+        (self.run)(session, params)
+    }
+
+    pub fn params_summary(&self) -> String {
+        schema::describe_params(&self.schema)
+    }
+
+    /// True when `{}` does not satisfy this command's canonical JSON Schema.
+    pub fn needs_arguments(&self) -> bool {
+        !schema::accepts_empty(&self.schema)
     }
 
     pub fn info(&self, s: &Session) -> CommandInfo {
-        let e = (self.enabled)(s);
+        let e = self.check_enabled(s);
         CommandInfo {
             id: self.id,
             label: self.label,
             menu: self.menu.to_vec(),
             shortcut: self.shortcut,
-            params: self.params,
+            params: self.params_summary(),
             enabled: e.is_ok(),
             disabled_reason: e.err(),
         }
     }
 }
 
-pub fn always(_: &Session) -> std::result::Result<(), String> {
-    Ok(())
-}
-pub fn has_doc(s: &Session) -> std::result::Result<(), String> {
-    s.active().map(|_| ()).ok_or_else(|| "no deck open".into())
-}
-pub fn has_shots(s: &Session) -> std::result::Result<(), String> {
-    has_doc(s)?;
-    if s.active().is_some_and(|d| !d.live.shots.is_empty()) {
-        Ok(())
-    } else {
-        Err("the stage has not reported this deck's shots (its engine does not expose them, or it is still starting)".into())
+fn cmd(
+    id: &'static str,
+    label: &'static str,
+    menu: &'static [&'static str],
+    schema: fn() -> Value,
+    run: Run,
+) -> CommandSpec {
+    CommandSpec {
+        id,
+        label,
+        menu,
+        shortcut: None,
+        schema: std::sync::LazyLock::new(schema),
+        run,
+        requires: Requires::Document,
+        undoable: true,
     }
 }
-pub fn can_undo(s: &Session) -> std::result::Result<(), String> {
-    if s.active().is_some_and(|d| !d.history.undo.is_empty()) { Ok(()) } else { Err("nothing to undo".into()) }
-}
-pub fn can_redo(s: &Session) -> std::result::Result<(), String> {
-    if s.active().is_some_and(|d| !d.history.redo.is_empty()) { Ok(()) } else { Err("nothing to redo".into()) }
+
+fn typed<T: typed::TypedCommand>(label: &'static str, menu: &'static [&'static str]) -> CommandSpec {
+    cmd(T::ID, label, menu, T::schema, |s, p| T::decode(p)?.run(s))
 }
 
-macro_rules! cmd {
-    ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: true }
-    };
-    (query $($spec:tt)*) => {
-        $crate::cmd::CommandSpec { journal: false, undoable: false, ..$crate::cmd::cmd!($($spec)*) }
-    };
-    (noundo $($spec:tt)*) => {
-        $crate::cmd::CommandSpec { undoable: false, ..$crate::cmd::cmd!($($spec)*) }
-    };
+impl CommandSpec {
+    fn requires(self, requires: Requires) -> Self {
+        Self { requires, ..self }
+    }
+    fn shortcut(self, key: &'static str) -> Self {
+        Self { shortcut: Some(key), ..self }
+    }
+    fn noundo(self) -> Self {
+        Self { undoable: false, ..self }
+    }
+
+    /// Headless hosts never receive a page's shot listing.
+    pub fn requires_stage(&self) -> bool {
+        self.requires == Requires::Shots
+    }
 }
-pub(crate) use cmd;
 
 pub fn command_specs() -> &'static [CommandSpec] {
     static SPECS: std::sync::OnceLock<Vec<CommandSpec>> = std::sync::OnceLock::new();
@@ -127,8 +177,23 @@ pub fn find_command(id: &str) -> Option<&'static CommandSpec> {
 pub fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.to_owned(), msg: msg.into() }
 }
+
+/// Defaults apply only to omitted fields. Decode a present value, including
+/// explicit null, according to the type the command actually accepts.
+pub(crate) fn optional<'a, T: Deserialize<'a>>(p: &'a Value, key: &str, cmd: &str) -> Result<Option<T>> {
+    decode(p.get(key), key, cmd)
+}
+
+fn decode<'a, T: Deserialize<'a>>(v: Option<&'a Value>, key: &str, cmd: &str) -> Result<Option<T>> {
+    v.map(T::deserialize).transpose().map_err(|e| bad(cmd, format!("invalid `{key}`: {e}")))
+}
+
+pub(crate) fn required<'a, T: Deserialize<'a>>(p: &'a Value, key: &str, cmd: &str) -> Result<T> {
+    optional(p, key, cmd)?.ok_or_else(|| bad(cmd, format!("`{key}` is required")))
+}
+
 fn str_of<'a>(p: &'a Value, key: &str, cmd: &str) -> Result<&'a str> {
-    str_param(p, key).ok_or_else(|| bad(cmd, format!("`{key}` is required")))
+    required(p, key, cmd)
 }
 
 fn unique_id(prefix: &str, seed: u64, taken: impl Fn(&str) -> bool) -> String {
@@ -148,30 +213,7 @@ fn unique_id(prefix: &str, seed: u64, taken: impl Fn(&str) -> bool) -> String {
     }
 }
 
-pub fn f64_param(p: &Value, key: &str) -> Option<f64> {
-    p.get(key).and_then(Value::as_f64).filter(|v| v.is_finite())
-}
-pub fn bool_param(p: &Value, key: &str) -> Option<bool> {
-    p.get(key).and_then(Value::as_bool)
-}
-pub fn bool_or(p: &Value, key: &str, default: bool) -> bool {
-    bool_param(p, key).unwrap_or(default)
-}
-pub fn str_param<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
-    p.get(key).and_then(Value::as_str)
-}
-pub fn usize_param(p: &Value, key: &str) -> Option<usize> {
-    p.get(key).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok())
-}
-/// An index param: `Ok(None)` when absent (callers may fall back to the selection), `Err` when
-/// present but not a valid index (negative, non-integer), so a bad index never acts on the selection.
-pub fn opt_usize_param(p: &Value, key: &str, cmd: &str) -> Result<Option<usize>> {
-    match p.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => v.as_u64().and_then(|v| usize::try_from(v).ok()).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` is not a valid index: {v}"))),
-    }
-}
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SetUnset {
     pub set: serde_json::Map<String, Value>,
     pub unset: Vec<String>,
@@ -179,67 +221,38 @@ pub struct SetUnset {
 
 impl SetUnset {
     /// Existing clients retain permissive decoding. Strict clients reject the entire patch.
-    pub fn decode(p: &Value, cmd: &str) -> crate::Result<Self> {
-        if p.get("strict") == Some(&Value::Bool(true)) {
-            if p.get("set").is_some_and(|v| !v.is_object()) {
+    pub fn decode(params: &Value, cmd: &str) -> crate::Result<Self> {
+        if params.get("strict") == Some(&Value::Bool(true)) {
+            if params.get("set").is_some_and(|value| !value.is_object()) {
                 return Err(bad(cmd, "set must be an object"));
             }
-            if let Some(unset) = p.get("unset") {
+            if let Some(unset) = params.get("unset") {
                 let names = unset.as_array().ok_or_else(|| bad(cmd, "unset must be an array"))?;
-                if let Some(i) = names.iter().position(|v| !v.is_string()) {
-                    return Err(bad(cmd, format!("unset[{i}] must be a string")));
+                if let Some(index) = names.iter().position(|value| !value.is_string()) {
+                    return Err(bad(cmd, format!("unset[{index}] must be a string")));
                 }
             }
         }
-        Ok(Self::from_params(p))
+        Ok(Self::from_params(params))
     }
 
-    pub fn from_params(p: &Value) -> Self {
-        let set = p.get("set").and_then(Value::as_object).cloned().unwrap_or_default();
-        let unset =
-            p.get("unset").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    pub fn from_params(params: &Value) -> Self {
+        let set = params.get("set").and_then(Value::as_object).cloned().unwrap_or_default();
+        let unset = params
+            .get("unset")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
         Self { set, unset }
+    }
+
+    // Preserve set-before-unset order. A JSON null is a value, distinct from removal.
+    fn fields(&self) -> impl Iterator<Item = (&str, Option<&Value>)> {
+        self.set.iter().map(|(k, v)| (k.as_str(), Some(v))).chain(self.unset.iter().map(|k| (k.as_str(), None)))
     }
 
     pub fn is_empty(&self) -> bool {
         self.set.is_empty() && self.unset.is_empty()
-    }
-}
-
-/// The command palette runs a command with `{}`. True when the params doc names a value that
-/// call would have to supply (`path`, `rows`, `path? | data`), so the palette must not offer it.
-/// A name ending in `?` is optional. Text after `→` is the result, not an input.
-pub fn needs_arguments(params: &str) -> bool {
-    let input = params.split('→').next().unwrap_or(params);
-    let Some((_, fields)) = input.split_once('{') else { return false };
-    let fields = fields.split('}').next().unwrap_or_default();
-    // Ignore commas in tuple descriptions, array shapes and quoted examples.
-    let mut depth = 0usize;
-    let mut quoted = false;
-    let separator = |c| {
-        match c {
-            '"' => quoted = !quoted,
-            '[' | '(' if !quoted => depth += 1,
-            ']' | ')' if !quoted => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        c == ',' && !quoted && depth == 0
-    };
-    fields.split(separator).any(|field| field.split(" | ").any(|alt| param_optional(alt) == Some(false)))
-}
-
-fn param_optional(alt: &str) -> Option<bool> {
-    let alt = alt.trim();
-    if !alt.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
-        return None;
-    }
-    let rest = alt.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_').trim_start();
-    if rest.starts_with('?') {
-        Some(true)
-    } else if rest.is_empty() || rest.starts_with(':') {
-        Some(false)
-    } else {
-        None
     }
 }
 
@@ -250,8 +263,10 @@ pub fn base64_encode(data: &[u8]) -> String {
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     // Commands accept mixed standard/URL alphabets, optional padding and line breaks.
     // Preserve legacy trailing bits, but reject a lone symbol or data after padding.
-    const DECODER: general_purpose::GeneralPurpose =
-        general_purpose::GeneralPurpose::new(&alphabet::STANDARD, general_purpose::NO_PAD.with_decode_allow_trailing_bits(true));
+    const DECODER: general_purpose::GeneralPurpose = general_purpose::GeneralPurpose::new(
+        &alphabet::STANDARD,
+        general_purpose::NO_PAD.with_decode_allow_trailing_bits(true),
+    );
     let data = s.split_once("base64,").map_or(s, |(_, data)| data);
     if !data.contains(['-', '_', ' ', '\n', '\r']) {
         return DECODER.decode(data.trim_end_matches('=')).ok();
@@ -286,9 +301,15 @@ mod tests {
 
     #[test]
     fn shared_encoder_preserves_rfc4648_and_all_byte_remainders() {
-        for (input, expected) in
-            [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")]
-        {
+        for (input, expected) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
             assert_eq!(base64_encode(input.as_bytes()), expected);
         }
         assert_eq!(base64_encode(&[0xfb, 0xff]), "+/8=");
@@ -330,26 +351,17 @@ mod tests {
     }
 
     #[test]
-    fn the_palette_skips_a_command_that_needs_a_value() {
-        assert!(needs_arguments("{path}"));
-        assert!(needs_arguments("{shot}"));
-        assert!(needs_arguments("{path, format: html|zip|folder, shot?: index}"));
-        assert!(needs_arguments("{path? | data: base64, name?, box?}"));
-        assert!(needs_arguments("{target, html}"));
-        assert!(needs_arguments("{axis: horizontal|vertical, targets?}"));
-        assert!(needs_arguments("{value}"));
-        assert!(!needs_arguments("{}"));
-        assert!(!needs_arguments("{on?: bool}"));
-        assert!(!needs_arguments("{template?: name, size?: [w,h], blank?: bool}"));
-        assert!(!needs_arguments("{key?: one entry, else all}"));
-        assert!(!needs_arguments("{still?: bool (default: toggle), key?}"));
-        assert!(!needs_arguments("{} → [{id, label}]"));
-        assert!(!needs_arguments("{title?, notes?} → properties"));
-        assert!(!needs_arguments("{shots?: [index] | \"1-3,5\", includeHidden?}"));
+    fn palette_eligibility_is_derived_directly_from_the_canonical_schema() {
         let open = find_command("file.open").expect("open");
         let save = find_command("file.save").expect("save");
-        assert!(needs_arguments(open.params));
-        assert!(!needs_arguments(save.params));
+        let prune = find_command("stage.prune").expect("prune");
+        let undo = find_command("edit.undo").expect("undo");
+        assert!(open.needs_arguments());
+        assert!(!save.needs_arguments());
+        assert!(prune.needs_arguments());
+        assert!(!undo.needs_arguments());
+        assert_eq!(undo.params_summary(), "{}");
+        assert!(open.params_summary().contains("path: string"));
     }
 
     #[test]

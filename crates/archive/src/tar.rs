@@ -2,6 +2,7 @@ use crate::{ArchiveError, MAX_ARCHIVE_BYTES, MAX_MEMBER_BYTES, MAX_MEMBERS};
 use std::ops::Range;
 
 const BLOCK: usize = 512;
+pub(crate) const END_BYTES: usize = 2 * BLOCK;
 
 pub(crate) struct RawMember {
     /// The member name; `None` when the bytes are not UTF-8.
@@ -35,7 +36,9 @@ fn octal(field: &[u8]) -> Option<u64> {
 }
 
 fn checksum_ok(h: &[u8]) -> bool {
-    let Some(stored) = octal(&h[148..156]) else { return false };
+    let Some(stored) = octal(&h[148..156]) else {
+        return false;
+    };
     let mut sum: u64 = 0;
     for (i, &b) in h.iter().enumerate() {
         sum += if (148..156).contains(&i) { u64::from(b' ') } else { u64::from(b) };
@@ -100,8 +103,10 @@ pub(crate) fn read_members(bytes: &[u8]) -> Result<Vec<RawMember>, ArchiveError>
         let size = size as usize;
         let typeflag = h[156];
         let data_start = pos + BLOCK;
-        let data_end =
-            data_start.checked_add(size).filter(|&e| e <= bytes.len()).ok_or(ArchiveError::Truncated { name: lossy_here.clone(), offset: pos })?;
+        let data_end = data_start
+            .checked_add(size)
+            .filter(|&e| e <= bytes.len())
+            .ok_or(ArchiveError::Truncated { name: lossy_here.clone(), offset: pos })?;
         let next = data_start + size.div_ceil(BLOCK) * BLOCK;
         let data = &bytes[data_start..data_end];
 
@@ -201,6 +206,26 @@ fn split_ustar(path: &[u8]) -> Option<(&[u8], &[u8])> {
     None
 }
 
+// A pax length includes its own decimal digits and the trailing newline.
+fn pax_len(path: &str) -> usize {
+    let content = " path=\n".len() + path.len();
+    let mut len = content + 1;
+    loop {
+        let next = content + len.ilog10() as usize + 1;
+        if next == len {
+            return len;
+        }
+        len = next;
+    }
+}
+
+/// Account for both headers and block padding before accepting a mutation.
+pub(crate) fn member_len(path: &str, bytes: usize) -> u64 {
+    let record = |n: usize| BLOCK + n.next_multiple_of(BLOCK);
+    let pax = if split_ustar(path.as_bytes()).is_none() { record(pax_len(path)) } else { 0 };
+    (record(bytes) + pax) as u64
+}
+
 fn pad(out: &mut Vec<u8>) {
     let r = out.len() % BLOCK;
     if r != 0 {
@@ -213,18 +238,7 @@ pub(crate) fn write_member(out: &mut Vec<u8>, path: &str, data: &[u8], mtime: u6
     let (prefix, name) = match split_ustar(pb) {
         Some(p) => p,
         None => {
-            let body = {
-                let content = format!(" path={path}\n");
-                let mut len = content.len() + 1;
-                loop {
-                    let candidate = len.to_string().len() + content.len();
-                    if candidate == len {
-                        break;
-                    }
-                    len = candidate;
-                }
-                format!("{len}{content}")
-            };
+            let body = format!("{} path={path}\n", pax_len(path));
             let mut pname = b"PaxHeader/".to_vec();
             pname.extend(pb.iter().rev().take(80).rev());
             pname.truncate(100);
@@ -242,5 +256,5 @@ pub(crate) fn write_member(out: &mut Vec<u8>, path: &str, data: &[u8], mtime: u6
 }
 
 pub(crate) fn write_end(out: &mut Vec<u8>) {
-    out.extend_from_slice(&[0u8; BLOCK * 2]);
+    out.extend_from_slice(&[0u8; END_BYTES]);
 }

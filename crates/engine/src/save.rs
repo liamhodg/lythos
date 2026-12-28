@@ -1,16 +1,16 @@
 //! Verified .lys persistence. A worker owns a frozen archive, never a session.
 //! The UI polls for completion and the engine acknowledges only the written revision.
+use crate::io::Stamp;
 use crate::{EditContext, EngineError, Result, Session, archive::Archive, cmd, file_access, io, now_secs};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct SaveRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(default)]
     pub overwrite: bool,
@@ -26,13 +26,19 @@ impl SaveRequest {
     pub(crate) fn id(&self) -> &'static str {
         if self.path.is_some() { "file.save_as" } else { "file.save" }
     }
-    pub(crate) fn schema() -> Value {
-        json!({"type":"object","properties":{"path":{"type":["string","null"]},"overwrite":{"type":"boolean","default":false}},
-            "examples":[{},{"path":"deck.lys"}]})
+    pub(crate) fn schema(save_as: bool) -> Value {
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "path": { "type": if save_as { json!("string") } else { json!(["string", "null"]) } },
+                "overwrite": { "type": "boolean", "default": false, "description": "Confirm replacing an existing destination or overwriting external changes." }
+            },
+            "required": if save_as { vec!["path"] } else { vec![] },
+            "examples": if save_as { json!([{ "path": "deck.lys" }]) } else { json!([{}]) }
+        })
     }
 }
-
-type Stamp = (u64, SystemTime);
 
 struct Plan {
     context: EditContext,
@@ -50,14 +56,20 @@ struct Written {
 }
 
 fn stamp(path: &Path) -> Result<Option<Stamp>> {
-    io::destination_stamp(path)
-        .map_err(|e| EngineError::Archive(crate::archive::ArchiveError::Io { context: format!("Cannot check {}", path.display()), source: e }))
+    io::destination_stamp(path).map_err(|e| {
+        EngineError::Archive(crate::archive::ArchiveError::Io {
+            context: format!("Cannot check {}", path.display()),
+            source: e,
+        })
+    })
 }
 
 impl Plan {
     fn check_destination(&self) -> Result<()> {
         file_access::check_write(&self.path).map_err(EngineError::Other)?;
-        if file_access::resolve(Path::new(&self.path)).map_err(EngineError::Other)? != self.target || stamp(&self.target)? != self.expected {
+        if file_access::resolve(Path::new(&self.path)).map_err(EngineError::Other)? != self.target
+            || stamp(&self.target)? != self.expected
+        {
             return Err(EngineError::DiskConflict);
         }
         Ok(())
@@ -77,7 +89,8 @@ impl Plan {
                 if dest != self.target {
                     return Err(EngineError::DiskConflict);
                 }
-                let new_stamp = stamp(tmp)?.ok_or_else(|| EngineError::Other("The verified temporary file disappeared".into()))?;
+                let new_stamp = stamp(tmp)?
+                    .ok_or_else(|| EngineError::Other("The verified temporary file disappeared".into()))?;
                 self.check_destination()?;
                 Ok(new_stamp)
             })();
@@ -89,7 +102,8 @@ impl Plan {
         // failure never invokes the publication guard.
         let verified = verification.transpose()?;
         saved?;
-        let stamp = verified.ok_or_else(|| EngineError::Internal("file.save".into(), "missing verification".into()))?;
+        let stamp =
+            verified.ok_or_else(|| EngineError::Internal("file.save".into(), "missing verification".into()))?;
         self.archive.mark_saved(now);
         self.archive.source = Some(PathBuf::from(&self.path));
         Ok(Written { plan: self, stamp, now })
@@ -104,9 +118,6 @@ pub(super) struct Pending {
     context: EditContext,
     target: PathBuf,
     started: Instant,
-    command: &'static str,
-    bytes: usize,
-    recording: Option<(u64, u64, Value)>,
     receipt: mpsc::Receiver<Result<Written>>,
 }
 
@@ -119,6 +130,16 @@ pub struct SaveCompletion {
 }
 
 impl Session {
+    /// A worker owns its destination until the session collects its receipt.
+    pub(crate) fn write_target(&self, path: &str) -> Result<PathBuf> {
+        file_access::check_write(path).map_err(EngineError::Other)?;
+        let target = file_access::resolve(Path::new(path)).map_err(EngineError::Other)?;
+        if self.saves.iter().any(|job| job.target == target) {
+            return Err(EngineError::SaveBusy);
+        }
+        Ok(target)
+    }
+
     fn prepare_save(&mut self, request: &SaveRequest) -> Result<Plan> {
         let d = self.doc()?;
         let path = request
@@ -130,21 +151,25 @@ impl Session {
         if !path.to_ascii_lowercase().ends_with(".lys") {
             return Err(cmd::bad(request.id(), "the path must end in .lys"));
         }
-        file_access::check_write(&path).map_err(EngineError::Other)?;
-        let target = file_access::resolve(Path::new(&path)).map_err(EngineError::Other)?;
-        if self.saves.iter().any(|job| job.context.document.get() == d.uid || job.target == target) {
+        let target = self.write_target(&path)?;
+        if self.saving(d.uid) {
             return Err(EngineError::SaveBusy);
         }
-        if self.recovery.owns_path(&path) {
+        if self.recovery.owns_path(&target) {
             return Err(cmd::bad(request.id(), "choose a destination outside the active recovery copies"));
         }
         let expected = stamp(&target)?;
-        if !request.overwrite
-            && d.path.as_deref().is_some_and(|p| io::canonical(p) == io::canonical(&path))
-            && d.disk_stamp.is_some()
-            && d.disk_stamp != expected
-        {
-            return Err(EngineError::DiskConflict);
+        // Compare the final destination, including an extension added by the UI.
+        // A picker or JSON caller choosing a name does not authorize replacement.
+        if !request.overwrite {
+            let in_place = d.path.as_deref().is_some_and(|p| Path::new(&io::canonical(p)) == target);
+            if in_place && d.disk_stamp.is_some() {
+                if d.disk_stamp != expected {
+                    return Err(EngineError::DiskConflict);
+                }
+            } else if expected.is_some() && !target.is_dir() {
+                return Err(EngineError::DestinationExists(path));
+            }
         }
         let d = self.doc_mut()?;
         d.sync_models()?;
@@ -156,7 +181,7 @@ impl Session {
         // the worker is still writing the previous equation to disk.
         d.history.equation = None;
         let context = d.context();
-        if let Some(cache) = self.thumbs.get(&context.document.get()) {
+        if let Some(cache) = self.thumbs.get(&context.document) {
             crate::thumbs::store_in(&mut archive, cache, now_secs())?;
         }
         Ok(Plan { context, path, target, expected, scope: file_access::CapturedScope::current(), archive })
@@ -165,13 +190,13 @@ impl Session {
     fn acknowledge(&mut self, written: Written) -> Result<Value> {
         let Written { plan, stamp, now } = written;
         let Plan { context, path, archive, target, scope, .. } = plan;
-        let uid = context.document.get();
+        let uid = context.document;
         let d = self.document_mut(uid).ok_or(EngineError::Stale)?;
         let result = json!({"path":path,"files":archive.len(),"bytes":archive.total_bytes()});
         d.disk_stamp = Some(stamp);
         d.path = Some(path);
         d.imported = false;
-        d.saved_revision = context.revision.get();
+        d.saved_revision = context.revision;
         let current = d.revision == d.saved_revision;
         if current {
             d.archive = archive;
@@ -192,7 +217,7 @@ impl Session {
     }
 
     pub fn saving(&self, uid: u64) -> bool {
-        self.saves.iter().any(|job| job.context.document.get() == uid)
+        self.saves.iter().any(|job| job.context.document == uid)
     }
 
     pub fn saves_pending(&self) -> bool {
@@ -200,7 +225,7 @@ impl Session {
     }
 
     pub fn save_elapsed(&self, uid: u64) -> Option<std::time::Duration> {
-        self.saves.iter().find(|job| job.context.document.get() == uid).map(|j| j.started.elapsed())
+        self.saves.iter().find(|job| job.context.document == uid).map(|j| j.started.elapsed())
     }
 
     /// Schedule a verified write. A second write to this document or destination
@@ -209,19 +234,13 @@ impl Session {
         self.start_save_with_notify(request, || {})
     }
 
-    pub fn start_save_with_notify(&mut self, request: SaveRequest, notify: impl FnOnce() + Send + 'static) -> Result<SaveId> {
+    pub fn start_save_with_notify(
+        &mut self,
+        request: SaveRequest,
+        notify: impl FnOnce() + Send + 'static,
+    ) -> Result<SaveId> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let command = request.id();
-        let spec = crate::find_command(command).ok_or_else(|| EngineError::UnknownCommand(command.into()))?;
-        (spec.enabled)(self).map_err(|e| EngineError::Disabled(command.into(), e))?;
-        let mut size = crate::Size::default();
-        let invalid = |e: serde_json::Error| EngineError::Internal(command.into(), e.to_string());
-        serde_json::to_writer(&mut size, &request).map_err(invalid)?;
-        let recording = (self.replay.is_some() && !self.replay_gap)
-            .then(|| serde_json::to_value(&request))
-            .transpose()
-            .map_err(invalid)?
-            .map(|v| (self.replay_generation, self.replay_delivered, v));
+        self.enabled_command(request.id())?;
         let plan = self.prepare_save(&request)?;
         let context = plan.context;
         let target = plan.target.clone();
@@ -238,7 +257,7 @@ impl Session {
                 }
             })
             .map_err(|e| EngineError::Other(format!("Cannot start save: {e}")))?;
-        self.saves.push(Pending { id, context, target, started, command, bytes: size.0, recording, receipt });
+        self.saves.push(Pending { id, context, target, started, receipt });
         Ok(id)
     }
 
@@ -254,23 +273,12 @@ impl Session {
                     i += 1;
                     continue;
                 }
-                Err(TryRecvError::Disconnected) => {
-                    Err(EngineError::Other("Save worker stopped unexpectedly. Check the destination before retrying.".into()))
-                }
+                Err(TryRecvError::Disconnected) => Err(EngineError::Other(
+                    "Save worker stopped unexpectedly. Check the destination before retrying.".into(),
+                )),
             };
             let job = self.saves.swap_remove(i);
             let result = written.and_then(|w| self.acknowledge(w));
-            let recording = job.recording.and_then(|(generation, position, payload)| {
-                if result.is_err() || generation != self.replay_generation || self.replay_gap {
-                    return None;
-                }
-                if position != self.replay_delivered || self.active().is_none_or(|d| d.context() != job.context) {
-                    self.replay_gap = true;
-                    return None;
-                }
-                Some(payload)
-            });
-            self.record(job.command, Some(job.context), job.bytes, recording, &result);
             done.push(SaveCompletion { id: job.id, context: job.context, destination: job.target, result });
         }
         done
@@ -317,6 +325,8 @@ mod tests {
             })
             .unwrap();
         notified.recv_timeout(timeout).unwrap();
+        let export = session.execute("export.html", &json!({"to":dir.path().join("notified.lys")}));
+        assert!(matches!(export, Err(EngineError::SaveBusy)));
         let mut done = session.poll_saves();
         release.send(()).unwrap();
         assert_eq!(done.len(), 1);
@@ -325,6 +335,20 @@ mod tests {
         completion.result.unwrap();
         assert!(!session.doc().unwrap().is_dirty());
         assert!(session.poll_saves().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deleting_a_saved_file_under_a_linked_folder_requires_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("alias");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        let path = link.join("deck.lys");
+        let mut s = edited();
+        s.save_now(&SaveRequest::save_as(path.display().to_string())).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(s.save_now(&SaveRequest::default()), Err(EngineError::DiskConflict)));
+        assert!(!path.exists());
     }
 
     #[test]
@@ -336,7 +360,9 @@ mod tests {
                 std::fs::write(&file, b"original").unwrap();
             }
             let mut s = edited();
-            let plan = s.prepare_save(&SaveRequest { path: Some(file.to_string_lossy().into_owned()), overwrite: true }).unwrap();
+            let plan = s
+                .prepare_save(&SaveRequest { path: Some(file.to_string_lossy().into_owned()), overwrite: true })
+                .unwrap();
             let result = plan.write_in_scope(|| std::fs::write(&file, b"external change").unwrap());
             assert!(matches!(result, Err(EngineError::DiskConflict)));
             assert_eq!(std::fs::read(&file).unwrap(), b"external change");
@@ -344,33 +370,6 @@ mod tests {
             assert!(s.doc().unwrap().is_dirty());
             assert_eq!(s.doc().unwrap().path, None);
         }
-    }
-
-    #[test]
-    fn replay_stops_at_a_gap_and_a_late_receipt_never_reaches_a_new_sink() {
-        use crate::ReplayStatus;
-        let mut s = edited();
-        let dir = tempfile::tempdir().unwrap();
-        let request = SaveRequest::save_as(dir.path().join("saved.lys").to_string_lossy().into_owned());
-        assert_eq!(s.replay_status(), ReplayStatus::Off);
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
-        let events = seen.clone();
-        s.set_replay_sink(Some(Box::new(move |id, _| events.borrow_mut().push(id.to_owned()))));
-        s.start_save(request).unwrap();
-        assert_eq!(s.replay_status(), ReplayStatus::Pending);
-        collect(&mut s).result.unwrap();
-        assert_eq!(s.replay_status(), ReplayStatus::Complete);
-        s.start_save(Default::default()).unwrap();
-        s.execute("block.text", &json!({"slide":0,"block":0,"html":"after"})).unwrap();
-        collect(&mut s).result.unwrap();
-        assert_eq!(s.replay_status(), ReplayStatus::Incomplete);
-        s.execute("edit.undo", &json!({})).unwrap();
-        assert_eq!(*seen.borrow(), ["file.save_as", "block.text"]);
-        s.set_replay_sink(None);
-        s.start_save(Default::default()).unwrap();
-        s.set_replay_sink(Some(Box::new(|_, _| panic!("delivered the previous sink's path"))));
-        collect(&mut s).result.unwrap();
-        assert_eq!(s.replay_status(), ReplayStatus::Incomplete);
     }
 
     #[test]
@@ -396,9 +395,9 @@ mod tests {
         done.result.unwrap();
         assert!(s.poll_saves().is_empty());
         assert!(s.doc().unwrap().path.is_none());
-        let d = s.document(ctx.document.get()).unwrap();
+        let d = s.document(ctx.document).unwrap();
         assert_eq!(d.context(), newest);
-        assert_eq!(d.saved_revision, ctx.revision.get());
+        assert_eq!(d.saved_revision, ctx.revision);
         assert!(d.is_dirty());
         let pair = recovery::list(s.recovery.dir.as_deref().unwrap());
         assert_eq!(pair.len(), 1);
@@ -432,7 +431,12 @@ mod tests {
         let denied = outside.path().join("denied.lys");
         let scope = plan.scope.clone();
         let path = denied.clone();
-        assert!(std::thread::spawn(move || scope.run(|| file_access::check_write_path(&path))).join().unwrap().is_err());
+        assert!(
+            std::thread::spawn(move || scope.run(|| file_access::check_write_path(&path)))
+                .join()
+                .unwrap()
+                .is_err()
+        );
         #[cfg(unix)]
         {
             std::fs::write(&denied, "other").unwrap();

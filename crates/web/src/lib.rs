@@ -28,7 +28,10 @@ pub fn template_files(theme: &Theme) -> Vec<(&'static str, Vec<u8>)> {
         ("lib/world.js", include_bytes!("../framework/lib/world.js")),
         ("README.md", include_bytes!("../template/README.md")),
     ];
-    own.into_iter().map(|(n, t)| (n, t.into_bytes())).chain(shared.into_iter().map(|(n, b)| (n, b.to_vec()))).collect()
+    own.into_iter()
+        .map(|(n, t)| (n, t.into_bytes()))
+        .chain(shared.into_iter().map(|(n, b)| (n, b.to_vec())))
+        .collect()
 }
 
 pub fn mime(path: &str) -> &'static str {

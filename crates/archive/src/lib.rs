@@ -5,7 +5,9 @@ mod archive;
 pub mod convert;
 mod tar;
 
-pub use archive::{Archive, Entry, OpenReport, Origin, SkipReason, Skipped};
+pub use bytes::Bytes;
+
+pub use archive::{Archive, Entry, OpenReport, Origin, SkipReason, Skipped, write_atomic};
 
 pub const MAX_MEMBERS: usize = 10_000;
 pub const MAX_MEMBER_BYTES: u64 = 512 * 1024 * 1024;
@@ -13,7 +15,9 @@ pub const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// The `ustar` magic at byte offset 257 plus a root `index.html`: how a file is recognised as a deck.
 pub fn looks_like_deck(bytes: &[u8]) -> bool {
-    bytes.len() >= 262 && &bytes[257..262] == b"ustar" && Archive::from_bytes(bytes).is_ok_and(|(a, _)| a.contains("index.html"))
+    bytes.len() >= 262
+        && &bytes[257..262] == b"ustar"
+        && Archive::from_bytes(bytes).is_ok_and(|(a, _)| a.contains("index.html"))
 }
 
 /// Check a member path: UTF-8 (already a `&str`), relative,

@@ -72,8 +72,12 @@ impl AutomationRoots {
         };
         if roots.is_empty() {
             return match access {
-                Access::Read => Err(format!("automation filesystem access is not granted: read authority is absent: {path_text}")),
-                Access::Write => Err(format!("automation filesystem access is not granted: write authority is absent: {path_text}")),
+                Access::Read => Err(format!(
+                    "automation filesystem access is not granted: read authority is absent: {path_text}"
+                )),
+                Access::Write => Err(format!(
+                    "automation filesystem access is not granted: write authority is absent: {path_text}"
+                )),
             };
         }
         let resolved = resolve(path)?;
@@ -83,7 +87,9 @@ impl AutomationRoots {
         let roots = roots.iter().map(|root| root.shown.display().to_string()).collect::<Vec<_>>().join(", ");
         match access {
             Access::Read => Err(format!("automation path rejected: outside the read roots {roots}: {path_text}")),
-            Access::Write => Err(format!("automation path rejected: outside the write roots {roots}: {path_text}")),
+            Access::Write => {
+                Err(format!("automation path rejected: outside the write roots {roots}: {path_text}"))
+            }
         }
     }
 }
@@ -177,10 +183,13 @@ pub(crate) fn resolve(path: &Path) -> Result<PathBuf, String> {
     }
     let shown = path.display();
     // Checked as given: making `…\NUL` absolute gives the device path `\\.\NUL` on Windows.
-    if cfg!(windows) && path.components().any(|c| matches!(c, Component::Normal(n) if is_device_name(&n.to_string_lossy()))) {
+    if cfg!(windows)
+        && path.components().any(|c| matches!(c, Component::Normal(n) if is_device_name(&n.to_string_lossy())))
+    {
         return Err(format!("automation path rejected: reserved device names are not allowed: {shown}"));
     }
-    let absolute = std::path::absolute(path).map_err(|e| format!("automation path rejected: cannot resolve {shown}: {e}"))?;
+    let absolute =
+        std::path::absolute(path).map_err(|e| format!("automation path rejected: cannot resolve {shown}: {e}"))?;
     let mut missing: Vec<OsString> = vec![];
     let mut at = absolute.as_path();
     loop {
@@ -190,7 +199,9 @@ pub(crate) fn resolve(path: &Path) -> Result<PathBuf, String> {
                 return Ok(found);
             }
             Err(e) => match std::fs::symlink_metadata(at) {
-                Ok(m) if m.file_type().is_symlink() => return Err(format!("automation path rejected: a link that leads nowhere: {shown}")),
+                Ok(m) if m.file_type().is_symlink() => {
+                    return Err(format!("automation path rejected: a link that leads nowhere: {shown}"));
+                }
                 // There, yet its real path can't be had (no permission): nothing to compare.
                 Ok(_) => return Err(format!("automation path rejected: cannot resolve {shown}: {e}")),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -204,7 +215,9 @@ pub(crate) fn resolve(path: &Path) -> Result<PathBuf, String> {
                 at = parent;
             }
             (Some(Component::ParentDir), _) => {
-                return Err(format!("automation path rejected: parent traversal below a folder that doesn't exist: {shown}"));
+                return Err(format!(
+                    "automation path rejected: parent traversal below a folder that doesn't exist: {shown}"
+                ));
             }
             _ => {
                 let e = std::io::Error::from(std::io::ErrorKind::NotFound);
@@ -224,9 +237,13 @@ fn inside(path: &Path, root: &Path) -> bool {
 
 fn is_device_name(component: &str) -> bool {
     let stem = component.split(['.', ':']).next().unwrap_or(component).trim_end_matches(' ').to_ascii_uppercase();
-    let numbered =
-        |prefix: &str| stem.strip_prefix(prefix).is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$") || numbered("COM") || numbered("LPT")
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+    };
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$")
+        || numbered("COM")
+        || numbered("LPT")
 }
 
 /// Preserve an explicit user or automation scope across a worker boundary.
@@ -268,20 +285,33 @@ mod tests {
         let (base, roots) = folders("inside");
         assert_eq!(roots.check(&s(base.join("in/a.lys")), Access::Read), Ok(()));
         assert_eq!(roots.check(&s(base.join("in")), Access::Read), Ok(()), "the root itself");
-        assert_eq!(roots.check(&s(base.join("in/sub/new.lys")), Access::Read), Ok(()), "missing files are checked by their folder");
-        assert_eq!(roots.check(&s(base.join("out/new/deeper/x.png")), Access::Write), Ok(()), "and by their nearest folder");
+        assert_eq!(
+            roots.check(&s(base.join("in/sub/new.lys")), Access::Read),
+            Ok(()),
+            "missing files are checked by their folder"
+        );
+        assert_eq!(
+            roots.check(&s(base.join("out/new/deeper/x.png")), Access::Write),
+            Ok(()),
+            "and by their nearest folder"
+        );
         let e = roots.check(&s(base.join("outside/secret.lys")), Access::Read).unwrap_err();
         assert!(e.starts_with("automation path rejected: outside the read root"), "{e}");
         let e = roots.check(&s(base.join("in/a.lys")), Access::Write).unwrap_err();
         assert!(e.contains("outside the write root"), "{e}");
-        assert!(roots.check(&s(base.join("out/x.png")), Access::Read).unwrap_err().contains("outside the read root"));
+        assert!(
+            roots.check(&s(base.join("out/x.png")), Access::Read).unwrap_err().contains("outside the read root")
+        );
         let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
     fn any_configured_root_grants_access() {
         let (base, _) = folders("multiple");
-        let roots = AutomationRoots::new(&[base.join("in"), base.join("in2")], &[base.join("out"), base.join("outside")]).unwrap().unwrap();
+        let roots =
+            AutomationRoots::new(&[base.join("in"), base.join("in2")], &[base.join("out"), base.join("outside")])
+                .unwrap()
+                .unwrap();
         assert_eq!(roots.check(&s(base.join("in/a.lys")), Access::Read), Ok(()));
         assert_eq!(roots.check(&s(base.join("in2/b.lys")), Access::Read), Ok(()));
         assert_eq!(roots.check(&s(base.join("out/new.lys")), Access::Write), Ok(()));
@@ -303,13 +333,20 @@ mod tests {
         let (base, roots) = folders("dotdot");
         let sep = std::path::MAIN_SEPARATOR;
         let up = format!("{}{sep}..{sep}outside{sep}secret.lys", s(base.join("in")));
-        assert!(roots.check(&up, Access::Read).unwrap_err().contains("outside the read root"), "`..` out of the root");
+        assert!(
+            roots.check(&up, Access::Read).unwrap_err().contains("outside the read root"),
+            "`..` out of the root"
+        );
         let back = format!("{}{sep}..{sep}a.lys", s(base.join("in/sub")));
         assert_eq!(roots.check(&back, Access::Read), Ok(()), "`..` that stays inside");
         let missing = format!("{}{sep}nope{sep}..{sep}..{sep}outside{sep}x.lys", s(base.join("out")));
         let e = roots.check(&missing, Access::Write).unwrap_err();
         // Windows resolves `..` by name first (so does opening the file there): then it's outside.
-        assert!(e.contains("parent traversal below a folder that doesn't exist") || e.contains("outside the write root"), "{e}");
+        assert!(
+            e.contains("parent traversal below a folder that doesn't exist")
+                || e.contains("outside the write root"),
+            "{e}"
+        );
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -332,7 +369,11 @@ mod tests {
                 && e.ends_with(&std::io::Error::from(std::io::ErrorKind::NotADirectory).to_string()),
             "{e}"
         );
-        assert!(AutomationRoots::new(&[PathBuf::new()], &[]).unwrap_err().starts_with("cannot open the automation read root ``"));
+        assert!(
+            AutomationRoots::new(&[PathBuf::new()], &[])
+                .unwrap_err()
+                .starts_with("cannot open the automation read root ``")
+        );
         assert!(AutomationRoots::new(&[], &[]).unwrap().is_none());
         let read_only = AutomationRoots::new(&[base.join("in")], &[]).unwrap().unwrap();
         let e = read_only.check(&s(base.join("in/x.lys")), Access::Write).unwrap_err();
@@ -347,8 +388,11 @@ mod tests {
         let made = |target: &Path, link: &Path| std::os::unix::fs::symlink(target, link).is_ok();
         #[cfg(windows)]
         let made = |target: &Path, link: &Path| {
-            let made =
-                if target.is_dir() { std::os::windows::fs::symlink_dir(target, link) } else { std::os::windows::fs::symlink_file(target, link) };
+            let made = if target.is_dir() {
+                std::os::windows::fs::symlink_dir(target, link)
+            } else {
+                std::os::windows::fs::symlink_file(target, link)
+            };
             made.is_ok()
         };
         #[cfg(not(any(unix, windows)))]
@@ -359,7 +403,10 @@ mod tests {
             let _ = std::fs::remove_dir_all(base);
             return;
         }
-        assert!(roots.check(&s(base.join("in/leak.lys")), Access::Read).unwrap_err().contains("outside the read root"), "a file link out");
+        assert!(
+            roots.check(&s(base.join("in/leak.lys")), Access::Read).unwrap_err().contains("outside the read root"),
+            "a file link out"
+        );
         assert!(made(&base.join("outside"), &base.join("out/away")));
         let e = roots.check(&s(base.join("out/away/new.png")), Access::Write).unwrap_err();
         assert!(e.contains("outside the write root"), "a folder link out: {e}");
@@ -380,7 +427,10 @@ mod tests {
         assert!(inside(Path::new("/work/In/new/a.lys"), root));
         assert!(!inside(Path::new("/work/IN/a.lys"), root));
         assert!(!inside(Path::new("/WORK/In/a.lys"), root));
-        assert!(!inside(Path::new("/work/in\u{212A}/a.lys"), Path::new("/work/ink")), "the Kelvin sign folds to k");
+        assert!(
+            !inside(Path::new("/work/in\u{212A}/a.lys"), Path::new("/work/ink")),
+            "the Kelvin sign folds to k"
+        );
         if cfg!(windows) {
             let root = Path::new(r"C:\work\In");
             assert!(inside(Path::new(r"c:\work\In\a.lys"), root), "a drive letter is one drive in either case");
@@ -395,7 +445,11 @@ mod tests {
         let base = std::env::temp_dir().join(format!("lythos-file-access-case-sensitive-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        let set = std::process::Command::new("fsutil").args(["file", "setCaseSensitiveInfo"]).arg(&base).arg("enable").output();
+        let set = std::process::Command::new("fsutil")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(&base)
+            .arg("enable")
+            .output();
         if !set.as_ref().is_ok_and(|o| o.status.success()) {
             eprintln!("skipped: a case-sensitive folder can't be made here: {set:?}");
             let _ = std::fs::remove_dir_all(base);
@@ -455,7 +509,20 @@ mod tests {
 
     #[test]
     fn device_names() {
-        for d in ["CON", "nul", "Com1", "LPT9.txt", "aux.lys", "NUL ", "COM¹", "Lpt²", "lpt³.txt", "COM1:", "nul:x", "COM¹:"] {
+        for d in [
+            "CON",
+            "nul",
+            "Com1",
+            "LPT9.txt",
+            "aux.lys",
+            "NUL ",
+            "COM¹",
+            "Lpt²",
+            "lpt³.txt",
+            "COM1:",
+            "nul:x",
+            "COM¹:",
+        ] {
             assert!(is_device_name(d), "{d}");
         }
         for f in ["console", "com10", "COM0", "lpt", "a.lys", "nul-x", "COM⁴", "com¹0", "lpt¹x", "console:x"] {
@@ -478,13 +545,18 @@ mod tests {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = vec![];
         walk(&src, &mut files);
-        assert!(files.iter().any(|f| f.ends_with("lib.rs")) && files.iter().any(|f| f.ends_with("cmd/file.rs")), "{files:?}");
+        assert!(
+            files.iter().any(|f| f.ends_with("lib.rs")) && files.iter().any(|f| f.ends_with("cmd/file.rs")),
+            "{files:?}"
+        );
         let mut offenders = vec![];
         for path in files {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             // `io` and this module are the checked gateway; `tests*.rs` are test-only modules.
             // `recovery` touches only the app's own AutoRecover folder, never a path a command names.
-            if path.parent() == Some(src.as_path()) && matches!(name, "io.rs" | "file_access.rs" | "recovery.rs") || name.starts_with("tests") {
+            if path.parent() == Some(src.as_path()) && matches!(name, "io.rs" | "file_access.rs" | "recovery.rs")
+                || name.starts_with("tests")
+            {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
@@ -504,7 +576,8 @@ mod tests {
             }
             for (n, line) in code.lines().enumerate() {
                 let line = line.trim_start();
-                let touches = ["std::fs", "File::open", "File::create", "OpenOptions"].iter().any(|w| line.contains(w));
+                let touches =
+                    ["std::fs", "File::open", "File::create", "OpenOptions"].iter().any(|w| line.contains(w));
                 if !line.starts_with("//") && touches {
                     offenders.push(format!("{}:{}: {line}", path.display(), n + 1));
                 }

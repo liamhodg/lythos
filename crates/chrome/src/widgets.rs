@@ -34,20 +34,32 @@ fn big_button_width(text_w: f32, split: bool) -> f32 {
     (text_w + 10.0 + if split { SPLIT_ARROW_W } else { 0.0 }).max(40.0)
 }
 
-pub fn big_button_ex(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, split: bool, selected: bool) -> (Response, Option<Response>) {
+pub fn big_button_ex(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    enabled: bool,
+    split: bool,
+    selected: bool,
+) -> (Response, Option<Response>) {
     let t = Tokens::get(ui.ctx());
     let font = theme::font(11.0);
     let lines: Vec<&str> = wrap_label(label);
-    let text_w = lines.iter().map(|l| ui.fonts_mut(|f| f.layout_no_wrap(l.to_string(), font.clone(), t.text).size().x)).fold(0.0f32, f32::max);
+    let text_w = lines
+        .iter()
+        .map(|l| ui.fonts_mut(|f| f.layout_no_wrap(l.to_string(), font.clone(), t.text).size().x))
+        .fold(0.0f32, f32::max);
     let w = big_button_width(text_w, split);
     // The whole button runs the main command; the narrow strip at the end of the label row is the
     // dropdown. A split button therefore has two named targets, not a third unnamed row target.
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, RIBBON_H - 2.0), if enabled { Sense::click() } else { Sense::hover() });
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(w, RIBBON_H - 2.0), if enabled { Sense::click() } else { Sense::hover() });
     let spoken = label.replace('\n', " ");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &spoken));
     let painter = ui.painter_at(rect.expand(1.0));
     let arrow_rect = split.then(|| split_arrow_rect(rect));
-    let arrow_resp = arrow_rect.map(|r| ui.interact(r, resp.id.with("arrow"), if enabled { Sense::click() } else { Sense::hover() }));
+    let arrow_resp = arrow_rect
+        .map(|r| ui.interact(r, resp.id.with("arrow"), if enabled { Sense::click() } else { Sense::hover() }));
     if let Some(a) = &arrow_resp {
         a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{spoken} options")));
     }
@@ -62,7 +74,8 @@ pub fn big_button_ex(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, split:
     let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.min.y + 19.0), vec2(30.0, 30.0));
     icons::paint(&painter, icon_rect, icon, t.text, !enabled);
     let col = if enabled { t.text } else { t.text_faint };
-    let label_rect = if split { Rect::from_min_max(rect.min, pos2(rect.max.x - SPLIT_ARROW_W, rect.max.y)) } else { rect };
+    let label_rect =
+        if split { Rect::from_min_max(rect.min, pos2(rect.max.x - SPLIT_ARROW_W, rect.max.y)) } else { rect };
     let mut y = rect.min.y + 39.0;
     for l in &lines {
         let label_w = ui.fonts_mut(|f| f.layout_no_wrap(l.to_string(), font.clone(), col).size().x);
@@ -108,7 +121,8 @@ pub fn chevron(p: &egui::Painter, c: egui::Pos2, s: f32, col: Color32) {
 }
 
 pub fn small_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, selected: bool) -> Response {
-    small_button_named(ui, icon, label, if label.is_empty() { "Options" } else { label }, enabled, selected, false).0
+    small_button_named(ui, icon, label, if label.is_empty() { "Options" } else { label }, enabled, selected, false)
+        .0
 }
 
 pub fn small_button_named(
@@ -122,10 +136,15 @@ pub fn small_button_named(
 ) -> (Response, Option<Response>) {
     let t = Tokens::get(ui.ctx());
     let font = theme::font(12.0);
-    let tw = if label.is_empty() { 0.0 } else { ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), t.text).size().x) + 5.0 };
+    let tw = if label.is_empty() {
+        0.0
+    } else {
+        ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), t.text).size().x) + 5.0
+    };
     let arrow_w = if split { 12.0 } else { 0.0 };
     let w = 24.0 + tw + arrow_w;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), if enabled && !split { Sense::click() } else { Sense::hover() });
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(w, 22.0), if enabled && !split { Sense::click() } else { Sense::hover() });
     let painter = ui.painter_at(rect);
     let main_rect = Rect::from_min_max(rect.min, pos2(rect.max.x - arrow_w, rect.max.y));
     let arrow_rect = Rect::from_min_max(pos2(main_rect.max.x, rect.min.y), rect.max);
@@ -149,9 +168,21 @@ pub fn small_button_named(
     {
         painter.rect_filled(arrow_rect, CornerRadius::same(4), c);
     }
-    icons::paint(&painter, Rect::from_center_size(pos2(rect.min.x + 12.0, rect.center().y), vec2(17.0, 17.0)), icon, t.text, !enabled);
+    icons::paint(
+        &painter,
+        Rect::from_center_size(pos2(rect.min.x + 12.0, rect.center().y), vec2(17.0, 17.0)),
+        icon,
+        t.text,
+        !enabled,
+    );
     if !label.is_empty() {
-        painter.text(pos2(rect.min.x + 24.0, rect.center().y), Align2::LEFT_CENTER, label, font, if enabled { t.text } else { t.text_faint });
+        painter.text(
+            pos2(rect.min.x + 24.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            if enabled { t.text } else { t.text_faint },
+        );
     }
     if split {
         chevron(&painter, pos2(rect.max.x - 6.0, rect.center().y), 2.8, t.text_dim);
@@ -192,22 +223,36 @@ pub fn check_item(ui: &mut Ui, label: &str, enabled: bool, on: bool) -> Response
     let t = Tokens::get(ui.ctx());
     let font = theme::font(12.0);
     let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), t.text).size().x) + 5.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(24.0 + tw, 22.0), if enabled { Sense::click() } else { Sense::hover() });
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(24.0 + tw, 22.0), if enabled { Sense::click() } else { Sense::hover() });
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, label));
     let painter = ui.painter_at(rect);
     if let Some(c) = bg(ui, &resp, false, &t) {
         painter.rect_filled(rect, CornerRadius::same(4), c);
     }
     if on {
-        icons::paint(&painter, Rect::from_center_size(pos2(rect.min.x + 12.0, rect.center().y), vec2(17.0, 17.0)), Icon::Check, t.text, !enabled);
+        icons::paint(
+            &painter,
+            Rect::from_center_size(pos2(rect.min.x + 12.0, rect.center().y), vec2(17.0, 17.0)),
+            Icon::Check,
+            t.text,
+            !enabled,
+        );
     }
-    painter.text(pos2(rect.min.x + 24.0, rect.center().y), Align2::LEFT_CENTER, label, font, if enabled { t.text } else { t.text_faint });
+    painter.text(
+        pos2(rect.min.x + 24.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        if enabled { t.text } else { t.text_faint },
+    );
     resp
 }
 
 pub fn icon_toggle(ui: &mut Ui, icon: Icon, tip: &str, enabled: bool, on: bool) -> Response {
     let t = Tokens::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 22.0), if enabled { Sense::click() } else { Sense::hover() });
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(24.0, 22.0), if enabled { Sense::click() } else { Sense::hover() });
     let painter = ui.painter_at(rect);
     if let Some(c) = bg(ui, &resp, on, &t) {
         painter.rect_filled(rect, CornerRadius::same(4), c);
@@ -220,7 +265,11 @@ pub fn icon_toggle(ui: &mut Ui, icon: Icon, tip: &str, enabled: bool, on: bool) 
 pub fn color_split(ui: &mut Ui, icon: Icon, tip: &str, color: Color32, enabled: bool) -> (Response, Response) {
     let t = Tokens::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 22.0), Sense::hover());
-    let main = ui.interact(Rect::from_min_size(rect.min, vec2(23.0, 22.0)), resp.id.with("m"), if enabled { Sense::click() } else { Sense::hover() });
+    let main = ui.interact(
+        Rect::from_min_size(rect.min, vec2(23.0, 22.0)),
+        resp.id.with("m"),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
     main.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
     let arrow = ui.interact(
         Rect::from_min_max(pos2(rect.min.x + 23.0, rect.min.y), rect.max),
@@ -235,7 +284,13 @@ pub fn color_split(ui: &mut Ui, icon: Icon, tip: &str, color: Color32, enabled: 
     if let Some(c) = bg(ui, &arrow, false, &t) {
         painter.rect_filled(arrow.rect, CornerRadius::same(4), c);
     }
-    icons::paint(&painter, Rect::from_min_size(rect.min + vec2(3.0, 1.0), vec2(17.0, 15.0)), icon, t.text, !enabled);
+    icons::paint(
+        &painter,
+        Rect::from_min_size(rect.min + vec2(3.0, 1.0), vec2(17.0, 15.0)),
+        icon,
+        t.text,
+        !enabled,
+    );
     painter.rect_filled(
         Rect::from_min_size(rect.min + vec2(4.0, 17.0), vec2(15.0, 3.5)),
         CornerRadius::ZERO,
@@ -257,7 +312,10 @@ pub fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 pub fn separator(ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(vec2(13.0, RIBBON_H - 6.0), Sense::hover());
-    ui.painter().line_segment([pos2(rect.center().x, rect.min.y + 6.0), pos2(rect.center().x, rect.max.y - 4.0)], Stroke::new(1.0, t.separator));
+    ui.painter().line_segment(
+        [pos2(rect.center().x, rect.min.y + 6.0), pos2(rect.center().x, rect.max.y - 4.0)],
+        Stroke::new(1.0, t.separator),
+    );
 }
 
 pub fn rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -269,9 +327,17 @@ pub fn rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-pub fn dropdown(ui: &mut Ui, label: &str, current: &str, width: f32, enabled: bool, add_items: impl FnOnce(&mut Ui)) -> Response {
+pub fn dropdown(
+    ui: &mut Ui,
+    label: &str,
+    current: &str,
+    width: f32,
+    enabled: bool,
+    add_items: impl FnOnce(&mut Ui),
+) -> Response {
     let t = Tokens::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 22.0), if enabled { Sense::click() } else { Sense::hover() });
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(width, 22.0), if enabled { Sense::click() } else { Sense::hover() });
     let painter = ui.painter_at(rect);
     painter.rect(
         rect,
@@ -299,14 +365,24 @@ pub fn dropdown(ui: &mut Ui, label: &str, current: &str, width: f32, enabled: bo
     resp
 }
 
-pub fn spinner(ui: &mut Ui, id: &str, label: &str, value: f64, step: f64, suffix: &str, width: f32) -> Option<f64> {
+pub fn spinner(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    value: f64,
+    step: f64,
+    suffix: &str,
+    width: f32,
+) -> Option<f64> {
     let t = Tokens::get(ui.ctx());
     let key = ui.scope_id().with(id);
     let mut text: String = ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or_else(|| fmt_num(value, suffix));
     let mut out = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width).font(theme::font(12.0))).accessible_name(format!("{label} value"));
+        let r = ui
+            .add(egui::TextEdit::singleline(&mut text).desired_width(width).font(theme::font(12.0)))
+            .accessible_name(format!("{label} value"));
         if r.has_focus() {
             ui.data_mut(|d| d.insert_temp(key, text.clone()));
         } else {
@@ -319,9 +395,17 @@ pub fn spinner(ui: &mut Ui, id: &str, label: &str, value: f64, step: f64, suffix
             }
         }
         let (rect, _) = ui.allocate_exact_size(vec2(12.0, 22.0), Sense::hover());
-        let up = ui.interact(Rect::from_min_max(rect.min, pos2(rect.max.x, rect.center().y)), key.with("up"), Sense::click());
+        let up = ui.interact(
+            Rect::from_min_max(rect.min, pos2(rect.max.x, rect.center().y)),
+            key.with("up"),
+            Sense::click(),
+        );
         up.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Increase {label}")));
-        let down = ui.interact(Rect::from_min_max(pos2(rect.min.x, rect.center().y), rect.max), key.with("dn"), Sense::click());
+        let down = ui.interact(
+            Rect::from_min_max(pos2(rect.min.x, rect.center().y), rect.max),
+            key.with("dn"),
+            Sense::click(),
+        );
         down.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Decrease {label}")));
         let p = ui.painter();
         let c = rect.center();
@@ -377,7 +461,11 @@ pub fn pill_tabs(ui: &mut Ui, names: &[&str], selected: usize) -> Option<usize> 
             let (r, resp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, i == selected, *name));
             if i == selected || resp.hovered() {
-                ui.painter().rect_filled(r, egui::CornerRadius::same(5), if i == selected { t.selected } else { t.hover });
+                ui.painter().rect_filled(
+                    r,
+                    egui::CornerRadius::same(5),
+                    if i == selected { t.selected } else { t.hover },
+                );
             }
             ui.painter().text(r.center(), Align2::CENTER_CENTER, *name, font, t.text);
             if resp.clicked() {
@@ -391,13 +479,17 @@ pub fn pill_tabs(ui: &mut Ui, names: &[&str], selected: usize) -> Option<usize> 
 pub fn segmented(ui: &mut Ui, names: &[&str], selected: usize, enabled: bool) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
     let font = theme::font(12.0);
-    let widths: Vec<f32> = names.iter().map(|n| ui.fonts_mut(|f| f.layout_no_wrap((*n).to_string(), font.clone(), t.text).size().x) + 20.0).collect();
+    let widths: Vec<f32> = names
+        .iter()
+        .map(|n| ui.fonts_mut(|f| f.layout_no_wrap((*n).to_string(), font.clone(), t.text).size().x) + 20.0)
+        .collect();
     let total: f32 = widths.iter().sum();
     let mut out = None;
     ui.allocate_ui_with_layout(vec2(total, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (i, name) in names.iter().enumerate() {
-            let (r, resp) = ui.allocate_exact_size(vec2(widths[i], 24.0), if enabled { Sense::click() } else { Sense::hover() });
+            let (r, resp) = ui
+                .allocate_exact_size(vec2(widths[i], 24.0), if enabled { Sense::click() } else { Sense::hover() });
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, i == selected, *name));
             let on = i == selected;
             ui.painter().rect_filled(
@@ -411,7 +503,13 @@ pub fn segmented(ui: &mut Ui, names: &[&str], selected: usize, enabled: bool) ->
                     Color32::TRANSPARENT
                 },
             );
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, *name, font.clone(), if enabled { t.text } else { t.text_faint });
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                *name,
+                font.clone(),
+                if enabled { t.text } else { t.text_faint },
+            );
             if resp.clicked() {
                 out = Some(i);
             }
@@ -510,9 +608,15 @@ mod tests {
         });
         harness.run();
         for name in ["Bullets", "Bullets options", "Numbering", "Numbering options"] {
-            assert!(harness.get_by_role_and_label(Role::Button, name).rect().width() > 0.0, "{name} is a named target");
+            assert!(
+                harness.get_by_role_and_label(Role::Button, name).rect().width() > 0.0,
+                "{name} is a named target"
+            );
         }
-        assert!(harness.query_by_role_and_label(Role::Button, "More options").is_none(), "no shared arrow name remains");
+        assert!(
+            harness.query_by_role_and_label(Role::Button, "More options").is_none(),
+            "no shared arrow name remains"
+        );
     }
 
     /// The custom ribbon dropdown is a real combo box in the accessibility tree, named by its

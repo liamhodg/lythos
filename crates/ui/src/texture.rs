@@ -17,7 +17,11 @@ impl StageTexture {
         // re-encoding, so there the texture must be read as plain bytes; a surface that is itself
         // sRGB (the test harness) wants the sRGB view. Reading it as sRGB on a plain surface
         // decodes the colours twice: the stage came out darker and more saturated.
-        let format = if rs.target_format.is_srgb() { wgpu::TextureFormat::Bgra8UnormSrgb } else { wgpu::TextureFormat::Bgra8Unorm };
+        let format = if rs.target_format.is_srgb() {
+            wgpu::TextureFormat::Bgra8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Bgra8Unorm
+        };
         log::debug!("stage texture {format:?} on a {:?} surface", rs.target_format);
         let texture = rs.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("lythos stage"),
@@ -37,17 +41,27 @@ impl StageTexture {
         if slot.as_ref().is_some_and(|t| t.texture == texture) {
             return;
         }
-        let format = if rs.target_format.is_srgb() { wgpu::TextureFormat::Bgra8UnormSrgb } else { wgpu::TextureFormat::Bgra8Unorm };
+        let format = if rs.target_format.is_srgb() {
+            wgpu::TextureFormat::Bgra8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Bgra8Unorm
+        };
         log::debug!("stage texture shared with Chromium, read as {format:?}");
         Self::register(slot, rs, texture, format);
     }
 
     fn register(slot: &mut Option<Self>, rs: &RenderState, texture: wgpu::Texture, format: wgpu::TextureFormat) {
-        let view = texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
+        let view =
+            texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
         let mut renderer = rs.renderer.write();
         let id = match slot.take() {
             Some(old) => {
-                renderer.update_egui_texture_from_wgpu_texture(&rs.device, &view, wgpu::FilterMode::Linear, old.id);
+                renderer.update_egui_texture_from_wgpu_texture(
+                    &rs.device,
+                    &view,
+                    wgpu::FilterMode::Linear,
+                    old.id,
+                );
                 old.id
             }
             None => renderer.register_native_texture(&rs.device, &view, wgpu::FilterMode::Linear),
@@ -59,7 +73,12 @@ impl StageTexture {
     /// Write the rectangle `[x0, y0, x1, y1]` of `bgra` (a `w` × `h` frame) into the texture.
     pub fn write(&self, rs: &RenderState, bgra: &[u8], rect: [u32; 4]) {
         let (dw, dh) = (rect[2].saturating_sub(rect[0]), rect[3].saturating_sub(rect[1]));
-        if dw == 0 || dh == 0 || rect[2] > self.w || rect[3] > self.h || bgra.len() < self.w as usize * self.h as usize * 4 {
+        if dw == 0
+            || dh == 0
+            || rect[2] > self.w
+            || rect[3] > self.h
+            || bgra.len() < self.w as usize * self.h as usize * 4
+        {
             return;
         }
         rs.queue.write_texture(

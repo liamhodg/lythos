@@ -28,7 +28,10 @@ fn a_font_is_added_under_fonts_with_one_rule_between_the_markers() {
     s.execute("font.add", &json!({ "base64": woff2(), "name": "Other.woff2", "family": "Other" })).unwrap();
     let c = css(&s);
     assert_eq!(c.matches("/* lythos-fonts */").count(), 1);
-    assert_eq!(c.matches("@font-face{font-family:'").count() - before.matches("@font-face{font-family:'").count(), 2);
+    assert_eq!(
+        c.matches("@font-face{font-family:'").count() - before.matches("@font-face{font-family:'").count(),
+        2
+    );
     let r = s.execute("font.add", &json!({ "base64": woff2(), "name": "Other.woff2" })).unwrap();
     assert_eq!(r["member"], "fonts/Other-2.woff2");
     s.execute("edit.undo", &json!({})).unwrap();

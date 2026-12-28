@@ -16,7 +16,11 @@ pub(super) fn scene(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
     match run.step {
         0 if t > 6.0 => {
             let labels = app.session.active().map(|d| d.live.labels.clone()).unwrap_or_default();
-            eprintln!("[scene] labels: {} · first ids {:?}", labels.len(), labels.iter().take(3).map(|l| l.id.clone()).collect::<Vec<_>>());
+            eprintln!(
+                "[scene] labels: {} · first ids {:?}",
+                labels.len(),
+                labels.iter().take(3).map(|l| l.id.clone()).collect::<Vec<_>>()
+            );
             eprintln!("[scene] has 0:support: {}", labels.iter().any(|l| l.id == "0:support"));
             app.run("nav.goto", json!({ "shot": 6, "travel": false }));
             run.mark = t;
@@ -36,17 +40,33 @@ pub(super) fn scene(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
         3 if t > run.mark + 9.0 => {
             let d = app.session.active();
             let key = d.and_then(|d| d.live.shots.get(d.live.cur)).map(|s| s.key.clone()).unwrap_or_default();
-            let cam = d.and_then(|d| d.stage()).and_then(|s| s.shots.as_ref()).and_then(|m| m.get(&key)).and_then(|o| o.cam.clone());
+            let cam = d
+                .and_then(|d| d.stage())
+                .and_then(|s| s.shots.as_ref())
+                .and_then(|m| m.get(&key))
+                .and_then(|o| o.cam.clone());
             eprintln!(
                 "[scene] shot {key}: mode {:?}, keys {:?}",
                 cam.as_ref().map(|c| c.mode.clone()),
-                cam.as_ref().and_then(|c| c.keys.as_ref()).map(|k| k.iter().map(|x| (x.t, x.pos)).collect::<Vec<_>>())
+                cam.as_ref()
+                    .and_then(|c| c.keys.as_ref())
+                    .map(|k| k.iter().map(|x| (x.t, x.pos)).collect::<Vec<_>>())
             );
-            eprintln!("[scene] live camera: {:?} · errors {:?}", app.scene.cam_state, d.map(|d| d.live.errors.clone()));
+            eprintln!(
+                "[scene] live camera: {:?} · errors {:?}",
+                app.scene.cam_state,
+                d.map(|d| d.live.errors.clone())
+            );
             save(app, &run.dir, "scene-orbit.png");
             app.set_camera_mode(false);
             app.run("label.set", json!({ "id": "0:support", "set": { "dx": 40.0 } }));
-            let dx = app.session.active().and_then(|d| d.stage()).and_then(|s| s.labels.as_ref()).and_then(|l| l.get("0:support")).and_then(|o| o.dx);
+            let dx = app
+                .session
+                .active()
+                .and_then(|d| d.stage())
+                .and_then(|s| s.labels.as_ref())
+                .and_then(|l| l.get("0:support"))
+                .and_then(|o| o.dx);
             eprintln!("[scene] support label dx persisted: {dx:?}");
             app.run(
                 "shot.set",
@@ -107,8 +127,12 @@ pub(super) fn scene(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
             let out = run.dir.join("scene.lys");
             app.run("file.save_as", json!({ "path": out }));
             app.run("camera.reset", json!({ "key": "stSlice" }));
-            let left =
-                app.session.active().and_then(|d| d.stage()).and_then(|s| s.shots.as_ref()).map(|m| m.values().filter(|o| o.cam.is_some()).count());
+            let left = app
+                .session
+                .active()
+                .and_then(|d| d.stage())
+                .and_then(|s| s.shots.as_ref())
+                .map(|m| m.values().filter(|o| o.cam.is_some()).count());
             eprintln!("[scene] shots with a camera override after Reset to Authored: {left:?}");
             app.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -125,7 +149,8 @@ fn cur(app: &LythosApp) -> usize {
 pub(super) fn hide(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     match run.step {
         0 if t > 6.0 => {
-            let key = app.session.active().and_then(|d| d.live.shots.get(7).map(|s| s.key.clone())).unwrap_or_default();
+            let key =
+                app.session.active().and_then(|d| d.live.shots.get(7).map(|s| s.key.clone())).unwrap_or_default();
             app.run("shot.hide", json!({ "key": key }));
             run.mark = t;
             run.step = 1;
@@ -165,7 +190,11 @@ pub(super) fn hide(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Conte
             run.step = 22;
         }
         22 if t > run.mark + 3.0 => {
-            let (groups, show) = app.session.active().map(|d| (d.live.groups.clone(), d.live.shots[6].show.clone())).unwrap_or_default();
+            let (groups, show) = app
+                .session
+                .active()
+                .map(|d| (d.live.groups.clone(), d.live.shots[6].show.clone()))
+                .unwrap_or_default();
             eprintln!("[hide] groups {groups:?} shown {show:?}");
             for g in &show {
                 let r = app.run("scene.remove_object", json!({ "name": g }));
@@ -189,7 +218,7 @@ fn sizes(app: &LythosApp) -> String {
     format!(
         "show {} · page {:?} · frame {:?}",
         app.presenting(),
-        d.map(|d| app.live_size_now(d)).map(|s| (s.w, s.h)),
+        d.map(lythos_ui::stage_size).map(|s| (s.w, s.h)),
         app.capture_stage().map(|(w, h, _)| (w, h))
     )
 }
@@ -215,11 +244,16 @@ pub(super) fn present(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Co
             eprintln!("[present] after F: {}", sizes(app));
             save(app, &run.dir, "present-fullscreen.png");
             let before = title(app);
-            let refused = app.run("block.text", json!({ "target": { "slide": 6, "block": 1 }, "html": "Retyped in fullscreen" })).is_none();
+            let refused = app
+                .run(
+                    "block.text",
+                    json!({ "target": { "slide": 6, "block": 1 }, "html": "Retyped in fullscreen" }),
+                )
+                .is_none();
             app.begin_edit(6, 1, None);
             eprintln!(
                 "[present] fullscreen: edit refused {refused} · text edit started {} · title unchanged {}",
-                app.editing.is_some(),
+                app.edit.active.is_some(),
                 title(app) == before
             );
             app.run("nav.goto", json!({ "shot": 7, "travel": false }));
@@ -229,7 +263,9 @@ pub(super) fn present(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Co
         }
         4 if t > run.mark + 5.0 => {
             eprintln!("[present] after leaving: {}", sizes(app));
-            let ok = app.run("block.text", json!({ "target": { "slide": 6, "block": 1 }, "html": "Edited after leaving" })).is_some();
+            let ok = app
+                .run("block.text", json!({ "target": { "slide": 6, "block": 1 }, "html": "Edited after leaving" }))
+                .is_some();
             eprintln!("[present] editing is back: {ok}");
             app.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -248,7 +284,7 @@ pub(super) fn same(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Conte
         }
         1 if t > run.mark + 14.0 => {
             save(app, &run.dir, "same-edit.png");
-            app.start_show_here();
+            app.start_show(lythos_ui::ShowFrom::CurrentShot);
             run.mark = t;
             run.step = 2;
         }

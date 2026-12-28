@@ -18,7 +18,8 @@ fn public_host(url: &str) -> Option<String> {
     }
     let host = authority.split(':').next()?.trim_end_matches('.').to_ascii_lowercase();
     // Names only: a bare number is an address on some network, often this one.
-    let named = host.contains('.') && host.rsplit('.').next().is_some_and(|tld| tld.chars().any(|c| c.is_ascii_alphabetic()));
+    let named = host.contains('.')
+        && host.rsplit('.').next().is_some_and(|tld| tld.chars().any(|c| c.is_ascii_alphabetic()));
     (named && !host.ends_with(".local") && !host.ends_with(".localhost")).then_some(host)
 }
 
@@ -39,7 +40,17 @@ fn fetch(args: &Value, dir: &Path) -> Result<Value, String> {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let part = dir.join(format!("download-{n}"));
     let out = Command::new("curl")
-        .args(["-sS", "--fail", "-L", "--max-redirs", "5", "--proto", "=http,https", "--proto-redir", "=http,https"])
+        .args([
+            "-sS",
+            "--fail",
+            "-L",
+            "--max-redirs",
+            "5",
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            "=http,https",
+        ])
         .args(["--max-time", "25", "--max-filesize", &MAX_BYTES.to_string(), "-A", "Lythos/0.1", "-o"])
         .arg(&part)
         .arg("--")
@@ -54,7 +65,10 @@ fn fetch(args: &Value, dir: &Path) -> Result<Value, String> {
     let ext = lythos_model::image_ext(&bytes).filter(|_| bytes.len() as u64 <= MAX_BYTES);
     let Some(ext) = ext else {
         let _ = std::fs::remove_file(&part);
-        return Err("That address is not a PNG, JPEG, GIF or WebP picture. Find the address of the picture file itself.".into());
+        return Err(
+            "That address is not a PNG, JPEG, GIF or WebP picture. Find the address of the picture file itself."
+                .into(),
+        );
     };
     let name: String = url
         .split(['?', '#'])
@@ -66,13 +80,15 @@ fn fetch(args: &Value, dir: &Path) -> Result<Value, String> {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         .collect();
-    let stem: String = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s).trim_matches('.').chars().take(40).collect();
+    let stem: String =
+        name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s).trim_matches('.').chars().take(40).collect();
     let stem = if stem.is_empty() { "picture".to_owned() } else { stem };
     let path = dir.join(format!("{stem}-{n}.{ext}"));
     std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
     let size = lythos_model::image_size(&bytes).map_or_else(String::new, |(w, h)| format!(", {w}×{h}"));
-    let mut content =
-        vec![json!({ "type": "text", "text": format!("Saved to {}{size}. Use add_picture with this path to put it on a slide.", path.display()) })];
+    let mut content = vec![
+        json!({ "type": "text", "text": format!("Saved to {}{size}. Use add_picture with this path to put it on a slide.", path.display()) }),
+    ];
     if bytes.len() <= MAX_SHOWN {
         let mime = match ext {
             "jpg" | "jpeg" => "image/jpeg",
@@ -80,7 +96,8 @@ fn fetch(args: &Value, dir: &Path) -> Result<Value, String> {
             "webp" => "image/webp",
             _ => "image/png",
         };
-        content.push(json!({ "type": "image", "data": lythos_engine::cmd::base64_encode(&bytes), "mimeType": mime }));
+        content
+            .push(json!({ "type": "image", "data": lythos_engine::cmd::base64_encode(&bytes), "mimeType": mime }));
     }
     Ok(json!({ "content": content, "isError": false }))
 }

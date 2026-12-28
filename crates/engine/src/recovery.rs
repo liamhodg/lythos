@@ -1,6 +1,7 @@
-//! AutoRecover: 10 seconds after the last edit, and at most every 60 seconds,
-//! the full archive of each unsaved deck is written under the app's data folder. The copy goes
-//! on a clean save or close, and is offered on the next launch if it stays.
+//! AutoRecover: 10 seconds after the last edit (or at most 60 seconds after the first unbacked
+//! edit during continuous editing), and at most every 60 seconds, the full archive of each unsaved
+//! deck is written under the app's data folder. The copy goes on a clean save or close, and is
+//! offered on the next launch if it stays.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -17,6 +18,7 @@ use crate::DocState;
 
 pub const QUIET: Duration = Duration::from_secs(10);
 pub const SPACING: Duration = Duration::from_secs(60);
+pub const MAX_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -32,6 +34,9 @@ pub struct Entry {
     identity: Option<String>,
     #[serde(default)]
     generation: u64,
+    /// Only these copies belong to this edit history. Two sessions can recover the same seed.
+    #[serde(default)]
+    replaces: Vec<PathBuf>,
     #[serde(default)]
     pub(crate) bytes: Option<u64>,
 }
@@ -45,8 +50,10 @@ pub struct Status {
 
 #[derive(Default)]
 struct Track {
-    current: Option<Entry>,
+    /// Verified copies owned by this tab, newest last. Usually just one.
+    copies: Vec<Entry>,
     seen: Option<(u64, Instant)>,
+    dirty_since: Option<Instant>,
     wrote: Option<(u64, Instant)>,
     retry: Option<Instant>,
     status: Status,
@@ -57,14 +64,21 @@ impl Track {
         let revision = d.revision;
         // An earlier save can complete after a backup of newer edits. Keep
         // that backup, then refresh its destination and stamp on the next cycle.
-        let changed_destination = self.current.as_ref().is_some_and(|e| e.original != d.path || e.stamp != d.disk_stamp);
+        let changed_destination =
+            self.copies.last().is_some_and(|e| e.original != d.path || e.stamp != d.disk_stamp);
         let seen = self.seen.get_or_insert((revision, now));
         if seen.0 != revision {
             *seen = (revision, now);
         }
-        self.wrote.is_none_or(|(rev, time)| (rev != revision || changed_destination) && now.duration_since(time) >= SPACING)
-            && now.duration_since(seen.1) >= QUIET
-            && self.retry.is_none_or(|when| now >= when)
+        let needs_backup = self.wrote.is_none_or(|(rev, _)| rev != revision) || changed_destination;
+        if !needs_backup {
+            self.dirty_since = None;
+            return false;
+        }
+        let dirty_since = *self.dirty_since.get_or_insert(now);
+        let spacing_ok = self.wrote.is_none_or(|(_, time)| now.duration_since(time) >= SPACING);
+        let ready = now.duration_since(seen.1) >= QUIET || now.duration_since(dirty_since) >= MAX_INTERVAL;
+        spacing_ok && ready && self.retry.is_none_or(|when| now >= when)
     }
 
     fn finish(&mut self, revision: u64, now: Instant, result: Result<Entry, String>) -> Result<(), String> {
@@ -72,10 +86,9 @@ impl Track {
             Ok(entry) => {
                 self.status = Status { last_success: Some(entry.written), error: None };
                 self.wrote = Some((revision, now));
+                self.dirty_since = self.seen.filter(|(rev, _)| *rev != revision).map(|(_, at)| at);
                 self.retry = None;
-                if let Some(prev) = self.current.replace(entry) {
-                    discard(&prev);
-                }
+                self.copies = vec![entry];
                 Ok(())
             }
             Err(e) => {
@@ -119,7 +132,7 @@ impl Drop for BackupReceipt {
         if self.obsolete.load(Ordering::Acquire)
             && let Some(entry) = self.entry.as_ref()
         {
-            discard(entry);
+            remove_pair(entry);
         }
     }
 }
@@ -142,7 +155,8 @@ pub fn default_dir() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| home.map(|h| h.join(".local/share")));
+    let base =
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| home.map(|h| h.join(".local/share")));
     base.map(|b| b.join("Lythos").join("recover"))
 }
 
@@ -161,7 +175,8 @@ impl Recovery {
     pub(crate) fn adopt(&mut self, uid: u64, entry: Entry) {
         let track = self.tracks.entry(uid).or_default();
         track.status.last_success = Some(entry.written);
-        track.current = Some(entry);
+        track.copies = predecessors(&entry);
+        track.copies.push(entry);
     }
 
     pub fn status(&self, uid: u64) -> Option<&Status> {
@@ -177,14 +192,14 @@ impl Recovery {
         let mut out = Vec::new();
         let Some(dir) = self.dir.as_deref() else { return out };
         for d in docs.iter_mut().filter(|d| d.is_dirty()) {
-            if self.pending.as_ref().is_some_and(|j| j.context.document.get() == d.uid) {
+            if self.pending.as_ref().is_some_and(|j| j.context.document == d.uid) {
                 continue;
             }
             let t = self.tracks.entry(d.uid).or_default();
             if !t.due(d, now) {
                 continue;
             }
-            let result = Backup::freeze(d).and_then(|snapshot| publish(dir, &snapshot, t.current.as_ref(), |_| Ok(())));
+            let result = Backup::freeze(d).and_then(|snapshot| publish(dir, &snapshot, &t.copies, |_| Ok(())));
             out.push((d.uid, t.finish(d.revision, now, result)));
         }
         out
@@ -196,7 +211,7 @@ impl Recovery {
         if self.pending.as_ref().is_some_and(|j| j.worker.is_finished())
             && let Some(job) = self.pending.take()
         {
-            let uid = job.context.document.get();
+            let uid = job.context.document;
             let result = job
                 .worker
                 .join()
@@ -204,10 +219,12 @@ impl Recovery {
                 .and_then(|r| r)
                 .and_then(|mut receipt| receipt.entry.take().ok_or_else(|| "No backup receipt".to_string()));
             if let Some(t) = self.tracks.get_mut(&uid) {
-                let _ = t.finish(job.context.revision.get(), now, result);
+                let _ = t.finish(job.context.revision, now, result);
             }
         }
-        let Some(dir) = self.dir.as_ref() else { return self.pending.is_some() };
+        let Some(dir) = self.dir.as_ref() else {
+            return self.pending.is_some();
+        };
         for d in docs.iter_mut().filter(|d| d.is_dirty()) {
             let t = self.tracks.entry(d.uid).or_default();
             if !t.due(d, now) || self.pending.is_some() {
@@ -216,12 +233,12 @@ impl Recovery {
             let obsolete = Arc::new(AtomicBool::new(false));
             let canceled = Arc::clone(&obsolete);
             let dest = dir.clone();
-            let old = t.current.clone();
+            let old = t.copies.clone();
             let result = Backup::freeze(d).and_then(|snapshot| {
                 std::thread::Builder::new()
                     .name("lythos-backup".into())
                     .spawn(move || {
-                        let entry = publish(&dest, &snapshot, old.as_ref(), |_| Ok(()))?;
+                        let entry = publish(&dest, &snapshot, &old, |_| Ok(()))?;
                         Ok(BackupReceipt { entry: Some(entry), obsolete: canceled })
                     })
                     .map_err(|e| e.to_string())
@@ -237,21 +254,23 @@ impl Recovery {
     }
 
     /// Saving over an adopted generation would delete the just-saved deck on cleanup.
-    pub(crate) fn owns_path(&self, target: &str) -> bool {
-        let target = crate::io::canonical(target);
-        self.tracks.values().filter_map(|t| t.current.as_ref()).any(|e| crate::io::canonical(&e.file.to_string_lossy()) == target)
+    pub(crate) fn owns_path(&self, target: &Path) -> bool {
+        self.tracks
+            .values()
+            .flat_map(|t| &t.copies)
+            .any(|e| crate::file_access::resolve(&e.file).as_deref() == Ok(target))
     }
 
     pub fn forget(&mut self, uid: u64) {
-        if self.pending.as_ref().is_some_and(|j| j.context.document.get() == uid)
+        if self.pending.as_ref().is_some_and(|j| j.context.document == uid)
             && let Some(job) = self.pending.take()
         {
             job.obsolete.store(true, Ordering::Release);
             // Dropping the handle delivers cleanup to the receipt, even if it
             // finishes later. No blocking join on the UI thread.
         }
-        if let Some(entry) = self.tracks.remove(&uid).and_then(|t| t.current) {
-            discard(&entry);
+        if let Some(track) = self.tracks.remove(&uid) {
+            track.copies.iter().for_each(remove_pair);
         }
     }
 }
@@ -265,7 +284,12 @@ enum Step {
     Verified,
 }
 
-fn publish(dir: &Path, d: &Backup, previous: Option<&Entry>, check: impl Fn(Step) -> Result<(), String>) -> Result<Entry, String> {
+fn publish(
+    dir: &Path,
+    d: &Backup,
+    copies: &[Entry],
+    check: impl Fn(Step) -> Result<(), String>,
+) -> Result<Entry, String> {
     let err = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(err)?;
     let now = crate::now_secs();
@@ -276,10 +300,12 @@ fn publish(dir: &Path, d: &Backup, previous: Option<&Entry>, check: impl Fn(Step
     check(Step::BeforeDeck)?;
     d.archive.save(&file, now).map_err(|e| e.to_string())?;
     check(Step::DeckSaved)?;
+    let previous = copies.last();
     let entry = Entry {
         bytes: Some(std::fs::metadata(&file).map_err(err)?.len()),
         identity: Some(previous.and_then(|e| e.identity.clone()).unwrap_or(token)),
         generation: previous.map_or(1, |e| e.generation.saturating_add(1)),
+        replaces: copies.iter().map(|e| e.file.clone()).collect(),
         file,
         title: d.title.clone(),
         original: d.path.clone(),
@@ -296,41 +322,74 @@ fn publish(dir: &Path, d: &Backup, previous: Option<&Entry>, check: impl Fn(Step
         let _ = folder.sync_all();
     }
     check(Step::NotePublished)?;
-    if discover(&note).as_ref() != Some(&entry) {
+    if read_note(&note).filter(complete).as_ref() != Some(&entry) {
         return Err(format!("Cannot verify {}", note.display()));
     }
     check(Step::Verified)?;
+    // Publication is complete even if the session never collects the worker receipt.
+    copies.iter().for_each(remove_pair);
     Ok(entry)
 }
 
-fn discover(note: &Path) -> Option<Entry> {
+fn read_note(note: &Path) -> Option<Entry> {
     let e: Entry = serde_json::from_slice(&std::fs::read(note).ok()?).ok()?;
-    if e.file != note.with_extension("lys") || !e.file.is_file() || e.bytes.is_some_and(|n| std::fs::metadata(&e.file).map_or(true, |m| m.len() != n))
-    {
-        return None;
-    }
-    let (a, report) = crate::archive::Archive::open(&e.file).ok()?;
-    (a.contains("index.html") && report.skipped.is_empty()).then_some(e)
+    (e.file == note.with_extension("lys")).then_some(e)
 }
 
-/// Only a complete pair is a candidate. Generation breaks ties within a second and
-/// survives clock changes. Legacy notes have no identity and remain independent.
+fn notes(dir: &Path) -> impl Iterator<Item = Entry> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|path| path.extension().is_some_and(|x| x == "json") && !path.is_symlink())
+        .filter_map(|path| read_note(&path))
+}
+
+fn complete(e: &Entry) -> bool {
+    if !e.file.is_file()
+        || e.file.is_symlink()
+        || e.bytes.is_some_and(|n| std::fs::metadata(&e.file).map_or(true, |m| m.len() != n))
+    {
+        return false;
+    }
+    crate::archive::Archive::open(&e.file).is_ok_and(|(a, r)| a.contains("index.html") && r.skipped.is_empty())
+}
+
+/// Only a complete replacement hides an older copy. Keep independent branches
+/// and legacy copies without explicit replacement information visible.
 pub fn list(dir: &Path) -> Vec<Entry> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
-    let mut out: Vec<_> =
-        rd.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|note| discover(&note.path())).collect();
-    out.sort_by_cached_key(|e| std::cmp::Reverse((e.generation, e.written, e.file.clone())));
-    let mut seen = std::collections::HashSet::new();
-    out.retain(|e| e.identity.as_ref().is_none_or(|id| seen.insert(id.clone())));
-    out.sort_by_key(|e| std::cmp::Reverse(e.written));
+    let mut out: Vec<_> = notes(dir).filter(complete).collect();
+    let replaced: std::collections::HashSet<_> = out.iter().flat_map(|e| &e.replaces).cloned().collect();
+    out.retain(|e| !replaced.contains(&e.file));
+    out.sort_by_cached_key(|e| std::cmp::Reverse((e.written, e.generation, e.file.clone())));
     out
 }
 
-/// Never infer deletion targets from a group ID. Delete only the exact owned pair.
+/// A crash can leave an earlier pair behind. Capture the exact pairs when
+/// the offer is accepted so later cleanup cannot claim any newly written files.
+fn predecessors(entry: &Entry) -> Vec<Entry> {
+    let Some(dir) = entry.file.parent() else { return vec![] };
+    if entry.replaces.is_empty() || read_note(&entry.file.with_extension("json")).as_ref() != Some(entry) {
+        return vec![];
+    }
+    notes(dir)
+        .filter(|e| {
+            e.identity == entry.identity && e.generation < entry.generation && entry.replaces.contains(&e.file)
+        })
+        .filter(complete)
+        .collect()
+}
+
 pub fn discard(entry: &Entry) {
+    predecessors(entry).iter().for_each(remove_pair);
+    remove_pair(entry);
+}
+
+/// Only remove an exact pair, never a path derived from the group identity.
+fn remove_pair(entry: &Entry) {
     let note = entry.file.with_extension("json");
-    let current = std::fs::read(&note).ok().and_then(|b| serde_json::from_slice::<Entry>(&b).ok());
-    if current.as_ref() == Some(entry) && std::fs::remove_file(note).is_ok() {
+    if read_note(&note).as_ref() == Some(entry) && std::fs::remove_file(note).is_ok() {
         let _ = std::fs::remove_file(&entry.file);
     }
 }
@@ -347,7 +406,12 @@ mod tests {
         s.execute("file.new", &serde_json::json!({})).unwrap();
         s.execute("block.text", &serde_json::json!({"slide":0,"block":0,"html":"old"})).unwrap();
         let uid = s.doc().unwrap().uid;
-        let now = Instant::now();
+        let start = Instant::now();
+        s.recovery_tick(start);
+        assert_eq!(s.recovery_tick(start + QUIET), 1);
+        let old = list(dir.path()).remove(0);
+        s.execute("block.text", &serde_json::json!({"slide":0,"block":0,"html":"new"})).unwrap();
+        let now = start + QUIET + SPACING;
         assert!(!s.pump_recovery(now));
         assert!(s.pump_recovery(now + QUIET));
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -356,10 +420,39 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(list(dir.path()).len(), 1);
+        assert!(!old.file.exists(), "the worker retired the old pair before receipt collection");
         s.execute("file.save_as", &serde_json::json!({"path":dir.path().join("saved.lys")})).unwrap();
         assert!(!s.pump_recovery(now + QUIET));
         assert!(s.recovery.status(uid).is_none());
         assert!(list(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn saving_after_restart_retires_overlapping_generations_only_for_that_deck() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut s = crate::Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        let snapshot = Backup::freeze(s.doc_mut().unwrap()).unwrap();
+        let unrelated = publish(dir, &snapshot, &[], |_| Ok(())).unwrap();
+        let old = publish(dir, &snapshot, &[], |_| Ok(())).unwrap();
+        // The process stopped after publishing the new note but before retiring the old pair.
+        publish(dir, &snapshot, std::slice::from_ref(&old), |step| {
+            if step == Step::Verified { Err("interrupted".into()) } else { Ok(()) }
+        })
+        .unwrap_err();
+        drop(s);
+        let latest = list(dir).into_iter().find(|e| e.identity == old.identity).unwrap();
+        assert_ne!(latest.file, old.file);
+        assert!(old.file.exists());
+        let mut next = crate::Session::new();
+        next.recovery.dir = Some(dir.to_owned());
+        next.execute("file.recover", &serde_json::json!({"file":latest.file})).unwrap();
+        let overwrite = serde_json::json!({"path":old.file,"overwrite":true});
+        assert!(next.execute("file.save_as", &overwrite).is_err());
+        assert!(old.file.exists());
+        next.execute("file.save_as", &serde_json::json!({"path":dir.join("saved.lys")})).unwrap();
+        assert_eq!(list(dir), vec![unrelated]);
     }
 
     #[test]
@@ -370,9 +463,11 @@ mod tests {
             let mut s = crate::Session::new();
             s.execute("file.new", &serde_json::json!({})).unwrap();
             let d = s.doc_mut().unwrap();
-            let old = publish(dir, &Backup::freeze(d).unwrap(), None, |_| Ok(())).unwrap();
+            let old = publish(dir, &Backup::freeze(d).unwrap(), &[], |_| Ok(())).unwrap();
             d.archive.set("edit", vec![1], 0).unwrap();
-            let attempt = publish(dir, &Backup::freeze(d).unwrap(), Some(&old), |step| if step == stop { Err("interrupted".into()) } else { Ok(()) });
+            let attempt = publish(dir, &Backup::freeze(d).unwrap(), std::slice::from_ref(&old), |step| {
+                if step == stop { Err("interrupted".into()) } else { Ok(()) }
+            });
             assert!(attempt.is_err());
             let offers = list(dir);
             assert_eq!(offers.len(), 1, "{stop:?}");

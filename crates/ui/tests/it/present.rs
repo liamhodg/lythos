@@ -1,19 +1,16 @@
-use super::{live_app, on_slide_7, ready, say};
+use super::{live_app, ready, say, slide_7_app};
 use lythos_ui::present::Show;
 use lythos_ui::{LythosApp, StageKey};
 use serde_json::json;
 use std::time::Instant;
 
 fn ready_app() -> LythosApp {
-    let (mut app, log) = live_app();
-    say(&log, 1, ready(8));
-    app.logic(&egui::Context::default());
-    on_slide_7(&mut app);
-    app
+    slide_7_app().0
 }
 
 fn fullscreen(app: &mut LythosApp, on: bool) {
-    app.present.show = Some(Show { started: Instant::now(), last_move: Instant::now(), fullscreen: on, top_until: None });
+    app.present.show =
+        Some(Show { started: Instant::now(), last_move: Instant::now(), fullscreen: on, top_until: None });
 }
 
 fn title(app: &LythosApp) -> Option<String> {
@@ -48,7 +45,7 @@ fn moving_around_still_works_in_fullscreen_and_editing_returns_when_it_is_left()
     fullscreen(&mut app, true);
     assert!(app.run("nav.goto", json!({ "shot": 3, "travel": false })).is_some());
     app.begin_edit(6, 1, None);
-    assert!(app.editing.is_none(), "no text edit starts");
+    assert!(app.edit.active.is_none(), "no text edit starts");
     app.open_latex(6, 1);
     assert!(app.eq.latex.is_none(), "no LaTeX panel opens");
     app.press_stage_key(StageKey::Right);
@@ -80,7 +77,8 @@ fn a_show_never_starts_on_a_hidden_slide() {
     log.borrow_mut().sent.clear();
     app.start_show(lythos_ui::ShowFrom::Beginning);
     app.logic(&egui::Context::default());
-    let gotos: Vec<_> = log.borrow().sent.iter().filter(|m| m["op"] == "goto").map(|m| m["shot"].as_u64().unwrap()).collect();
+    let gotos: Vec<_> =
+        log.borrow().sent.iter().filter(|m| m["op"] == "goto").map(|m| m["shot"].as_u64().unwrap()).collect();
     assert_eq!(gotos.last(), Some(&1), "from the beginning skips the hidden first slide: {gotos:?}");
     app.end_show();
     app.run("shot.hide", json!({ "key": k1 })).unwrap();
@@ -90,7 +88,8 @@ fn a_show_never_starts_on_a_hidden_slide() {
     log.borrow_mut().sent.clear();
     app.start_show(lythos_ui::ShowFrom::Beginning);
     app.logic(&egui::Context::default());
-    let gotos: Vec<_> = log.borrow().sent.iter().filter(|m| m["op"] == "goto").map(|m| m["shot"].as_u64().unwrap()).collect();
+    let gotos: Vec<_> =
+        log.borrow().sent.iter().filter(|m| m["op"] == "goto").map(|m| m["shot"].as_u64().unwrap()).collect();
     assert_eq!(gotos.last(), Some(&2), "{gotos:?}");
 }
 
@@ -108,7 +107,10 @@ fn an_export_leaves_hidden_slides_out() {
     app.ui.export.range = 0;
     app.ui.export.kind = 0;
     app.start_export_to(dir.path().join("out.pdf"));
-    assert!(log.borrow().opened.iter().any(|(_, r, _)| matches!(r, lythos_ui::PageRole::Export)), "the export page opened");
+    assert!(
+        log.borrow().opened.iter().any(|(_, r, _)| matches!(r, lythos_ui::PageRole::Export)),
+        "the export page opened"
+    );
     let id = log.borrow().opened.len() as u64;
     // An export page reports the same ordered shots as the live page. The
     // export plan selects visible shots before sending any settle request.
@@ -116,14 +118,16 @@ fn an_export_leaves_hidden_slides_out() {
     for _ in 0..6 {
         app.logic(&ctx);
     }
-    let asked: Vec<u64> = log.borrow().sent.iter().filter(|m| m["op"] == "settle").map(|m| m["shot"].as_u64().unwrap()).collect();
+    let asked: Vec<u64> =
+        log.borrow().sent.iter().filter(|m| m["op"] == "settle").map(|m| m["shot"].as_u64().unwrap()).collect();
     assert_eq!(asked.first(), Some(&2), "the first request must target the first visible shot");
     assert!(!asked.contains(&0) && !asked.contains(&1), "hidden slides were exported: {asked:?}");
 }
 
 fn second_copy(dir: &std::path::Path) -> std::path::PathBuf {
     let to = dir.join("second.lys");
-    std::fs::copy(format!("{}/../../fixtures/free-decompression-v3.lys", env!("CARGO_MANIFEST_DIR")), &to).unwrap();
+    std::fs::copy(format!("{}/../../fixtures/free-decompression-v3.lys", env!("CARGO_MANIFEST_DIR")), &to)
+        .unwrap();
     to
 }
 
@@ -143,10 +147,13 @@ fn opening_a_second_deck_leaves_nothing_of_the_first_behind() {
     assert_ne!(first, second);
     assert!(app.eq.latex.is_none(), "the LaTeX panel of the first deck is still open over the second");
     assert!(app.eq.popover.is_none());
-    assert!(app.editing.is_none());
+    assert!(app.edit.active.is_none());
     assert_eq!(app.thumbs.doc, None, "thumbnails of the first deck are still on show");
-    assert!(app.thumbs.images.is_empty());
-    assert!(!app.session.documents().iter().find(|d| d.uid == first).unwrap().is_dirty(), "switching away must not mark the first deck changed");
+    assert!(app.thumbs.is_empty());
+    assert!(
+        !app.session.documents().iter().find(|d| d.uid == first).unwrap().is_dirty(),
+        "switching away must not mark the first deck changed"
+    );
     app.run("block.text", json!({ "target": { "slide": 6, "block": 1 }, "html": "In the second" })).unwrap();
     let i = app.session.documents().iter().position(|d| d.uid == first).unwrap();
     app.session.set_active(i);
@@ -172,7 +179,10 @@ fn opening_another_deck_commits_pending_typing_and_keeps_code_drafts_separate() 
     app.session.set_active(0);
     app.logic(&ctx);
     assert_eq!(app.ui.code.buf, "draft");
-    assert_eq!(app.session.doc().unwrap().text().unwrap().slides[6].blocks[1].title.as_deref(), Some("Last words"));
+    assert_eq!(
+        app.session.doc().unwrap().text().unwrap().slides[6].blocks[1].title.as_deref(),
+        Some("Last words")
+    );
 }
 
 #[test]
@@ -189,10 +199,24 @@ fn a_move_asked_while_the_page_reloads_is_held_and_made_once_it_is_back() {
     log.borrow_mut().sent.clear();
     log.borrow_mut().reloaded.clear();
     app.logic(&ctx);
-    assert!(log.borrow().reloaded.iter().filter(|p| p.0 == 1).count() <= 1, "a burst of edits reloads the page once: {:?}", log.borrow().reloaded);
-    assert!(log.borrow().sent.iter().all(|m| m["op"] != "goto"), "the page would drop a jump sent while it reloads");
+    assert!(
+        log.borrow().reloaded.iter().filter(|p| p.0 == 1).count() <= 1,
+        "a burst of edits reloads the page once: {:?}",
+        log.borrow().reloaded
+    );
+    assert!(
+        log.borrow().sent.iter().all(|m| m["op"] != "goto"),
+        "the page would drop a jump sent while it reloads"
+    );
+    let current = app.session.doc().unwrap().live.clone();
     say(&log, 1, ready(8));
+    say(&log, 1, json!({"op":"nav", "shot":0}));
     app.logic(&ctx);
-    let gotos: Vec<u64> = log.borrow().sent.iter().filter(|m| m["op"] == "goto").map(|m| m["shot"].as_u64().unwrap()).collect();
+    assert_eq!(app.session.doc().unwrap().live.cur, current.cur);
+    assert!(log.borrow().sent.iter().all(|m| m["op"] != "goto"), "a late page cannot release queued moves");
+    say(&log, 1, json!({"op":"ready", "level":2, "shots":current.shots, "groups":["m0"]}));
+    app.logic(&ctx);
+    let gotos: Vec<u64> =
+        log.borrow().sent.iter().filter(|m| m["op"] == "goto").map(|m| m["shot"].as_u64().unwrap()).collect();
     assert!(gotos.contains(&3), "the jump is made once the page is ready: {gotos:?}");
 }

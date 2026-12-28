@@ -1,4 +1,6 @@
+use ::base64::{Engine as _, engine::general_purpose::STANDARD};
 use lythos_archive::Archive;
+use lythos_model::html::{esc_attr, page_tags};
 use lythos_web::mime;
 
 use crate::base64;
@@ -6,96 +8,98 @@ use crate::base64;
 const SHIM: &str = include_str!("standalone.js");
 const TABLE_ID: &str = "lys-files";
 
-/// `</script` cannot appear inside a script element.
-fn script_safe(s: &str) -> String {
-    let mut safe = String::with_capacity(s.len());
-    let mut start = 0;
-    for (at, _) in s.match_indices("</") {
-        if s.get(at..at + 8).is_some_and(|tag| tag.eq_ignore_ascii_case("</script")) {
-            safe.push_str(&s[start..at + 1]);
-            safe.push('\\');
-            start = at + 1;
-        }
-    }
-    safe.push_str(&s[start..]);
-    safe
-}
-
 pub fn standalone(archive: &Archive) -> Result<Vec<u8>, String> {
     let page = &archive.get("index.html").ok_or("the deck has no index.html")?.bytes;
     let page = std::str::from_utf8(page).map_err(|_| "index.html is not text")?;
-    let mut members: Vec<_> = archive.iter().filter(|(p, _)| !p.starts_with(".lythos/")).map(|(p, e)| (p, e.bytes.as_ref())).collect();
-    let mut out = match lythos_model::patch_loader(page) {
+    let mut members: Vec<_> =
+        archive.iter().filter(|(p, _)| !p.starts_with(".lythos/")).map(|(p, e)| (p, e.bytes.as_ref())).collect();
+    let patch = lythos_model::patch_loader(page);
+    let page = match &patch {
         lythos_model::LoaderPatch::Applied(patched) => {
             if !archive.contains("lythos.js") {
                 members.push(("lythos.js", lythos_web::RUNTIME_JS.as_bytes()));
             }
-            patched
+            patched.as_str()
         }
-        _ => page.to_owned(),
+        _ => page,
     };
-    for &(path, body) in members.iter().filter(|(p, _)| p.ends_with(".js") && !p.contains('/')) {
-        let tag = format!("<script src=\"{path}\"></script>");
-        if out.contains(&tag) {
-            // The page that plays always runs the current runtime (it is what leaves hidden slides
-            // out); the table below keeps the deck's own members as they were.
-            let body = if path == "lythos.js" { lythos_web::RUNTIME_JS.into() } else { String::from_utf8_lossy(body) };
-            out = out.replace(&tag, &format!("<script>{}</script>", script_safe(&body)));
-        }
-    }
-    for &(path, css) in members.iter().filter(|(p, _)| p.ends_with(".css")) {
-        let css = inline_urls(&String::from_utf8_lossy(css), archive);
-        for tag in [format!("<link rel=\"stylesheet\" href=\"{path}\">"), format!("<link href=\"{path}\" rel=\"stylesheet\">")] {
-            out = out.replace(&tag, &format!("<style>{css}</style>"));
-        }
-    }
+    // Keep the doctype and opening head, and install the resolver before any resources.
+    let at = page_tags(page)
+        .find(|(_, t)| t.name != "html")
+        .map_or(0, |(range, t)| if t.name == "head" { range.end } else { range.start });
+    let mut out = page[..at].to_owned();
     // Base64 contains no HTML delimiters. Escape only the JSON member names.
-    use ::base64::{Engine as _, engine::general_purpose::STANDARD};
-    let mut head = format!("<script id=\"{TABLE_ID}\" type=\"application/json\">{{");
+    out.push_str(&format!("<script id=\"{TABLE_ID}\" type=\"application/json\">{{"));
     for (i, (path, bytes)) in members.into_iter().enumerate() {
         if i > 0 {
-            head.push(',');
+            out.push(',');
         }
         let name = serde_json::to_string(path).map_err(|e| e.to_string())?.replace('<', "\\u003c");
-        head.push_str(&format!("{name}:{{\"t\":\"{}\",\"b\":\"", mime(path)));
-        STANDARD.encode_string(bytes, &mut head);
-        head.push('"');
+        out.push_str(&format!("{name}:{{\"t\":\"{}\",\"b\":\"", mime(path)));
+        STANDARD.encode_string(bytes, &mut out);
+        out.push('"');
         if path == "app.js"
             && let Ok(js) = std::str::from_utf8(bytes)
             && let Some(hooks) = lythos_model::engine_hooks(js)
         {
-            head.push_str(r#","hooks":"#);
-            head.push_str(&serde_json::to_string(&hooks).map_err(|e| e.to_string())?.replace('<', "\\u003c"));
+            out.push_str(r#","hooks":"#);
+            out.push_str(&serde_json::to_string(&hooks).map_err(|e| e.to_string())?.replace('<', "\\u003c"));
         }
-        head.push('}');
+        out.push('}');
     }
-    head.push_str("}</script><script>");
-    head.push_str(SHIM);
-    head.push_str("</script>");
-    let lower = out.to_ascii_lowercase();
-    let at = lower.find("<head>").map(|i| i + 6).or_else(|| lower.find("<body")).unwrap_or(0);
-    out.insert_str(at, &head);
+    out.push_str("}</script><script>");
+    out.push_str(SHIM);
+    out.push_str("</script>");
+    playback(&page[at..], archive, &mut out);
     Ok(out.into_bytes())
 }
 
-fn inline_urls(css: &str, archive: &Archive) -> String {
-    let mut out = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some(a) = rest.find("url(") {
-        let tail = &rest[a + 4..];
-        let Some(b) = tail.find(')') else { break };
-        let path = tail[..b].trim().trim_matches(['"', '\'']).trim_start_matches("./");
-        out.push_str(&rest[..a]);
-        match archive.get(path) {
-            Some(e) if !path.starts_with("data:") && !path.starts_with(".lythos/") => {
-                out.push_str(&format!("url(data:{};base64,{})", mime(path), base64::encode(&e.bytes)));
+/// Rewrite local resources before the preload scanner can request sibling files.
+fn playback(page: &str, archive: &Archive, out: &mut String) {
+    let mut last = 0;
+    for (range, tag) in page_tags(page) {
+        let script = match tag.name.as_str() {
+            "link"
+                if tag
+                    .attr("rel")
+                    .is_some_and(|v| v.split_ascii_whitespace().any(|s| s.eq_ignore_ascii_case("stylesheet"))) =>
+            {
+                None
             }
-            _ => out.push_str(&rest[a..a + 5 + b]),
+            "script" if !tag.attr("type").is_some_and(|v| v.eq_ignore_ascii_case("module")) => {
+                let Some(path) = tag.script_path() else { continue };
+                if !path.ends_with(".js") || path.starts_with(".lythos/") {
+                    continue;
+                }
+                if path == "lythos.js" {
+                    Some(lythos_web::RUNTIME_JS.as_bytes())
+                } else {
+                    let Some(entry) = archive.get(path) else { continue };
+                    Some(entry.bytes.as_ref())
+                }
+            }
+            _ => continue,
+        };
+        out.push_str(&page[last..range.start]);
+        out.push('<');
+        out.push_str(&tag.name);
+        for (name, value) in tag.attrs {
+            if name == "src"
+                && let Some(bytes) = script
+            {
+                // Keep defer/async semantics and avoid escaping script source as HTML.
+                out.push_str(" src=\"data:text/javascript;charset=utf-8;base64,");
+                STANDARD.encode_string(bytes, out);
+                out.push('"');
+            } else {
+                let name = if name == "href" && script.is_none() { "data-lys-stylesheet" } else { &name };
+                out.push_str(&format!(" {name}=\"{}\"", esc_attr(&value)));
+            }
         }
-        rest = &tail[b + 1..];
+        out.push('>');
+        last = range.start + tag.len;
     }
-    out.push_str(rest);
-    out
+    out.push_str(&page[last..]);
 }
 
 /// The members of a standalone file written by [`standalone`], so Lythos can reopen it.
@@ -137,12 +141,19 @@ mod tests {
     fn everything_is_inside_and_nothing_names_the_network() {
         let html = String::from_utf8(standalone(&deck()).unwrap()).unwrap();
         assert!(!html.contains("<script src=\"lythos.js\">"), "static scripts are written in place");
-        assert!(html.contains("url(data:font/woff2;base64,AQID)"), "fonts become data URIs");
+        assert!(html.contains(r#"data-lys-stylesheet="fonts.css""#));
+        assert!(html.contains(r#""f.woff2":{"t":"font/woff2","b":"AQID"}"#));
         let without_ns = html.replace("http://www.w3.org/1999/xlink", "");
-        assert!(!without_ns.contains("http://") && !without_ns.contains("https://"), "no network address anywhere");
+        assert!(
+            !without_ns.contains("http://") && !without_ns.contains("https://"),
+            "no network address anywhere"
+        );
         assert!(html.contains("lys-files"));
-        assert_eq!(script_safe("π</Script></sCrIpT>"), "π<\\/Script><\\/sCrIpT>");
-        assert_eq!(html.matches("</script>").count(), html.matches("<script").count(), "app.js's own </script> is escaped");
+        assert_eq!(
+            html.matches("</script>").count(),
+            html.matches("<script").count(),
+            "app.js's own </script> is escaped"
+        );
     }
 
     #[test]
@@ -151,10 +162,12 @@ mod tests {
         let name = "media/</sCrIpT>.png";
         a.set(name, vec![1, 2], 0).unwrap();
         let css = "p { background: url(missing.png); mask: url(";
-        assert_eq!(inline_urls(css, &a), css);
+        a.set("fonts.css", css.as_bytes().to_vec(), 0).unwrap();
         let html = standalone(&a).unwrap();
         assert!(!String::from_utf8_lossy(&html).contains(name));
-        assert!(extract(&html).unwrap().iter().any(|(path, _)| path == name));
+        let files = extract(&html).unwrap();
+        assert!(files.iter().any(|(path, _)| path == name));
+        assert!(files.iter().any(|(path, body)| path == "fonts.css" && body == css.as_bytes()));
     }
 
     #[test]
@@ -165,14 +178,23 @@ mod tests {
         a.set("lib/x.js", b"export const x = 1;".to_vec(), 0).unwrap();
         let html = String::from_utf8(standalone(&a).unwrap()).unwrap();
         assert!(html.contains("window.__lysImport"), "the shim loads modules from the table");
-        assert!(extract(html.as_bytes()).unwrap().iter().any(|(p, _)| p == "scenes/a.js"), "nested modules stay in the table");
+        assert!(
+            extract(html.as_bytes()).unwrap().iter().any(|(p, _)| p == "scenes/a.js"),
+            "nested modules stay in the table"
+        );
     }
 
     #[test]
     fn the_page_plays_the_current_runtime_even_when_the_deck_holds_an_older_one() {
-        let html = String::from_utf8(standalone(&deck()).unwrap()).unwrap();
-        assert!(html.contains("function dropHidden"), "the runtime that leaves hidden slides out is the one that plays");
-        assert!(!html.contains("<script>window.L=1;</script>"), "the deck's older copy is not what plays");
+        let mut a = deck();
+        let page = "<!-- <script src='lythos.js'></script> --><script defer src='./lythos.js?v=1'></script>";
+        a.set("index.html", page, 0).unwrap();
+        let html = String::from_utf8(standalone(&a).unwrap()).unwrap();
+        assert!(html.contains("<!-- <script src='lythos.js'></script> -->"));
+        let (_, script) = lythos_model::html::page_tags(&html).find(|(_, t)| t.attr("defer").is_some()).unwrap();
+        let src = script.attr("src").unwrap().split_once("base64,").unwrap().1;
+        assert_eq!(base64::decode(src).unwrap(), lythos_web::RUNTIME_JS.as_bytes());
+        assert!(extract(html.as_bytes()).unwrap().iter().any(|(p, b)| p == "lythos.js" && b == b"window.L=1;"));
     }
 
     #[test]

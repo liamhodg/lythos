@@ -43,7 +43,8 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     if run.step != 1 || t < run.mark || app.export_busy() {
         return;
     }
-    let steps: Vec<Value> = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let steps: Vec<Value> =
+        std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let Some(step) = steps.get(run.sub) else {
         eprintln!("[script] done");
         app.quit_confirmed = true;
@@ -53,7 +54,7 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     };
     run.sub += 1;
     if let Some(cmd) = step.get("cmd").and_then(Value::as_str) {
-        let mut params = step.get("params").cloned().unwrap_or(Value::Null);
+        let mut params = step.get("params").cloned().unwrap_or_else(|| json!({}));
         fill(&mut params);
         let r = app.run(cmd, params);
         match &r {

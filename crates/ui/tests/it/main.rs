@@ -17,7 +17,9 @@ fn fixture() -> String {
 }
 
 fn harness(app: LythosApp) -> Harness<'static, LythosApp> {
-    Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app)
+    Harness::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app)
 }
 
 fn app_with_deck() -> LythosApp {
@@ -35,6 +37,20 @@ fn the_empty_window_offers_open_and_the_tabs() {
     }
     h.get_by_label_contains("Open a .lys deck");
     h.get_by_label_contains("No deck open");
+}
+
+#[test]
+fn appearance_button_overrides_the_system_theme_across_frames() {
+    let mut h = harness(app_with_deck());
+    h.run();
+    let before = h.state().ui.brightness;
+    h.get_by_label("Light/Dark appearance").click();
+    h.run();
+    h.step();
+    assert_ne!(h.state().ui.brightness, before);
+    h.state_mut().menu_action(&egui::Context::default(), "theme.system");
+    h.run();
+    assert_eq!(h.state().ui.brightness, before);
 }
 
 #[test]
@@ -92,6 +108,11 @@ fn the_file_page_lists_every_member_with_its_role() {
     assert_eq!(h.query_all_by_label("Original").count(), 12, "every member of the untouched fixture is Original");
     h.get_by_label_contains("Lythos deck · tar, uncompressed");
     h.get_by_label("Blocked");
+
+    h.state_mut().run("block.text", json!({"slide":6,"block":1,"html":"Updated"})).expect("edit");
+    h.run();
+    h.get_by_label("Modified");
+    assert_eq!(h.query_all_by_label("Original").count(), 11);
 }
 
 type Log = Rc<RefCell<NullLog>>;
@@ -191,7 +212,7 @@ fn rects_nav_time_and_errors_reach_the_engine() {
     app.logic(&egui::Context::default());
     let d = app.session.active().unwrap();
     assert_eq!((d.live.cur, d.live.t), (3, 2.5));
-    assert_eq!(d.live.rects.blocks.len(), 1);
+    assert_eq!(d.live.rects.blocks_for_slide(2).len(), 1);
     assert!(d.live.errors[0].contains("boom"));
     assert!(app.errors.iter().any(|e| e.contains("boom")));
 }
@@ -217,7 +238,9 @@ fn navigation_commands_are_forwarded_to_the_page() {
     assert!(sent.contains(&json!({"op": "goto", "shot": 2, "travel": false, "t": 0})));
     assert!(sent.contains(&json!({"op": "time", "t": 1.25})));
     let inputs = log.borrow().inputs.clone();
-    assert!(inputs.iter().any(|i| matches!(i, StageInput::Key { key: lythos_ui::StageKey::Right, down: true, .. })));
+    assert!(
+        inputs.iter().any(|i| matches!(i, StageInput::Key { key: lythos_ui::StageKey::Right, down: true, .. }))
+    );
 }
 
 #[test]
@@ -285,7 +308,8 @@ fn the_first_text_edit_of_a_plain_deck_republishes_and_reloads_every_page() {
 #[test]
 fn a_style_edit_installs_the_runtime_and_reloads_then_later_edits_redraw_one_block() {
     let (mut app, log) = ready_app();
-    app.run("block.style", json!({ "target": { "slide": 6, "block": 1 }, "set": { "fontSize": "60px" } })).expect("style");
+    app.run("block.style", json!({ "target": { "slide": 6, "block": 1 }, "set": { "fontSize": "60px" } }))
+        .expect("style");
     app.logic(&egui::Context::default());
     assert_eq!(log.borrow().reloaded.len(), 2);
     log.borrow_mut().reloaded.clear();
@@ -294,9 +318,16 @@ fn a_style_edit_installs_the_runtime_and_reloads_then_later_edits_redraw_one_blo
     assert!(log.borrow().reloaded.is_empty(), "the runtime is in the deck now: no reload");
     let sent = log.borrow().sent.clone();
     let m = sent.iter().find(|m| m["op"] == "block.set").expect("a block.set");
-    assert_eq!((m["slide"].as_u64(), m["block"].as_u64(), m["data"]["title"].as_str()), (Some(6), Some(1), Some("Again")));
+    assert_eq!(
+        (m["slide"].as_u64(), m["block"].as_u64(), m["data"]["title"].as_str()),
+        (Some(6), Some(1), Some("Again"))
+    );
     assert_eq!(m["data"]["style"]["fontSize"], "3.75vw");
-    assert_eq!(sent.iter().filter(|m| m["op"] == "block.set").count(), 2, "to the live page and the thumbnail page");
+    assert_eq!(
+        sent.iter().filter(|m| m["op"] == "block.set").count(),
+        2,
+        "to the live page and the thumbnail page"
+    );
 }
 
 #[test]
@@ -335,11 +366,14 @@ fn a_changed_card_marks_its_shots_stale_and_they_are_redone_after_a_pause() {
     assert_eq!(app.thumbs.done(), 5);
     // Card 2 shows in shot 2 (shot 3 is the same card's continuation in `ready`).
     // The first style edit installs the runtime and reloads; the thumbnail page announces itself again.
-    app.run("block.style", json!({ "target": { "slide": 2, "block": 0 }, "set": { "color": "#B3301A" } })).expect("style");
+    app.run("block.style", json!({ "target": { "slide": 2, "block": 0 }, "set": { "color": "#B3301A" } }))
+        .expect("style");
     app.logic(&ctx);
-    app.run("block.style", json!({ "target": { "slide": 2, "block": 0 }, "set": { "color": "#8E1F0E" } })).expect("style");
+    app.run("block.style", json!({ "target": { "slide": 2, "block": 0 }, "set": { "color": "#8E1F0E" } }))
+        .expect("style");
     app.logic(&ctx);
-    app.run("block.style", json!({ "target": { "slide": 2, "block": 0 }, "set": { "color": "#4D4740" } })).expect("style");
+    app.run("block.style", json!({ "target": { "slide": 2, "block": 0 }, "set": { "color": "#4D4740" } }))
+        .expect("style");
     app.logic(&ctx);
     log.borrow_mut().sent.clear();
     std::thread::sleep(lythos_ui::thumbs::REFRESH_AFTER + std::time::Duration::from_millis(50));
@@ -354,7 +388,11 @@ fn a_changed_card_marks_its_shots_stale_and_they_are_redone_after_a_pause() {
         let sent = std::mem::take(&mut log.borrow_mut().sent);
         for m in sent.iter().filter(|m| m["op"] == "settle") {
             asked.push(m["shot"].as_u64().unwrap());
-            say(&log, announced.unwrap_or(2), json!({"op": "settled", "id": m["id"], "shot": m["shot"], "texts": []}));
+            say(
+                &log,
+                announced.unwrap_or(2),
+                json!({"op": "settled", "id": m["id"], "shot": m["shot"], "texts": []}),
+            );
         }
     }
     assert_eq!(asked, [2], "only the shot showing the edited card is redone, once, however many edits there were");
@@ -373,6 +411,21 @@ fn title_html(app: &LythosApp) -> String {
 
 const BOLD_LABEL: &str = if cfg!(target_os = "macos") { "Bold (⌘B)" } else { "Bold (Ctrl+B)" };
 const ITALIC_LABEL: &str = if cfg!(target_os = "macos") { "Italic (⌘I)" } else { "Italic (Ctrl+I)" };
+
+#[test]
+fn menu_formatting_targets_the_selected_block() {
+    let mut app = selected_title_app();
+    let ctx = egui::Context::default();
+    app.menu_action(&ctx, "format.bold");
+    assert_eq!(title_html(&app), "<b>Stieltjes transform and its inverse</b>");
+    app.menu_action(&ctx, "align.center");
+    assert_eq!(app.session.block(6, 1).unwrap().style_value("textAlign"), Some("center"));
+    app.menu_action(&ctx, "kind.text");
+    assert_eq!(
+        app.session.block(6, 1).unwrap().text.as_deref(),
+        Some("<b>Stieltjes transform and its inverse</b>")
+    );
+}
 
 #[test]
 fn nothing_selected_means_no_pane_and_the_text_buttons_are_off() {
@@ -452,19 +505,22 @@ fn begin_edit_tells_the_page_which_block_and_where_the_caret_goes() {
         (m["slide"].as_u64(), m["block"].as_u64(), m["kind"].as_str(), m["x"].as_i64(), m["y"].as_i64()),
         (Some(6), Some(1), Some("title"), Some(300), Some(180))
     );
-    let e = app.editing.as_ref().expect("editing");
+    let e = app.edit.active.as_ref().expect("editing");
     assert_eq!((e.slide, e.block, e.dirty), (6, 1, false));
     assert_eq!(app.session.active().unwrap().selection.targets.len(), 1, "the edited block is the selection");
     app.begin_edit(6, 0, None);
     assert_eq!(sent_ops(&log, "edit.begin").last().unwrap()["kind"], "tag");
-    assert!(sent_ops(&log, "edit.begin").last().unwrap().get("x").is_none(), "no point: the caret goes to the end");
+    assert!(
+        sent_ops(&log, "edit.begin").last().unwrap().get("x").is_none(),
+        "no point: the caret goes to the end"
+    );
 }
 
 #[test]
 fn pictures_are_not_edited_in_place_but_html_blocks_are() {
     let (mut app, log) = edit_app();
     app.begin_edit(6, 2, None); // an html block: an equation written as markup
-    assert!(app.editing.is_some() && sent_ops(&log, "edit.begin").len() == 1);
+    assert!(app.edit.active.is_some() && sent_ops(&log, "edit.begin").len() == 1);
     assert_eq!(sent_ops(&log, "edit.begin")[0]["kind"], "html");
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     png.extend(8u32.to_be_bytes());
@@ -473,10 +529,12 @@ fn pictures_are_not_edited_in_place_but_html_blocks_are() {
     app.end_edit();
     say(&log, 1, json!({"op": "edit.ended"}));
     app.logic(&egui::Context::default());
-    let r = app.run("insert.picture", json!({ "slide": 6, "base64": lythos_engine::cmd::base64_encode(&png) })).unwrap();
+    let r = app
+        .run("insert.picture", json!({ "slide": 6, "base64": lythos_engine::cmd::base64_encode(&png) }))
+        .unwrap();
     log.borrow_mut().sent.clear();
     app.begin_edit(6, r["block"].as_u64().unwrap() as usize, None);
-    assert!(app.editing.is_none() && sent_ops(&log, "edit.begin").is_empty());
+    assert!(app.edit.active.is_none() && sent_ops(&log, "edit.begin").is_empty());
     assert!(app.toast.is_some());
 }
 
@@ -489,16 +547,20 @@ fn an_edit_session_is_one_undo_step_committed_when_the_page_confirms_the_end() {
     say(&log, 1, json!({"op": "text.input", "slide": 6, "block": 1, "html": "Stieltjes <i>transforms</i>"}));
     app.logic(&egui::Context::default());
     assert_eq!(title_html(&app), before, "the engine hears nothing until the edit ends");
-    assert!(app.editing.as_ref().unwrap().dirty);
+    assert!(app.edit.active.as_ref().unwrap().dirty);
     app.end_edit();
     assert_eq!(sent_ops(&log, "edit.end").len(), 1);
     assert_eq!(title_html(&app), before, "still waiting for the page's last word");
     say(&log, 1, json!({"op": "edit.ended"}));
     app.logic(&egui::Context::default());
     assert_eq!(title_html(&app), "Stieltjes <i>transforms</i>");
-    assert!(app.editing.is_none());
+    assert!(app.edit.active.is_none());
     let hist = app.run("edit.history", json!({})).unwrap();
-    assert_eq!(hist["undo"].as_array().unwrap().iter().filter(|l| *l == "Edit text").count(), 1, "one step, however many keystrokes");
+    assert_eq!(
+        hist["undo"].as_array().unwrap().iter().filter(|l| *l == "Edit text").count(),
+        1,
+        "one step, however many keystrokes"
+    );
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(title_html(&app), before);
 }
@@ -520,7 +582,11 @@ fn an_edit_that_changed_nothing_leaves_no_undo_step() {
 fn typed_html_is_normalised_when_it_is_committed() {
     let (mut app, log) = edit_app();
     app.begin_edit(6, 1, None);
-    say(&log, 1, json!({"op": "text.input", "slide": 6, "block": 1, "html": "<div onclick=\"x()\">one</div><div>two<script>bad()</script></div>"}));
+    say(
+        &log,
+        1,
+        json!({"op": "text.input", "slide": 6, "block": 1, "html": "<div onclick=\"x()\">one</div><div>two<script>bad()</script></div>"}),
+    );
     app.logic(&egui::Context::default());
     app.end_edit();
     say(&log, 1, json!({"op": "edit.ended"}));
@@ -551,7 +617,7 @@ fn an_unconfirmed_end_is_finished_after_a_short_wait() {
     app.end_edit();
     std::thread::sleep(std::time::Duration::from_millis(650));
     app.logic(&egui::Context::default());
-    assert!(app.editing.is_none());
+    assert!(app.edit.active.is_none());
     assert_eq!(title_html(&app), "Late");
 }
 
@@ -570,7 +636,7 @@ fn the_page_refusing_to_edit_clears_the_state_and_says_why() {
     app.begin_edit(6, 1, None);
     say(&log, 1, json!({"op": "edit.fail", "slide": 6, "block": 1, "reason": "the block is not on the page"}));
     app.logic(&egui::Context::default());
-    assert!(app.editing.is_none());
+    assert!(app.edit.active.is_none());
     assert!(app.toast.as_ref().is_some_and(|t| t.text.contains("not on the page")));
 }
 
@@ -584,11 +650,20 @@ fn the_mark_buttons_format_the_selected_text_while_editing_and_show_the_selectio
     h.run();
     h.get_by_label(BOLD_LABEL).click();
     h.run();
+    h.state_mut().run_command("format.italic");
+    h.state_mut().menu_action(&egui::Context::default(), "format.underline");
     let execs = sent_ops(&log, "exec");
-    assert_eq!(execs.len(), 1);
+    assert_eq!(execs.len(), 3);
     assert_eq!(execs[0]["cmd"], "bold");
+    assert_eq!(execs[1]["cmd"], "italic");
+    assert_eq!(execs[2]["cmd"], "underline");
+    h.state_mut().run_command("format.maths");
+    assert!(h.state().eq.popover.is_some());
     assert_eq!(title_html(h.state()), "Stieltjes transform and its inverse", "the block itself was not changed");
-    assert!(h.get_by_label("Grow font").accesskit_node().is_disabled(), "block-wide buttons wait until the edit ends");
+    assert!(
+        h.get_by_label("Grow font").accesskit_node().is_disabled(),
+        "block-wide buttons wait until the edit ends"
+    );
 }
 
 #[test]
@@ -598,14 +673,34 @@ fn typed_text_and_editing_keys_go_to_the_page_while_editing() {
     let mut h = harness(app);
     h.run();
     h.event(egui::Event::Text("é".into()));
-    h.event(egui::Event::Key { key: egui::Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
-    h.event(egui::Event::Key { key: egui::Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT });
+    h.event(egui::Event::Key {
+        key: egui::Key::Backspace,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.event(egui::Event::Key {
+        key: egui::Key::ArrowLeft,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    });
     h.event(egui::Event::Paste("pasted".into()));
     h.run();
     let inputs = log.borrow().inputs.clone();
     assert!(inputs.contains(&StageInput::Text("é".into())));
-    assert!(inputs.iter().any(|i| matches!(i, StageInput::Key { key: lythos_ui::StageKey::Backspace, down: true, .. })));
-    assert!(inputs.iter().any(|i| matches!(i, StageInput::Key { key: lythos_ui::StageKey::Left, mods, .. } if mods.shift)));
+    assert!(
+        inputs
+            .iter()
+            .any(|i| matches!(i, StageInput::Key { key: lythos_ui::StageKey::Backspace, down: true, .. }))
+    );
+    assert!(
+        inputs
+            .iter()
+            .any(|i| matches!(i, StageInput::Key { key: lythos_ui::StageKey::Left, mods, .. } if mods.shift))
+    );
     assert_eq!(sent_ops(&log, "edit.insert")[0]["text"], "pasted");
     assert_eq!(title_html(h.state()), "Stieltjes transform and its inverse");
 }
@@ -616,10 +711,18 @@ fn escape_ends_the_edit_and_is_not_sent_to_the_deck() {
     app.begin_edit(6, 1, None);
     let mut h = harness(app);
     h.run();
-    h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    h.event(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
     h.run();
     assert_eq!(sent_ops(&log, "edit.end").len(), 1);
-    assert!(!log.borrow().inputs.iter().any(|i| matches!(i, StageInput::Key { key: lythos_ui::StageKey::Escape, .. })));
+    assert!(
+        !log.borrow().inputs.iter().any(|i| matches!(i, StageInput::Key { key: lythos_ui::StageKey::Escape, .. }))
+    );
 }
 
 fn type_into(log: &Log, html: &str) {
@@ -627,7 +730,12 @@ fn type_into(log: &Log, html: &str) {
 }
 
 fn undo_labels(app: &mut LythosApp) -> Vec<String> {
-    app.run("edit.history", json!({})).unwrap()["undo"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect()
+    app.run("edit.history", json!({})).unwrap()["undo"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect()
 }
 
 #[test]
@@ -647,8 +755,11 @@ fn a_pause_in_typing_ends_a_burst_and_each_burst_is_its_own_undo_step() {
     std::thread::sleep(std::time::Duration::from_millis(1050));
     app.logic(&ctx);
     assert_eq!(undo_labels(&mut app), ["Edit text", "Edit text"]);
-    assert!(app.editing.is_some(), "the edit is still open");
-    assert!(sent_ops(&log, "block.set").is_empty() && log.borrow().reloaded.is_empty(), "the page that holds the caret is never redrawn mid-edit");
+    assert!(app.edit.active.is_some(), "the edit is still open");
+    assert!(
+        sent_ops(&log, "block.set").is_empty() && log.borrow().reloaded.is_empty(),
+        "the page that holds the caret is never redrawn mid-edit"
+    );
     app.end_edit();
     say(&log, 1, json!({"op": "edit.ended"}));
     app.logic(&ctx);
@@ -674,7 +785,8 @@ fn undo_while_editing_commits_ends_the_edit_and_redraws_the_card() {
     let (mut app, log) = edit_app();
     let ctx = egui::Context::default();
     // Give the deck its runtime first so card redraws go to the page instead of a reload.
-    app.run("block.style", json!({ "target": { "slide": 6, "block": 1 }, "set": { "color": "#B3301A" } })).expect("style");
+    app.run("block.style", json!({ "target": { "slide": 6, "block": 1 }, "set": { "color": "#B3301A" } }))
+        .expect("style");
     app.logic(&ctx);
     log.borrow_mut().sent.clear();
     log.borrow_mut().reloaded.clear();
@@ -684,11 +796,17 @@ fn undo_while_editing_commits_ends_the_edit_and_redraws_the_card() {
     app.logic(&ctx);
     let mut h = harness(app);
     h.run();
-    h.event(egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+    h.event(egui::Event::Key {
+        key: egui::Key::Z,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    });
     h.run();
     h.state_mut().logic(&egui::Context::default());
     let app = h.state_mut();
-    assert!(app.editing.is_none());
+    assert!(app.edit.active.is_none());
     assert_eq!(title_html(app), before, "the typed text was committed, then undone");
     assert_eq!(sent_ops(&log, "edit.end").len(), 1);
     let cards = sent_ops(&log, "card.set");
@@ -701,14 +819,26 @@ fn tab_moves_the_edit_to_the_next_text_block_of_the_card() {
     app.begin_edit(6, 1, None);
     let mut h = harness(app);
     h.run();
-    h.event(egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    h.event(egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
     h.run();
     say(&log, 1, json!({"op": "edit.ended"}));
     h.state_mut().logic(&egui::Context::default());
     h.run();
-    let e = h.state().editing.as_ref().expect("editing the next block");
+    let e = h.state().edit.active.as_ref().expect("editing the next block");
     assert_eq!((e.slide, e.block), (6, 2));
-    h.event(egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT });
+    h.event(egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    });
     h.run();
     assert_eq!(sent_ops(&log, "edit.tab").last().unwrap()["forward"], false);
     say(&log, 1, json!({"op": "edit.neighbour", "forward": false}));
@@ -716,7 +846,7 @@ fn tab_moves_the_edit_to_the_next_text_block_of_the_card() {
     say(&log, 1, json!({"op": "edit.ended"}));
     h.state_mut().logic(&egui::Context::default());
     h.run();
-    assert_eq!(h.state().editing.as_ref().map(|e| e.block), Some(1), "Shift+Tab goes back to the title");
+    assert_eq!(h.state().edit.active.as_ref().map(|e| e.block), Some(1), "Shift+Tab goes back to the title");
 }
 
 #[test]
@@ -740,29 +870,24 @@ fn the_format_pane_fields_wait_while_a_block_is_edited_in_place() {
     app.ui.pane_hidden = false;
     let mut h = harness(app);
     h.run();
-    assert!(h.get_by_label("Colour").accesskit_node().is_disabled() || h.query_all_by_label_contains("Colour").count() > 0);
+    assert!(
+        h.get_by_label("Colour").accesskit_node().is_disabled()
+            || h.query_all_by_label_contains("Colour").count() > 0
+    );
     h.get_by_label("Format Text");
-}
-
-fn on_slide_7(app: &mut LythosApp) {
-    let uid = app.session.active().unwrap().uid;
-    let shots: Vec<lythos_engine::ShotInfo> =
-        (0..8).map(|i| lythos_engine::ShotInfo { key: format!("k{i}"), card: i, poster: 7.0, ..Default::default() }).collect();
-    app.session.stage_ready(uid, shots, 2, vec![]);
-    app.session.stage_nav(uid, 6);
 }
 
 fn slide_7_app() -> (LythosApp, Log) {
     let (mut app, log) = live_app();
-    say(&log, 1, ready(8));
+    let shots: Vec<_> = (0..8).map(|i| json!({"key": format!("k{i}"), "card":i, "poster":7})).collect();
+    say(&log, 1, json!({"op":"ready", "level":2, "shots":shots, "groups":["m0"]}));
+    say(&log, 1, json!({"op":"nav", "shot":6}));
     app.logic(&egui::Context::default());
-    on_slide_7(&mut app);
     (app, log)
 }
 
 fn insert_tab_app() -> (LythosApp, Log) {
-    let (mut app, log) = edit_app();
-    on_slide_7(&mut app);
+    let (mut app, log) = slide_7_app();
     app.ui.tab = "Insert";
     (app, log)
 }
@@ -779,7 +904,10 @@ fn the_insert_tab_is_off_until_the_stage_is_running_and_then_inserts_text() {
         a
     });
     h.run();
-    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Title").accesskit_node().is_disabled(), "no shots yet");
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Title").accesskit_node().is_disabled(),
+        "no shots yet"
+    );
     let (app, _log) = insert_tab_app();
     let n = blocks_of(&app, 6).len();
     let mut h = harness(app);
@@ -806,14 +934,16 @@ fn the_box_gallery_lists_every_kind_and_inserts_the_one_chosen() {
     h.run();
     let blocks = blocks_of(h.state(), 6);
     assert_eq!(blocks.len(), n + 1);
-    assert_eq!(lythos_model::recognise_box(blocks.last().unwrap().html.as_deref().unwrap()), Some(lythos_model::BoxKind::Theorem));
+    assert_eq!(
+        lythos_model::recognise_box(blocks.last().unwrap().html.as_deref().unwrap()),
+        Some(lythos_model::BoxKind::Theorem)
+    );
     assert!(!h.state().ui.gallery_open, "the gallery closes after a choice");
 }
 
 #[test]
 fn selecting_a_box_opens_format_box_with_its_parts_and_item_buttons() {
-    let (mut app, _log) = edit_app();
-    on_slide_7(&mut app);
+    let (mut app, _log) = slide_7_app();
     app.run("insert.box", json!({ "slide": 6, "kind": "stats" })).unwrap();
     app.ui.pane_hidden = false;
     let mut h = harness(app);
@@ -821,10 +951,16 @@ fn selecting_a_box_opens_format_box_with_its_parts_and_item_buttons() {
     h.get_by_label("Format Box");
     h.get_by_label("Stat grid");
     h.get_by_label_contains("Item 1 ·");
-    let before = lythos_model::split_box(blocks_of(h.state(), 6).last().unwrap().html.as_deref().unwrap()).unwrap().children.len();
+    let before = lythos_model::split_box(blocks_of(h.state(), 6).last().unwrap().html.as_deref().unwrap())
+        .unwrap()
+        .children
+        .len();
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Add item").click();
     h.run();
-    let after = lythos_model::split_box(blocks_of(h.state(), 6).last().unwrap().html.as_deref().unwrap()).unwrap().children.len();
+    let after = lythos_model::split_box(blocks_of(h.state(), 6).last().unwrap().html.as_deref().unwrap())
+        .unwrap()
+        .children
+        .len();
     assert_eq!(after, before + 1);
 }
 
@@ -835,7 +971,11 @@ fn selecting_a_picture_shows_its_file_and_original_size() {
     png.extend(640u32.to_be_bytes());
     png.extend(480u32.to_be_bytes());
     png.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
-    app.run("insert.picture", json!({ "slide": 6, "base64": lythos_engine::cmd::base64_encode(&png), "name": "fig.png" })).unwrap();
+    app.run(
+        "insert.picture",
+        json!({ "slide": 6, "base64": lythos_engine::cmd::base64_encode(&png), "name": "fig.png" }),
+    )
+    .unwrap();
     app.ui.pane_hidden = false;
     let mut h = harness(app);
     h.run();
@@ -846,19 +986,20 @@ fn selecting_a_picture_shows_its_file_and_original_size() {
 
 #[test]
 fn the_position_tab_shows_the_stage_pixels_and_switches_a_block_between_card_and_free() {
-    let (mut app, _log) = edit_app();
-    on_slide_7(&mut app);
+    let (mut app, _log) = slide_7_app();
     app.run("select.set", json!({ "targets": [{ "kind": "block", "slide": 6, "block": 4 }] })).unwrap();
     app.ui.pane_tab = 1;
     let uid = app.session.active().unwrap().uid;
     let mut rs = app.session.active().unwrap().live.rects.clone();
-    rs.card = Some(lythos_engine::CardRect { slide: 6, rect: lythos_engine::Rect { x: 56.0, y: 63.0, w: 640.0, h: 584.0 } });
-    rs.blocks = vec![lythos_engine::BlockRect {
-        index: 4,
-        rect: lythos_engine::Rect { x: 90.0, y: 435.7, w: 572.0, h: 112.2 },
-        font_px: None,
-        look: Default::default(),
-    }];
+    rs.set_card_blocks(
+        lythos_engine::CardRect { slide: 6, rect: lythos_engine::Rect { x: 56.0, y: 63.0, w: 640.0, h: 584.0 } },
+        vec![lythos_engine::BlockRect {
+            index: 4,
+            rect: lythos_engine::Rect { x: 90.0, y: 435.7, w: 572.0, h: 112.2 },
+            font_px: None,
+            look: Default::default(),
+        }],
+    );
     app.session.stage_rects(uid, rs);
     app.ui.pane_hidden = false;
     let mut h = harness(app);
@@ -868,7 +1009,17 @@ fn the_position_tab_shows_the_stage_pixels_and_switches_a_block_between_card_and
     h.run();
     let b = &blocks_of(h.state(), 6)[4];
     let bx = b.box_.clone().expect("now free");
-    assert!((bx.x - 90.0 / 16.0).abs() < 0.02 && (bx.w - 572.0 / 16.0).abs() < 0.02, "it stays where it was: {bx:?}");
+    assert!(
+        (bx.x - 90.0 / 16.0).abs() < 0.02 && (bx.w - 572.0 / 16.0).abs() < 0.02,
+        "it stays where it was: {bx:?}"
+    );
+    h.state_mut().session.stage_rects(uid, Default::default());
+    h.run();
+    for (field, expected) in [("X", 90.0), ("Y", 435.7), ("W", 572.0)] {
+        let input = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, field);
+        let actual = input.accesskit_node().numeric_value().unwrap();
+        assert!((actual - expected).abs() < 0.1, "{field} showed {actual} while waiting for the stage");
+    }
     h.get_by_role_and_label(egui::accesskit::Role::Button, "In card").click();
     h.run();
     assert!(blocks_of(h.state(), 6)[4].box_.is_none());
@@ -903,7 +1054,13 @@ fn tab_in_a_box_asks_the_page_to_move_between_its_texts_and_the_page_hands_over_
     app.begin_edit(6, idx, None);
     let mut h = harness(app);
     h.run();
-    h.event(egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    h.event(egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
     h.run();
     assert_eq!(sent_ops(&log, "edit.tab")[0]["forward"], true);
     assert!(sent_ops(&log, "edit.end").is_empty(), "the box keeps the edit while it has more texts");
@@ -914,20 +1071,24 @@ fn tab_in_a_box_asks_the_page_to_move_between_its_texts_and_the_page_hands_over_
 
 #[test]
 fn copy_and_paste_buttons_carry_a_selected_block_to_the_system_clipboard_text() {
-    let (mut app, _log) = edit_app();
-    on_slide_7(&mut app);
+    let (mut app, _log) = slide_7_app();
     app.run("select.set", json!({ "targets": [{ "kind": "block", "slide": 6, "block": 4 }] })).unwrap();
-    let ctx = egui::Context::default();
     let n = blocks_of(&app, 6).len();
-    app.copy_selection(&ctx, false);
+    let mut h = harness(app);
+    h.state_mut().run_command("edit.copy");
+    h.step();
+    assert!(h.output().platform_output.commands.iter().any(
+        |cmd| matches!(cmd, egui::OutputCommand::CopyText(t) if lythos_engine::BlockClip::from_text(t).is_some())
+    ));
+    let app = h.state_mut();
     assert!(app.session.clipboard.is_some());
     app.paste_text("");
-    assert_eq!(blocks_of(&app, 6).len(), n + 1);
-    let text = lythos_engine::BlockClip { blocks: vec![blocks_of(&app, 6)[4].clone()], media: vec![] }.to_text();
+    assert_eq!(blocks_of(app, 6).len(), n + 1);
+    let text = lythos_engine::BlockClip { blocks: vec![blocks_of(app, 6)[4].clone()], media: vec![] }.to_text();
     app.paste_text(&text);
-    assert_eq!(blocks_of(&app, 6).len(), n + 2);
+    assert_eq!(blocks_of(app, 6).len(), n + 2);
     app.paste_text("plain words");
-    assert_eq!(blocks_of(&app, 6).len(), n + 3, "plain text falls back to the app clipboard");
+    assert_eq!(blocks_of(app, 6).len(), n + 3, "plain text falls back to the app clipboard");
 }
 
 #[test]
@@ -940,7 +1101,7 @@ fn the_thumbnail_page_visiting_other_shots_does_not_end_the_users_edit() {
     say(&log, 2, json!({"op": "text.input", "slide": 6, "block": 1, "html": "wrong page"}));
     say(&log, 2, json!({"op": "edit.ended"}));
     app.logic(&egui::Context::default());
-    assert!(app.editing.as_ref().is_some_and(|e| !e.dirty), "the edit goes on");
+    assert!(app.edit.active.as_ref().is_some_and(|e| !e.dirty), "the edit goes on");
     assert!(sent_ops(&log, "edit.end").is_empty());
 }
 
@@ -951,7 +1112,11 @@ fn a_text_json_that_does_not_parse_shows_a_bar_with_the_error() {
     let out = dir.path().join("bad.lys");
     let mut src = lythos_engine::Session::new();
     src.execute("file.open", &json!({ "path": fixture() })).unwrap();
-    src.execute("archive.replace", &json!({ "member": "text.json", "base64": lythos_engine::cmd::base64_encode(b"{ not json") })).unwrap();
+    src.execute(
+        "archive.replace",
+        &json!({ "member": "text.json", "base64": lythos_engine::cmd::base64_encode(b"{ not json") }),
+    )
+    .unwrap();
     src.execute("file.save_as", &json!({ "path": out })).unwrap();
     app.run("file.open", json!({ "path": out })).expect("a deck with bad text still opens");
     let mut h = harness(app);
@@ -979,9 +1144,12 @@ fn a_file_changed_by_another_program_offers_reload_or_keep_mine() {
     let mut app = LythosApp::new(Box::new(NullStage::default()), Services::default());
     app.run("file.open", json!({ "path": out })).expect("open");
     let ctx = egui::Context::default();
+    let original = app.session.doc().unwrap().disk_stamp().unwrap();
+    // Change the length before the first check, retaining the original timestamp.
+    let file = std::fs::OpenOptions::new().write(true).open(&out).unwrap();
+    file.set_len(original.0 + 1).unwrap();
+    file.set_modified(original.1).unwrap();
     app.logic(&ctx);
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    std::fs::write(&out, std::fs::read(fixture()).unwrap()).unwrap();
     let mut h = harness(app);
     h.run();
     h.state_mut().bars_pump_for_test();
@@ -990,6 +1158,16 @@ fn a_file_changed_by_another_program_offers_reload_or_keep_mine() {
     h.get_by_label("Keep mine").click();
     h.run();
     assert_eq!(h.query_all_by_label_contains("changed by another program").count(), 0);
+    let app = h.state_mut();
+    app.bars_pump_for_test();
+    assert!(!app.bars.changed(app.session.doc().unwrap()));
+    assert!(matches!(app.session.start_save(Default::default()), Err(lythos_engine::EngineError::DiskConflict)));
+    file.set_len(original.0 + 2).unwrap();
+    file.set_modified(original.1).unwrap();
+    app.bars_pump_for_test();
+    assert!(app.bars.changed(app.session.doc().unwrap()));
+    app.session.execute("file.save_as", &json!({"path":dir.path().join("saved.lys")})).unwrap();
+    assert!(!app.bars.changed(app.session.doc().unwrap()));
 }
 
 #[test]
@@ -1005,10 +1183,17 @@ fn the_format_pane_opens_and_closes_only_from_its_button() {
     h.state_mut().run("select.clear", json!({}));
     h.run();
     assert!(h.state().session.active().unwrap().selection.targets.is_empty());
-    assert!(h.query_all_by_label("Format Scene").count() + h.query_all_by_label("Format Text").count() >= 1, "deselecting does not close it");
+    assert!(
+        h.query_all_by_label("Format Scene").count() + h.query_all_by_label("Format Text").count() >= 1,
+        "deselecting does not close it"
+    );
     h.get_by_label("Format Pane").click();
     h.run();
-    assert_eq!(h.query_all_by_label("Format Scene").count() + h.query_all_by_label("Format Text").count(), 0, "the button closes it");
+    assert_eq!(
+        h.query_all_by_label("Format Scene").count() + h.query_all_by_label("Format Text").count(),
+        0,
+        "the button closes it"
+    );
 }
 
 #[test]
@@ -1062,7 +1247,12 @@ fn dragging_a_slide_in_the_list_moves_its_card_and_keeps_its_shots_together() {
 
 fn drag(h: &mut Harness<'static, LythosApp>, label: &str, to: egui::Pos2) {
     let from = h.get_by_label(label).rect().center();
-    let press = |pressed, pos| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let press = |pressed, pos| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
     h.event(egui::Event::PointerMoved(from));
     h.event(press(true, from));
     h.step();
@@ -1095,7 +1285,12 @@ fn the_new_slide_menu_offers_the_layouts_and_adds_the_one_picked() {
     let mut h = harness(app);
     h.run();
     let arrow = h.query_all_by_label_contains("New Slide").last().unwrap().rect().center();
-    let press = |pressed| egui::Event::PointerButton { pos: arrow, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let press = |pressed| egui::Event::PointerButton {
+        pos: arrow,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
     h.event(egui::Event::PointerMoved(arrow));
     h.event(press(true));
     h.step();
@@ -1114,7 +1309,8 @@ fn the_new_slide_menu_offers_the_layouts_and_adds_the_one_picked() {
 
 fn click_with(h: &mut Harness<'static, LythosApp>, label: &str, modifiers: egui::Modifiers) {
     let pos = h.get_by_label(label).rect().center();
-    let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+    let press =
+        |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
     h.event(egui::Event::ModifiersChanged(modifiers));
     h.event(egui::Event::PointerMoved(pos));
     h.event(press(true));
@@ -1134,9 +1330,27 @@ fn tap(h: &mut Harness<'static, LythosApp>, key: egui::Key, modifiers: egui::Mod
 }
 
 #[test]
+fn stage_shortcuts_do_not_delete_blocks_or_send_plain_keys_to_the_deck() {
+    use egui::{Key, Modifiers};
+    let (mut app, log) = ready_app();
+    app.run("select.set", json!({ "targets": [{ "kind": "block", "slide": 0, "block": 0 }] })).unwrap();
+    let mut h = harness(app);
+    h.run();
+    let before = slide_json(h.state());
+    tap(&mut h, Key::Backspace, Modifiers::COMMAND);
+    tap(&mut h, Key::F, Modifiers::CTRL);
+    tap(&mut h, Key::Space, Modifiers::ALT);
+    assert!(before == slide_json(h.state()));
+    assert!(!log.borrow().inputs.iter().any(|i| matches!(i, StageInput::Key { down: true, .. })));
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    assert!(before != slide_json(h.state()));
+}
+
+#[test]
 fn the_thumbnail_pane_picks_several_slides_and_cuts_copies_and_pastes_them() {
     let (mut app, log) = live_app();
-    let shots: Vec<_> = (0..5).map(|i| json!({"key": format!("s{i}"), "same": false, "card": i, "poster": 7})).collect();
+    let shots: Vec<_> =
+        (0..5).map(|i| json!({"key": format!("s{i}"), "same": false, "card": i, "poster": 7})).collect();
     say(&log, 1, json!({"op": "ready", "level": 2, "shots": shots, "groups": ["m0"]}));
     app.logic(&egui::Context::default());
     let before = slide_json(&app).len();
@@ -1166,6 +1380,9 @@ fn the_thumbnail_pane_picks_several_slides_and_cuts_copies_and_pastes_them() {
     click_with(&mut h, "Slide 1", none);
     click_with(&mut h, "Slide 2", shift);
     h.event(egui::Event::Copy);
+    h.step();
+    assert!(h.output().platform_output.commands.iter().any(|cmd|
+        matches!(cmd, egui::OutputCommand::CopyText(t) if lythos_engine::SlideClip::from_text(t).is_some_and(|c| c.cards.len() == 2))));
     h.run();
     click_with(&mut h, "Slide 5", none);
     h.event(egui::Event::Paste("whatever else the system holds".into()));
@@ -1186,11 +1403,16 @@ fn the_thumbnail_pane_picks_several_slides_and_cuts_copies_and_pastes_them() {
     click_with(&mut h, "Slide 3", none);
     tap(&mut h, egui::Key::ArrowUp, cmd);
     assert_eq!(keys(h.state()), ["s0", "s2", "s1", "s3"]);
+
+    tap(&mut h, egui::Key::A, cmd);
+    h.state_mut().run_command("shot.duplicate");
+    assert_eq!(keys(h.state()).len(), 8);
+    assert_eq!(picked(&h), keys(h.state())[4..]);
 }
 
 fn use_synthetic_cards(app: &mut LythosApp) {
     let mut deck = app.session.doc().expect("deck").clone();
     deck.card_check = false;
-    app.session.close_document(0);
+    app.session.discard_document(0).unwrap();
     app.session.add_document(deck);
 }

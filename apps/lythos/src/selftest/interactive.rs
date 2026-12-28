@@ -118,7 +118,9 @@ pub(super) fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Conte
             run.step = 4;
         }
         4 if run.sub > 0 || t > run.mark + 1. => {
-            let Some(l) = app.eq.latex.as_mut().filter(|l| l.settled()) else { return };
+            let Some(l) = app.eq.latex.as_mut().filter(|l| l.settled()) else {
+                return;
+            };
             if run.sub > 0 {
                 s.equation.push((t - run.mark) * 1000.);
             }

@@ -170,7 +170,12 @@ pub struct ShotOverride {
     #[serde(rename = "tOff", default, skip_serializing_if = "Option::is_none")]
     pub t_off: Option<f64>,
     /// `Some(None)` is a JSON `null`, which is meaningful: it clears the stop time.
-    #[serde(rename = "tMax", default, deserialize_with = "double_option", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "tMax",
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub t_max: Option<Option<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub still: Option<bool>,
@@ -185,6 +190,10 @@ pub struct ShotOverride {
 }
 
 impl ShotOverride {
+    pub fn keyed_camera(&self) -> Option<&CamOverride> {
+        self.cam.as_ref().filter(|c| c.mode == "keys" && c.keys.as_ref().is_some_and(|keys| !keys.is_empty()))
+    }
+
     pub fn is_empty(&self) -> bool {
         *self == ShotOverride::default()
     }

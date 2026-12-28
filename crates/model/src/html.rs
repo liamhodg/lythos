@@ -1,15 +1,57 @@
 //! Apply [`normalise_inline`] only to edited text. Raw HTML blocks use [`strip_active`].
 
+use std::ops::Range;
+
 const ALLOWED_TAGS: [&str; 13] = ["i", "em", "b", "strong", "u", "s", "sub", "sup", "span", "a", "ul", "ol", "li"];
 /// Lists carry their own look: a deck's style sheet may remove markers, and saved and exported
 /// pages must not depend on the editor.
 const BULLETS_OPEN: &str = "<ul style=\"margin: 0; padding-left: 1.3em; list-style: disc outside\">";
 const NUMBERS_OPEN: &str = "<ol style=\"margin: 0; padding-left: 1.3em; list-style: decimal outside\">";
-const ALLOWED_STYLE: [&str; 8] =
-    ["color", "background-color", "font-family", "font-size", "font-style", "font-weight", "text-decoration", "letter-spacing"];
+const ALLOWED_STYLE: [&str; 8] = [
+    "color",
+    "background-color",
+    "font-family",
+    "font-size",
+    "font-style",
+    "font-weight",
+    "text-decoration",
+    "letter-spacing",
+];
 
-fn is_zero_width(c: char) -> bool {
-    matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}')
+pub(crate) fn unesc(v: &str) -> String {
+    v.replace("&nbsp;", "\u{a0}")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// Plain text for inline content, or spaced summaries of separate elements.
+fn without_tags(html: &str, separator: &str) -> String {
+    let mut text = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                text.push_str(separator);
+            }
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    unesc(&text)
+}
+
+pub fn text_content(html: &str) -> String {
+    without_tags(html, "")
+}
+
+pub fn plain_text(html: &str) -> String {
+    without_tags(html, " ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn next_lt(s: &str) -> usize {
@@ -17,20 +59,126 @@ fn next_lt(s: &str) -> usize {
     s[first..].find('<').map_or(s.len(), |p| p + first)
 }
 
-pub(crate) fn esc_attr(v: &str) -> String {
+pub fn esc_attr(v: &str) -> String {
     v.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 pub struct Tag {
     pub name: String,
     pub closing: bool,
+    /// Decoded values. Escape exactly once when writing a tag.
     pub attrs: Vec<(String, String)>,
     pub len: usize,
+}
+
+impl Tag {
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    pub(crate) fn has_class(&self, name: &str) -> bool {
+        self.attr("class").is_some_and(|v| v.split_whitespace().any(|c| c == name))
+    }
+
+    fn raw_text(&self, opening: &str) -> bool {
+        !self.closing
+            && (matches!(self.name.as_str(), "script" | "style" | "textarea")
+                || (self.name == "title" && !opening.ends_with("/>")))
+    }
+
+    pub fn script_path(&self) -> Option<&str> {
+        let path = self.attr("src")?.trim().split(['?', '#']).next()?;
+        Some(path.trim_start_matches("./"))
+    }
+}
+
+fn raw_close(body: &str, name: &str) -> Option<usize> {
+    body.match_indices("</").find_map(|(at, _)| {
+        let (tag, tail) = body[at + 2..].split_at_checked(name.len())?;
+        let next = *tail.as_bytes().first()?;
+        if !tag.eq_ignore_ascii_case(name) || !(next.is_ascii_whitespace() || matches!(next, b'>' | b'/')) {
+            return None;
+        }
+        Some(at)
+    })
+}
+
+fn raw_text_end(body: &str, name: &str) -> Option<usize> {
+    let at = raw_close(body, name)?;
+    Some(at + read_tag(&body[at..])?.len)
+}
+
+/// Byte ranges of opening and closing tags. Comments and declarations have no
+/// tag. Raw-text opening ranges include the body up to the closing tag.
+/// The opening tag alone occupies the first tag.len bytes.
+pub fn markup(page: &str) -> impl Iterator<Item = (Range<usize>, Option<Tag>)> {
+    let mut pos = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let start = pos + page[pos..].find('<')?;
+            let rest = &page[start..];
+            if rest.starts_with("<!") {
+                let end = if rest.starts_with("<!--") { "-->" } else { ">" };
+                pos = rest.find(end).map_or(page.len(), |i| start + i + end.len());
+                return Some((start..pos, None));
+            }
+            let Some(tag) = read_tag(rest) else {
+                pos = start + 1;
+                continue;
+            };
+            let end = start + tag.len;
+            pos = if tag.raw_text(&page[start..end]) {
+                raw_close(&page[end..], &tag.name).map_or(page.len(), |i| end + i)
+            } else {
+                end
+            };
+            return Some((start..pos, Some(tag)));
+        }
+    })
+}
+
+/// Opening tags in the page. A raw-text element's range includes its closing
+/// tag so a loader can be replaced intact.
+pub fn page_tags(page: &str) -> impl Iterator<Item = (Range<usize>, Tag)> {
+    let mut tags = markup(page);
+    std::iter::from_fn(move || {
+        loop {
+            let (mut range, tag) = tags.next()?;
+            let Some(tag) = tag.filter(|t| !t.closing) else { continue };
+            if tag.raw_text(&page[range.start..range.start + tag.len]) {
+                range.end = tags.next()?.0.end;
+            }
+            return Some((range, tag));
+        }
+    })
 }
 
 pub use read_tag as read_tag_pub;
 
 pub fn read_tag(s: &str) -> Option<Tag> {
+    let mut attrs = Vec::new();
+    let (name, closing, len) = scan_tag(s, |key, _, val| {
+        let value = if val.contains('&') { unesc(val) } else { val.to_owned() };
+        attrs.push((key.to_ascii_lowercase(), value));
+    })?;
+    Some(Tag { name: name.to_ascii_lowercase(), closing, attrs, len })
+}
+
+/// Locate an attribute for an in-place edit, preserving the original spelling and quoting elsewhere.
+pub fn attribute<'a>(tag: &'a str, name: &str) -> Option<(Range<usize>, &'a str)> {
+    let mut found = None;
+    scan_tag(tag, |key, range, value| {
+        if found.is_none() && key.eq_ignore_ascii_case(name) {
+            found = Some((range, value));
+        }
+    })?;
+    found
+}
+
+fn scan_tag<'a>(
+    s: &'a str,
+    mut attr: impl FnMut(&'a str, Range<usize>, &'a str),
+) -> Option<(&'a str, bool, usize)> {
     if !s.starts_with('<') {
         return None;
     }
@@ -47,27 +195,24 @@ pub fn read_tag(s: &str) -> Option<Tag> {
     if i == name_start || !b[name_start].is_ascii_alphabetic() {
         return None;
     }
-    let name = s[name_start..i].to_ascii_lowercase();
-    let mut attrs = Vec::new();
+    let name = &s[name_start..i];
     loop {
         while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'/') {
             i += 1;
         }
-        if i >= b.len() {
-            return Some(Tag { name, closing, attrs, len: s.len() });
-        }
-        if b[i] == b'>' {
-            return Some(Tag { name, closing, attrs, len: i + 1 });
+        if i == b.len() || b[i] == b'>' {
+            return Some((name, closing, (i + 1).min(b.len())));
         }
         let ns = i;
         while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'=' && b[i] != b'>' && b[i] != b'/' {
             i += 1;
         }
-        let an = s[ns..i].to_ascii_lowercase();
+        let mut end = i;
+        let an = &s[ns..end];
         while i < b.len() && b[i].is_ascii_whitespace() {
             i += 1;
         }
-        let mut val = String::new();
+        let mut val = "";
         if b.get(i) == Some(&b'=') {
             i += 1;
             while i < b.len() && b[i].is_ascii_whitespace() {
@@ -80,7 +225,7 @@ pub fn read_tag(s: &str) -> Option<Tag> {
                     while i < b.len() && b[i] != q {
                         i += 1;
                     }
-                    val = s[vs..i.min(b.len())].to_owned();
+                    val = &s[vs..i];
                     i = (i + 1).min(b.len());
                 }
                 _ => {
@@ -88,18 +233,22 @@ pub fn read_tag(s: &str) -> Option<Tag> {
                     while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' {
                         i += 1;
                     }
-                    val = s[vs..i].to_owned();
+                    val = &s[vs..i];
                 }
             }
+            end = i;
         }
         if !an.is_empty() {
-            attrs.push((an, val));
+            attr(an, ns..end, val);
         }
     }
 }
 
 fn clean_class(v: &str) -> String {
-    v.split_whitespace().filter(|c| c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')).collect::<Vec<_>>().join(" ")
+    v.split_whitespace()
+        .filter(|c| c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn clean_style(v: &str) -> String {
@@ -121,10 +270,10 @@ fn clean_style(v: &str) -> String {
     out.join("; ")
 }
 
-fn clean_href(v: &str) -> Option<String> {
+pub fn clean_href(v: &str) -> Option<&str> {
     let t = v.trim();
     let low = t.to_ascii_lowercase();
-    ["http://", "https://", "mailto:"].iter().any(|s| low.starts_with(s)).then(|| t.to_owned())
+    ["http://", "https://", "mailto:"].iter().any(|s| low.starts_with(s)).then_some(t)
 }
 
 fn open_tag(t: &Tag) -> String {
@@ -134,25 +283,24 @@ fn open_tag(t: &Tag) -> String {
         _ => {}
     }
     let mut out = format!("<{}", t.name);
-    let get = |k: &str| t.attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
     match t.name.as_str() {
         "span" => {
-            if let Some(c) = get("class").map(clean_class).filter(|c| !c.is_empty()) {
+            if let Some(c) = t.attr("class").map(clean_class).filter(|c| !c.is_empty()) {
                 out.push_str(&format!(" class=\"{}\"", esc_attr(&c)));
             }
-            if let Some(s) = get("style").map(clean_style).filter(|s| !s.is_empty()) {
+            if let Some(s) = t.attr("style").map(clean_style).filter(|s| !s.is_empty()) {
                 out.push_str(&format!(" style=\"{}\"", esc_attr(&s)));
             }
-            if let Some(d) = get("data-tex") {
+            if let Some(d) = t.attr("data-tex") {
                 out.push_str(&format!(" data-tex=\"{}\"", esc_attr(d)));
             }
-            if let Some(id) = get("id").map(clean_class).filter(|c| !c.is_empty()) {
+            if let Some(id) = t.attr("id").map(clean_class).filter(|c| !c.is_empty()) {
                 out.push_str(&format!(" id=\"{}\"", esc_attr(&id)));
             }
         }
         "a" => {
-            if let Some(h) = get("href").and_then(clean_href) {
-                out.push_str(&format!(" href=\"{}\"", esc_attr(&h)));
+            if let Some(h) = t.attr("href").and_then(clean_href) {
+                out.push_str(&format!(" href=\"{}\"", esc_attr(h)));
             }
         }
         _ => {}
@@ -163,8 +311,8 @@ fn open_tag(t: &Tag) -> String {
 
 pub fn normalise_inline(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    // Open elements: (name, kept, is_maths_span).
-    let mut stack: Vec<(String, bool, bool)> = Vec::new();
+    // Each open element remembers whether it is inside a maths span.
+    let mut stack: Vec<(String, bool)> = Vec::new();
     let mut pending_br = false;
     let mut last_was_space_from_nbsp = false;
     let mut i = 0;
@@ -185,7 +333,7 @@ pub fn normalise_inline(input: &str) -> String {
         {
             // A typeset formula is KaTeX's own markup, whose inline styles place every sub- and
             // superscript: it is kept whole, minus anything active.
-            if !tag.closing && tag.name == "span" && tag.attrs.iter().any(|(k, v)| k == "class" && v.split_whitespace().any(|c| c == "lys-tex")) {
+            if !tag.closing && tag.name == "span" && tag.has_class("lys-tex") {
                 let end = crate::tex::matching_close(input, i + tag.len);
                 flush_br(&mut out, &mut pending_br);
                 out.push_str(&strip_active(&input[i..end]));
@@ -208,26 +356,20 @@ pub fn normalise_inline(input: &str) -> String {
                 }
                 "div" | "p" => pending_br = true,
                 "script" | "style" if !tag.closing => {
-                    let end = format!("</{name}>");
-                    let low = input[i..].to_ascii_lowercase();
-                    i += low.find(&end).map_or(input.len() - i, |e| e + end.len());
+                    i += raw_text_end(&input[i..], name).unwrap_or(input.len() - i);
                 }
                 n if ALLOWED_TAGS.contains(&n) => {
                     if tag.closing {
-                        if let Some(pos) = stack.iter().rposition(|(s, _, _)| s == n) {
-                            while stack.len() > pos {
-                                if let Some((s, kept, _)) = stack.pop()
-                                    && kept
-                                {
-                                    out.push_str(&format!("</{s}>"));
-                                }
+                        if let Some(pos) = stack.iter().rposition(|(s, _)| s == n) {
+                            for (s, _) in stack.drain(pos..).rev() {
+                                out.push_str(&format!("</{s}>"));
                             }
                         }
                     } else {
                         flush_br(&mut out, &mut pending_br);
-                        let maths = n == "span" && tag.attrs.iter().any(|(k, v)| k == "class" && v.split_whitespace().any(|c| c == "m"));
+                        let maths = (n == "span" && tag.has_class("m")) || stack.last().is_some_and(|&(_, m)| m);
                         out.push_str(&open_tag(&tag));
-                        stack.push((n.to_owned(), true, maths));
+                        stack.push((tag.name, maths));
                     }
                 }
                 _ => {}
@@ -238,7 +380,7 @@ pub fn normalise_inline(input: &str) -> String {
         let chunk = &rest[..next];
         i += next;
         flush_br(&mut out, &mut pending_br);
-        let in_maths = stack.iter().any(|(_, _, m)| *m);
+        let in_maths = stack.last().is_some_and(|&(_, maths)| maths);
         let mut j = 0;
         let cb = chunk.as_bytes();
         while j < cb.len() {
@@ -256,7 +398,11 @@ pub fn normalise_inline(input: &str) -> String {
             let Some(c) = chunk[j..].chars().next() else { break };
             if c == '&' {
                 let tail = &chunk[j..];
-                let semi = tail.find(';').filter(|&e| e <= 10 && tail[1..e].chars().all(|x| x.is_ascii_alphanumeric() || x == '#'));
+                let semi = tail
+                    .bytes()
+                    .take(11)
+                    .position(|b| b == b';')
+                    .filter(|&e| tail[1..e].chars().all(|x| x.is_ascii_alphanumeric() || x == '#'));
                 match semi {
                     Some(e) => {
                         out.push_str(&tail[..=e]);
@@ -270,7 +416,8 @@ pub fn normalise_inline(input: &str) -> String {
                 continue;
             }
             j += c.len_utf8();
-            if is_zero_width(c) {
+            // Strip editor placeholders only. Joiners affect shaping and emoji.
+            if matches!(c, '\u{200B}' | '\u{FEFF}') {
                 continue;
             }
             match c {
@@ -280,10 +427,8 @@ pub fn normalise_inline(input: &str) -> String {
             }
         }
     }
-    while let Some((s, kept, _)) = stack.pop() {
-        if kept {
-            out.push_str(&format!("</{s}>"));
-        }
+    for (s, _) in stack.into_iter().rev() {
+        out.push_str(&format!("</{s}>"));
     }
     out
 }
@@ -325,8 +470,7 @@ pub fn strip_active(input: &str) -> String {
             i += tag.len;
             if tag.name == "script" {
                 if !tag.closing {
-                    let low = input[i..].to_ascii_lowercase();
-                    i += low.find("</script>").map_or(input.len() - i, |e| e + "</script>".len());
+                    i += raw_text_end(&input[i..], "script").unwrap_or(input.len() - i);
                 }
                 continue;
             }
@@ -400,8 +544,15 @@ mod tests {
 
     #[test]
     fn normalising_is_idempotent() {
-        for s in ["a <i>b</i> &amp; c", "<div>x</div><p>y</p>z", "<span class=\"m\"><i>ε</i> → 0</span>", "H<sub>2</sub>O", "q<script>1</script>r"]
-        {
+        for s in [
+            "a <i>b</i> &amp; c",
+            "<div>x</div><p>y</p>z",
+            "<span class=\"m\"><i>ε</i> → 0</span>",
+            "H<sub>2</sub>O",
+            r#"<a href="https://example.org/?x=1&amp;y=2">می‌روم 👩‍🔬</a>"#,
+            r#"<span data-tex="a&amp;b &lt; c &quot;d&quot;">x</span>"#,
+            "q<script>1</script>r",
+        ] {
             let once = normalise_inline(s);
             assert_eq!(normalise_inline(&once), once, "{s:?}");
         }
@@ -410,7 +561,10 @@ mod tests {
     #[test]
     fn html_blocks_lose_scripts_and_handlers_only() {
         assert_eq!(strip_active("<div class=\"eq\"><i>x</i></div>"), "<div class=\"eq\"><i>x</i></div>");
-        assert_eq!(strip_active("a<script>bad()</script>b"), "ab");
+        for html in ["a<script>bad()</script>b", "a<ScRiPt>bad()</SCRIPT  >b"] {
+            assert_eq!(strip_active(html), "ab");
+            assert_eq!(normalise_inline(html), "ab");
+        }
         assert_eq!(strip_active("<b onclick=\"x()\" id=\"k\">t</b>"), "<b id=\"k\">t</b>");
         assert_eq!(strip_active("<img src=\"a.png\" onerror=\"x()\"/>"), "<img src=\"a.png\"/>");
         assert_eq!(strip_active("<!-- keep -->t"), "<!-- keep -->t");

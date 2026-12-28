@@ -9,7 +9,8 @@ fn count(hay: &[u8], needle: &[u8]) -> usize {
 pub(super) fn export_all(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     match run.step {
         0 if t > 8.0 => {
-            app.ui.export.resolution = std::env::var("LYTHOS_EXPORT_RES").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+            app.ui.export.resolution =
+                std::env::var("LYTHOS_EXPORT_RES").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
             let out = run.dir.join("export.pdf");
             app.start_export_to(out);
             run.mark = t;
@@ -41,7 +42,11 @@ pub(super) fn export_all(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui:
         }
         2 if t > run.mark + 12.0 => {
             let d = app.session.active();
-            eprintln!("[export] standalone: shots listed {:?} · errors {:?}", d.map(|d| d.live.shots.len()), d.map(|d| d.live.errors.clone()));
+            eprintln!(
+                "[export] standalone: shots listed {:?} · errors {:?}",
+                d.map(|d| d.live.shots.len()),
+                d.map(|d| d.live.errors.clone())
+            );
             app.run("nav.goto", json!({ "shot": 6, "travel": false }));
             run.mark = t;
             run.step = 3;
@@ -79,7 +84,10 @@ pub(super) fn blank(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
             }
             // Odd runs follow an edit, so the thumbnail page is busy while the export draws.
             if run.sub % 2 == 1 {
-                app.run("block.text", json!({ "target": { "slide": 2, "block": 1 }, "html": format!("Edit {}", run.sub) }));
+                app.run(
+                    "block.text",
+                    json!({ "target": { "slide": 2, "block": 1 }, "html": format!("Edit {}", run.sub) }),
+                );
             }
             app.start_export_to(run.dir.join(format!("b{:02}.png", run.sub)));
             run.sub += 1;
@@ -93,7 +101,8 @@ pub(super) fn freezex(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Co
     let ready = app.session.active().is_some_and(|d| d.live.ready);
     let shot = std::env::var("LYTHOS_FREEZE_SHOT").ok().and_then(|v| v.parse().ok()).unwrap_or(6usize);
     // Phases: step n exports picture n once the previous export has finished.
-    const PLAN: [(&str, bool, usize); 6] = [("u1", false, 0), ("u2", false, 0), ("f1", true, 0), ("f2", true, 0), ("f3", true, 1), ("f4", true, 2)];
+    const PLAN: [(&str, bool, usize); 6] =
+        [("u1", false, 0), ("u2", false, 0), ("f1", true, 0), ("f2", true, 0), ("f3", true, 1), ("f4", true, 2)];
     match run.step {
         0 if t > 6.0 && ready && app.thumbs.remaining() == 0 => {
             app.run("nav.goto", json!({ "shot": shot, "travel": false }));

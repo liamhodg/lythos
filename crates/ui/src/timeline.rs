@@ -5,8 +5,12 @@ use crate::app::LythosApp;
 
 pub fn show(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     let Some(d) = app.session.active() else { return };
-    let Some(shot) = d.live.shots.get(d.live.cur).cloned() else {
-        ui.label(egui::RichText::new("Play and pause appear once the stage has started.").font(theme::font(12.0)).color(t.text_dim));
+    let Some(shot) = d.live.current().cloned() else {
+        ui.label(
+            egui::RichText::new("Play and pause appear once the stage has started.")
+                .font(theme::font(12.0))
+                .color(t.text_dim),
+        );
         return;
     };
     let (cur_idx, total) = (d.live.cur, d.live.shots.len());
@@ -16,8 +20,15 @@ pub fn show(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     let playing = app.ui.playing && !waiting;
     let btn = Rect::from_center_size(pos2(rect.min.x + 18.0, rect.center().y), vec2(30.0, 30.0));
     let resp = ui.interact(btn, ui.scope_id().with("tl_play"), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if playing { "Pause" } else { "Play" }));
-    ui.painter().circle(btn.center(), 15.0, if resp.hovered() { t.hover } else { t.card }, Stroke::new(1.0, t.card_border));
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, if playing { "Pause" } else { "Play" })
+    });
+    ui.painter().circle(
+        btn.center(),
+        15.0,
+        if resp.hovered() { t.hover } else { t.card },
+        Stroke::new(1.0, t.card_border),
+    );
     let c = btn.center();
     if playing {
         for dx in [-3.5, 3.5] {
@@ -36,7 +47,7 @@ pub fn show(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
                 app.ui.playing = true;
                 app.set_playing(true);
             }
-            app.run_typed(lythos_engine::Command::Action(lythos_engine::Action::Next));
+            app.run("nav.next", serde_json::json!({}));
         } else {
             app.ui.playing = !playing;
             app.set_playing(!playing);

@@ -142,7 +142,11 @@ fn with_buffer(buffer: *const u8, w: u32, h: u32, f: impl FnOnce(&[u8])) {
     if buffer.is_null() {
         return;
     }
-    let Some(len) = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)).filter(|&n| n <= isize::MAX as usize) else { return };
+    let Some(len) =
+        (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)).filter(|&n| n <= isize::MAX as usize)
+    else {
+        return;
+    };
     // SAFETY: CEF documents `buffer` as a `w * h * 4` byte BGRA image valid until `on_paint`
     // returns, and `f` runs before this function returns.
     let src = unsafe { std::slice::from_raw_parts(buffer, len) };

@@ -52,6 +52,8 @@ pub struct SlideBox {
     pub y: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub w: Option<f64>,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 /// A block placed freely, outside the card flow; percentages of the stage.
@@ -60,6 +62,14 @@ pub struct BlockBox {
     pub x: f64,
     pub y: f64,
     pub w: f64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl BlockBox {
+    pub fn new(x: f64, y: f64, w: f64) -> Self {
+        Self { x, y, w, ..Self::default() }
+    }
 }
 
 /// What a block is, decided by the first key present in this order: `tex`, `img`, `tag`, `title`,
@@ -111,8 +121,28 @@ pub struct Block {
 }
 
 impl Block {
+    /// Moving a block changes its geometry. Returning it to flow removes the whole box.
+    pub fn place(&mut self, mut at: Option<BlockBox>) {
+        if let (Some(old), Some(new)) = (self.box_.take(), &mut at) {
+            new.extra = old.extra;
+        }
+        self.box_ = at;
+    }
+
     pub fn style_value(&self, key: &str) -> Option<&str> {
         self.style.as_ref()?.get(key).map(String::as_str)
+    }
+
+    /// Field name and markup used by the text editor. Rendered equations also
+    /// carry HTML, so use the block kind to decide what is editable.
+    pub fn editable_text(&self) -> Option<(&'static str, &str)> {
+        match self.kind() {
+            Kind::Tag => Some(("tag", self.tag.as_deref()?)),
+            Kind::Title => Some(("title", self.title.as_deref()?)),
+            Kind::Text => Some(("text", self.text.as_deref()?)),
+            Kind::Html => Some(("html", self.html.as_deref()?)),
+            _ => None,
+        }
     }
 
     pub fn kind(&self) -> Kind {

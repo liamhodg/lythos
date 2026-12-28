@@ -53,7 +53,12 @@ fn every_clean_keystroke_typesets_and_reaches_the_block() {
     let r = renders(&log);
     assert_eq!(r.len(), 1);
     assert_eq!((r[0]["tex"].as_str(), r[0]["display"].as_bool()), (Some("m(z)=\\frac{1}{n}"), Some(true)));
-    answer(&mut app, &log, r[0]["id"].as_u64().unwrap(), json!({ "ok": true, "html": "<span class=\"katex\">m</span>", "ms": 2.0 }));
+    answer(
+        &mut app,
+        &log,
+        r[0]["id"].as_u64().unwrap(),
+        json!({ "ok": true, "html": "<span class=\"katex\">m</span>", "ms": 2.0 }),
+    );
     let b = tex_of(&app, slide, block);
     assert_eq!(b.tex.as_deref(), Some("m(z)=\\frac{1}{n}"));
     assert!(b.html.unwrap().contains("<span class=\"katex\">m</span>"));
@@ -71,7 +76,12 @@ fn a_bad_command_keeps_the_last_good_render_and_reports_its_position() {
     let good = tex_of(&app, slide, block);
     type_source(&mut app, "a=b+\\fra");
     let id = renders(&log).last().unwrap()["id"].as_u64().unwrap();
-    answer(&mut app, &log, id, json!({ "ok": false, "error": "Undefined control sequence: \\fra", "pos": 4, "len": 4 }));
+    answer(
+        &mut app,
+        &log,
+        id,
+        json!({ "ok": false, "error": "Undefined control sequence: \\fra", "pos": 4, "len": 4 }),
+    );
     assert_eq!(tex_of(&app, slide, block), good, "the stored render is not touched while the source is in error");
     let l = app.eq.latex.as_ref().unwrap();
     assert_eq!(lythos_ui::equation::error_line(&l.status), "Undefined control sequence: \\fra, at 5");
@@ -135,11 +145,20 @@ fn macros_typeset_every_equation_again_then_apply_as_one_step() {
     app.apply_macros("\\tr = \\operatorname{tr}");
     let r = renders(&log).last().unwrap().clone();
     assert_eq!(r["macros"], json!({ "\\tr": "\\operatorname{tr}" }), "the new macros go with the request");
-    answer(&mut app, &log, r["id"].as_u64().unwrap(), json!({ "ok": true, "html": "<span>new</span>", "ms": 1.0 }));
+    answer(
+        &mut app,
+        &log,
+        r["id"].as_u64().unwrap(),
+        json!({ "ok": true, "html": "<span>new</span>", "ms": 1.0 }),
+    );
     assert_eq!(undo_steps(&mut app), steps + 1);
     let d = app.session.active().unwrap();
     assert_eq!(d.stage().unwrap().macros.as_ref().unwrap()["\\tr"], "\\operatorname{tr}");
-    let html = d.text().unwrap().slides[6].blocks.iter().find_map(|b| b.tex.as_ref().map(|_| b.html.clone().unwrap())).unwrap();
+    let html = d.text().unwrap().slides[6]
+        .blocks
+        .iter()
+        .find_map(|b| b.tex.as_ref().map(|_| b.html.clone().unwrap()))
+        .unwrap();
     assert!(html.contains("new"));
 }
 
@@ -162,7 +181,7 @@ fn a_macro_that_does_not_typeset_changes_nothing() {
 fn typing_dollars_makes_inline_maths_after_the_literal_text_is_its_own_step() {
     let (mut app, log) = slide_7_app();
     app.begin_edit(6, 4, None);
-    assert!(app.editing.is_some());
+    assert!(app.edit.active.is_some());
     say(&log, 1, json!({ "op": "text.input", "slide": 6, "block": 4, "html": "A $x^2$" }));
     say(&log, 1, json!({ "op": "edit.dollar", "tex": "x^2", "back": 5 }));
     app.logic(&egui::Context::default());
@@ -170,8 +189,19 @@ fn typing_dollars_makes_inline_maths_after_the_literal_text_is_its_own_step() {
     assert_eq!(committed, "A $x^2$", "the literal text is committed first");
     let r = renders(&log);
     assert_eq!((r[0]["tex"].as_str(), r[0]["display"].as_bool()), (Some("x^2"), Some(false)));
-    answer(&mut app, &log, r[0]["id"].as_u64().unwrap(), json!({ "ok": true, "html": "<span class=\"katex\">x</span>", "ms": 1.0 }));
-    let sent = log.borrow().sent.iter().find(|m| m["op"] == "edit.insertHtml").cloned().expect("the page is told to insert");
+    answer(
+        &mut app,
+        &log,
+        r[0]["id"].as_u64().unwrap(),
+        json!({ "ok": true, "html": "<span class=\"katex\">x</span>", "ms": 1.0 }),
+    );
+    let sent = log
+        .borrow()
+        .sent
+        .iter()
+        .find(|m| m["op"] == "edit.insertHtml")
+        .cloned()
+        .expect("the page is told to insert");
     assert_eq!(sent["back"], 5);
     assert!(sent["html"].as_str().unwrap().starts_with("<span class=\"m lys-tex inline\" data-tex=\"x^2\">"));
 }
@@ -204,7 +234,9 @@ fn the_panel_and_the_equation_tab_draw_without_accessibility_problems() {
     let (mut app, _log) = slide_7_app();
     insert(&mut app);
     app.ui.tab = "Equation";
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
     h.run();
     assert!(h.query_all_by_label("Edit LaTeX").count() >= 1);
     h.get_by_label("Fraction");
@@ -216,7 +248,9 @@ fn the_panel_and_the_equation_tab_draw_without_accessibility_problems() {
 fn typing_a_backslash_in_the_equation_editor_keeps_the_panel_steady() {
     let (mut app, _log) = slide_7_app();
     insert(&mut app);
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
     h.run();
     h.get_by_role(egui::accesskit::Role::MultilineTextInput).type_text("a=b");
     for _ in 0..6 {
@@ -238,7 +272,8 @@ fn typing_a_backslash_in_the_equation_editor_keeps_the_panel_steady() {
 fn text_with_formulas_is_edited_as_dollar_source_and_saved_typeset() {
     let (mut app, log) = slide_7_app();
     let span = lythos_model::inline_html("x^2", "<span class=\"katex\">x2</span>");
-    app.run("block.text", json!({ "target": { "slide": 6, "block": 4 }, "html": format!("so {span} holds") })).unwrap();
+    app.run("block.text", json!({ "target": { "slide": 6, "block": 4 }, "html": format!("so {span} holds") }))
+        .unwrap();
     assert_eq!(lythos_ui::equation::to_source(&tex_of(&app, 6, 4).text.unwrap()), "so $x^2$ holds");
     log.borrow_mut().sent.clear();
     app.commit_content(6, 4, lythos_model::Kind::Text, "so $x^2$ holds, and $y^3$ too");
@@ -317,7 +352,7 @@ fn inline_reply_cannot_insert_at_a_different_edit_sequence() {
     say(&log, 1, json!({"op":"text.input","slide":6,"block":4,"html":"$x$ and more","sequence":2}));
     answer(&mut app, &log, id, json!({"ok":true,"html":"<span>x</span>","ms":1}));
     assert!(sent_ops(&log, "edit.insertHtml").is_empty());
-    assert_eq!(app.editing.as_ref().unwrap().html, "$x$ and more");
+    assert_eq!(app.edit.active.as_ref().unwrap().html, "$x$ and more");
 }
 
 #[test]
@@ -338,8 +373,9 @@ fn preview_and_actions_have_separate_space_even_in_the_shortest_equation_panel()
             } else {
                 app.eq.latex.as_mut().unwrap().height = height;
             }
-            let mut h =
-                egui_kittest::Harness::builder().with_size(egui::vec2(width, 900.)).build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(width, 900.))
+                .build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
             h.run();
             let preview = h
                 .output()
@@ -364,7 +400,10 @@ fn preview_and_actions_have_separate_space_even_in_the_shortest_equation_panel()
                 assert!(caption.min.y > 780. && preview.height() <= 48.);
             }
             for button in [accept, revert] {
-                assert!(button.min.x >= preview.right() + 6.0, "{primary} row collides with preview at {width} x {height}");
+                assert!(
+                    button.min.x >= preview.right() + 6.0,
+                    "{primary} row collides with preview at {width} x {height}"
+                );
                 assert!(button.max.y <= 900.0 && button.max.x <= width);
                 assert!(button.min.y >= preview.top() && button.max.y <= preview.bottom());
             }
@@ -384,7 +423,9 @@ fn preview_and_actions_have_separate_space_even_in_the_shortest_equation_panel()
 fn long_equations_and_completions_stay_in_the_compact_strip() {
     let (mut app, _) = slide_7_app();
     insert(&mut app);
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(680., 768.)).build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(680., 768.))
+        .build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
     h.run();
     let initial = h.get_by_label("Preview").rect();
     let field = egui::accesskit::Role::MultilineTextInput;
@@ -415,10 +456,17 @@ fn visible_caret(h: &egui_kittest::Harness<'_, LythosApp>) -> Option<egui::Pos2>
     let field = h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect();
     let color = lythos_ui::theme::Tokens::for_brightness(h.state().ui.brightness).caret;
     h.output().shapes.iter().find_map(|s| {
-        let egui::Shape::LineSegment { points: [top, bottom], stroke } = &s.shape else { return None };
+        let egui::Shape::LineSegment { points: [top, bottom], stroke } = &s.shape else {
+            return None;
+        };
         let clip = s.clip_rect.intersect(field);
         let height = bottom.y.min(clip.bottom()) - top.y.max(clip.top());
-        (top.x == bottom.x && clip.x_range().contains(top.x) && height >= 12. && stroke.color == color && stroke.width >= 1.).then_some(*top)
+        (top.x == bottom.x
+            && clip.x_range().contains(top.x)
+            && height >= 12.
+            && stroke.color == color
+            && stroke.width >= 1.)
+            .then_some(*top)
     })
 }
 
@@ -487,7 +535,11 @@ fn releasing_the_double_click_that_opens_latex_keeps_the_caret() {
     let (slide, block) = insert(&mut app);
     app.close_latex();
     let rect = json!({"x": 400, "y": 250, "w": 800, "h": 400});
-    say(&log, 1, json!({"op":"rects", "shot":6, "card":{"slide":slide,"rect":rect}, "blocks":[{"index":block,"rect":rect}]}));
+    say(
+        &log,
+        1,
+        json!({"op":"rects", "shot":6, "card":{"slide":slide,"rect":rect}, "blocks":[{"index":block,"rect":rect}]}),
+    );
     app.logic(&egui::Context::default());
     let mut h = super::harness(app);
     h.run();
@@ -501,7 +553,12 @@ fn releasing_the_double_click_that_opens_latex_keeps_the_caret() {
         })
         .unwrap();
     h.event(egui::Event::PointerMoved(pos));
-    let pointer = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let pointer = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
     h.event(pointer(true));
     h.event(pointer(false));
     h.event(pointer(true));

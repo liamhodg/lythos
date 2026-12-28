@@ -18,6 +18,10 @@ impl Large {
     }
 }
 
+pub(crate) fn is_extension(ext: &str) -> bool {
+    ["png", "jpg", "jpeg", "gif", "webp"].iter().any(|name| ext.eq_ignore_ascii_case(name))
+}
+
 pub fn is_large(bytes: &[u8]) -> bool {
     bytes.len() > MAX_BYTES || lythos_model::image_size(bytes).is_some_and(|(w, h)| w > MAX_SIDE || h > MAX_SIDE)
 }
@@ -35,9 +39,12 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
         let over_white = |c: u8, a: u8| ((u16::from(c) * u16::from(a) + 255 * (255 - u16::from(a))) / 255) as u8;
         let rgb: Vec<u8> = match info.color_type {
             png::ColorType::Rgb => data.to_vec(),
-            png::ColorType::Rgba => {
-                data.as_chunks::<4>().0.iter().flat_map(|p| [over_white(p[0], p[3]), over_white(p[1], p[3]), over_white(p[2], p[3])]).collect()
-            }
+            png::ColorType::Rgba => data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [over_white(p[0], p[3]), over_white(p[1], p[3]), over_white(p[2], p[3])])
+                .collect(),
             png::ColorType::Grayscale => data.iter().flat_map(|g| [*g, *g, *g]).collect(),
             png::ColorType::GrayscaleAlpha => data
                 .as_chunks::<2>()
@@ -52,10 +59,15 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
         };
         return Some((rgb, w, h));
     }
+    decode_jpeg(bytes)
+}
+
+pub(crate) fn decode_jpeg(bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
     let mut d = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
     let rgb = d.decode().ok()?;
     let info = d.info()?;
-    Some((rgb, usize::from(info.width), usize::from(info.height)))
+    let (w, h) = (usize::from(info.width), usize::from(info.height));
+    (rgb.len() >= w * h * 3).then_some((rgb, w, h))
 }
 
 /// The picture shrunk so its long side is 4000 px, as JPEG at quality 90. `None` for a format
@@ -86,9 +98,30 @@ pub fn downscale(bytes: &[u8]) -> Option<Vec<u8>> {
             out[o + 2] = (acc[2] / n) as u8;
         }
     }
+    encode_jpeg(&out, [nw, nh], 90)
+}
+
+pub(crate) fn encode_jpeg(rgb: &[u8], [w, h]: [usize; 2], quality: u8) -> Option<Vec<u8>> {
     let mut jpg = Vec::new();
-    jpeg_encoder::Encoder::new(&mut jpg, 90).encode(&out, u16::try_from(nw).ok()?, u16::try_from(nh).ok()?, jpeg_encoder::ColorType::Rgb).ok()?;
+    jpeg_encoder::Encoder::new(&mut jpg, quality)
+        .encode(rgb, u16::try_from(w).ok()?, u16::try_from(h).ok()?, jpeg_encoder::ColorType::Rgb)
+        .ok()?;
     Some(jpg)
+}
+
+pub(crate) fn write_png(
+    out: impl std::io::Write,
+    w: u32,
+    h: u32,
+    color: png::ColorType,
+    pixels: &[u8],
+) -> Result<(), png::EncodingError> {
+    let mut enc = png::Encoder::new(out, w, h);
+    enc.set_color(color);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header()?;
+    writer.write_image_data(pixels)?;
+    writer.finish()
 }
 
 #[cfg(test)]

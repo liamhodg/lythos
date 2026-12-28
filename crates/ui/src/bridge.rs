@@ -1,4 +1,8 @@
-use lythos_engine::{Rects, ShotInfo, Target};
+use lythos_engine::{
+    Rects, ShotInfo, Target,
+    camera::Sphere,
+    cmd::scene::{Authored, Sample},
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -35,7 +39,9 @@ impl StageCommand<'_> {
     pub fn wire(&self) -> Value {
         use serde_json::json;
         match *self {
-            Self::SetBlock { slide, block, data } => json!({"op":"block.set","slide":slide,"block":block,"data":data}),
+            Self::SetBlock { slide, block, data } => {
+                json!({"op":"block.set","slide":slide,"block":block,"data":data})
+            }
             Self::SetCard { slide, data } => json!({"op":"card.set","slide":slide,"data":data}),
             Self::SetStage { stage } => json!({"op":"stage.set","stage":stage}),
             Self::BeginEdit { id, slide, block, kind, point } => {
@@ -56,7 +62,9 @@ impl StageCommand<'_> {
             Self::EditInsert { text } => json!({"op":"edit.insert","text":text}),
             Self::EditSelectAll => json!({"op":"edit.selectAll"}),
             Self::EditTab { forward } => json!({"op":"edit.tab","forward":forward}),
-            Self::RenderTex { id, tex, display, macros } => json!({"op":"tex.render","id":id,"tex":tex,"display":display,"macros":macros}),
+            Self::RenderTex { id, tex, display, macros } => {
+                json!({"op":"tex.render","id":id,"tex":tex,"display":display,"macros":macros})
+            }
             Self::InsertHtml { html, back } => json!({"op":"edit.insertHtml","html":html,"back":back}),
             Self::Goto { shot, travel, time } => {
                 let mut msg = json!({"op":"goto","shot":shot,"travel":travel});
@@ -75,7 +83,9 @@ impl StageCommand<'_> {
                 }
                 msg
             }
-            Self::Sample { id, shot, poster } => json!({"op":"cam.sample","id":id,"shot":shot,"poster":poster,"ts":[0.0]}),
+            Self::Sample { id, shot, poster } => {
+                json!({"op":"cam.sample","id":id,"shot":shot,"poster":poster,"ts":[0.0]})
+            }
             Self::Frame { id, show } => json!({"op":"cam.frame","id":id,"show":show}),
             Self::ReadCamera { id } => json!({"op":"cam.get","id":id}),
             Self::Preview { pos, target, fov } => json!({"op":"cam.preview","pos":pos,"target":target,"fov":fov}),
@@ -98,7 +108,10 @@ pub enum PageMsg {
     },
     Strings(Vec<String>),
     NoGl,
-    CamSampled(CamSampled),
+    CamSampled {
+        id: u64,
+        authored: Authored,
+    },
     CamState {
         pos: [f64; 3],
         target: [f64; 3],
@@ -106,7 +119,7 @@ pub enum PageMsg {
     },
     CamFramed {
         id: u64,
-        spheres: Vec<([f64; 3], f64)>,
+        spheres: Vec<Sphere>,
     },
     /// Where a click landed in a group's space (answer to `label.pick`); `None` if it missed.
     LabelPicked(Option<[f64; 3]>),
@@ -171,15 +184,6 @@ pub struct TextRun {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct CamSampled {
-    pub id: u64,
-    /// Position and target at each requested time, then at the settle time and the poster time.
-    pub samples: Vec<(f64, [f64; 3], [f64; 3])>,
-    pub settle: f64,
-    pub drift: [f64; 3],
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct TexResult {
     pub id: u64,
     /// KaTeX's HTML, or the message of the error.
@@ -221,7 +225,9 @@ pub fn parse(v: &Value) -> Option<PageMsg> {
             }
         }
         "nogl" => PageMsg::NoGl,
-        "strings" => PageMsg::Strings(v.get("list")?.as_array()?.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()),
+        "strings" => PageMsg::Strings(
+            v.get("list")?.as_array()?.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect(),
+        ),
         "rects" => PageMsg::Rects(Rects::deserialize(v).ok()?),
         "time" => PageMsg::Time {
             shot: n("shot")?,
@@ -232,7 +238,13 @@ pub fn parse(v: &Value) -> Option<PageMsg> {
         "nav" => PageMsg::Nav { shot: n("shot")? },
         "settled" => PageMsg::Settled {
             id: v.get("id").and_then(Value::as_u64)?,
-            texts: v.get("texts").and_then(Value::as_array).into_iter().flatten().filter_map(|t| TextRun::deserialize(t).ok()).collect(),
+            texts: v
+                .get("texts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|t| TextRun::deserialize(t).ok())
+                .collect(),
         },
         "text.limit" => PageMsg::TextLimit { slide: n("slide")?, block: n("block")? },
         "text.input" => {
@@ -251,20 +263,30 @@ pub fn parse(v: &Value) -> Option<PageMsg> {
             numbering: b("numbering"),
             collapsed: v.get("collapsed").and_then(Value::as_bool).unwrap_or(true),
         }),
-        "clip" => PageMsg::Clip { text: v.get("text").and_then(Value::as_str).unwrap_or("").to_owned(), cut: b("cut") },
+        "clip" => {
+            PageMsg::Clip { text: v.get("text").and_then(Value::as_str).unwrap_or("").to_owned(), cut: b("cut") }
+        }
         "cam.sampled" if b("ok") => {
             let samples = v
                 .get("samples")?
                 .as_array()?
                 .iter()
-                .map(|c| Some((c.get("t")?.as_f64()?, vec3(c.get("pos")?)?, vec3(c.get("target")?)?)))
-                .collect::<Option<Vec<_>>>()?;
-            PageMsg::CamSampled(CamSampled {
+                .map(|c| {
+                    Some(Sample {
+                        t: c.get("t")?.as_f64()?,
+                        pos: vec3(c.get("pos")?)?,
+                        target: vec3(c.get("target")?)?,
+                    })
+                })
+                .collect::<Option<_>>()?;
+            PageMsg::CamSampled {
                 id: v.get("id")?.as_u64()?,
-                samples,
-                settle: f("settle").unwrap_or(2.5),
-                drift: v.get("drift").and_then(vec3).unwrap_or([0.0; 3]),
-            })
+                authored: Authored {
+                    samples,
+                    settle: Some(f("settle").unwrap_or(2.5)),
+                    drift: Some(v.get("drift").and_then(vec3).unwrap_or_default()),
+                },
+            }
         }
         "cam.state" => PageMsg::CamState {
             pos: vec3(v.get("pos")?)?,
@@ -273,7 +295,12 @@ pub fn parse(v: &Value) -> Option<PageMsg> {
         },
         "cam.framed" => PageMsg::CamFramed {
             id: v.get("id")?.as_u64()?,
-            spheres: v.get("spheres")?.as_array()?.iter().map(|s| Some((vec3(s.get("c")?)?, s.get("r")?.as_f64()?))).collect::<Option<_>>()?,
+            spheres: v
+                .get("spheres")?
+                .as_array()?
+                .iter()
+                .map(|s| Some(Sphere { c: vec3(s.get("c")?)?, r: s.get("r")?.as_f64()? }))
+                .collect::<Option<_>>()?,
         },
         "label.picked" => PageMsg::LabelPicked(if b("ok") { v.get("local").and_then(vec3) } else { None }),
         "fullscreen" => PageMsg::Fullscreen { on: b("on") },
@@ -288,11 +315,17 @@ pub fn parse(v: &Value) -> Option<PageMsg> {
                 len: n("len").unwrap_or(0),
             })
         }
-        "edit.dollar" => PageMsg::EditDollar { tex: v.get("tex").and_then(Value::as_str)?.to_owned(), back: n("back")? },
+        "edit.dollar" => {
+            PageMsg::EditDollar { tex: v.get("tex").and_then(Value::as_str)?.to_owned(), back: n("back")? }
+        }
         "edit.commit" => PageMsg::EditCommit,
-        "edit.fail" => PageMsg::EditFail(v.get("reason").and_then(Value::as_str).unwrap_or("editing could not start").to_owned()),
+        "edit.fail" => PageMsg::EditFail(
+            v.get("reason").and_then(Value::as_str).unwrap_or("editing could not start").to_owned(),
+        ),
         "edit.ended" => PageMsg::EditEnded,
-        "edit.neighbour" => PageMsg::EditNeighbour { forward: v.get("forward").and_then(Value::as_bool).unwrap_or(true) },
+        "edit.neighbour" => {
+            PageMsg::EditNeighbour { forward: v.get("forward").and_then(Value::as_bool).unwrap_or(true) }
+        }
         "error" => PageMsg::Error(format!(
             "{} ({}:{})",
             v.get("message").and_then(Value::as_str).unwrap_or("script error"),
@@ -334,16 +367,25 @@ pub fn hit_test(r: &Rects, x: f64, y: f64) -> Hit {
     if let Some(c) = r.ctl.iter().find(|c| c.rect.contains(x, y)) {
         return Hit::Control(c.id.clone());
     }
-    if let Some(card) = &r.card
-        && let Some(b) = r.blocks.iter().rev().find(|b| b.rect.contains(x, y))
+    if let Some((slide, blocks)) = r.card_blocks()
+        && let Some(b) = blocks.iter().rev().find(|b| b.rect.contains(x, y))
     {
-        return Hit::Element(Target::Block { slide: card.slide, block: b.index });
+        return Hit::Element(Target::Block { slide, block: b.index });
     }
     if let Some(card) = &r.card {
         let c = card.rect;
-        let outer = lythos_engine::Rect { x: c.x - CARD_EDGE, y: c.y - CARD_EDGE, w: c.w + 2.0 * CARD_EDGE, h: c.h + 2.0 * CARD_EDGE };
-        let inner =
-            lythos_engine::Rect { x: c.x + CARD_EDGE, y: c.y + CARD_EDGE, w: (c.w - 2.0 * CARD_EDGE).max(0.0), h: (c.h - 2.0 * CARD_EDGE).max(0.0) };
+        let outer = lythos_engine::Rect {
+            x: c.x - CARD_EDGE,
+            y: c.y - CARD_EDGE,
+            w: c.w + 2.0 * CARD_EDGE,
+            h: c.h + 2.0 * CARD_EDGE,
+        };
+        let inner = lythos_engine::Rect {
+            x: c.x + CARD_EDGE,
+            y: c.y + CARD_EDGE,
+            w: (c.w - 2.0 * CARD_EDGE).max(0.0),
+            h: (c.h - 2.0 * CARD_EDGE).max(0.0),
+        };
         if outer.contains(x, y) && !inner.contains(x, y) {
             return Hit::Element(Target::Card { slide: card.slide });
         }
@@ -361,7 +403,9 @@ pub fn rect_of(r: &Rects, t: &Target) -> Option<lythos_engine::Rect> {
     match t {
         Target::Block { slide, block } => r.block(*slide, *block).map(|b| b.rect),
         Target::Card { slide } => r.card.as_ref().filter(|c| c.slide == *slide).map(|c| c.rect),
-        Target::Label { id } => r.labels.iter().find(|l| &l.id == id || (l.id.is_empty() && &l.text == id)).map(|l| l.rect),
+        Target::Label { id } => {
+            r.labels.iter().find(|l| &l.id == id || (l.id.is_empty() && &l.text == id)).map(|l| l.rect)
+        }
         Target::Inset => r.inset,
         Target::Scene => None,
     }
@@ -378,18 +422,30 @@ mod tests {
     }
 
     fn rects() -> Rects {
-        Rects {
-            shot: 6,
-            card: Some(CardRect { slide: 6, rect: r(56.0, 63.0, 672.0, 600.0) }),
-            blocks: vec![
+        let mut rects = Rects::for_card(
+            6,
+            CardRect { slide: 6, rect: r(56.0, 63.0, 672.0, 600.0) },
+            vec![
                 BlockRect { index: 0, rect: r(90.0, 90.0, 100.0, 30.0), font_px: None, look: Default::default() },
-                BlockRect { index: 1, rect: r(90.0, 150.0, 572.0, 97.0), font_px: Some(52.0), look: Default::default() },
+                BlockRect {
+                    index: 1,
+                    rect: r(90.0, 150.0, 572.0, 97.0),
+                    font_px: Some(52.0),
+                    look: Default::default(),
+                },
                 BlockRect { index: 2, rect: r(90.0, 200.0, 572.0, 97.0), font_px: None, look: Default::default() },
             ],
-            labels: vec![LabelRect { id: String::new(), ax: None, ay: None, text: "support".into(), rect: r(800.0, 300.0, 80.0, 30.0) }],
-            inset: Some(r(1100.0, 560.0, 453.0, 297.0)),
-            ctl: vec![CtlRect { id: "bnext".into(), rect: r(1480.0, 18.0, 42.0, 42.0) }],
-        }
+        );
+        rects.labels = vec![LabelRect {
+            id: String::new(),
+            ax: None,
+            ay: None,
+            text: "support".into(),
+            rect: r(800.0, 300.0, 80.0, 30.0),
+        }];
+        rects.inset = Some(r(1100.0, 560.0, 453.0, 297.0));
+        rects.ctl = vec![CtlRect { id: "bnext".into(), rect: r(1480.0, 18.0, 42.0, 42.0) }];
+        rects
     }
 
     #[test]
@@ -397,7 +453,11 @@ mod tests {
         let rs = rects();
         assert_eq!(hit_test(&rs, 1500.0, 30.0), Hit::Control("bnext".into()));
         assert_eq!(hit_test(&rs, 100.0, 100.0), Hit::Element(Target::Block { slide: 6, block: 0 }));
-        assert_eq!(hit_test(&rs, 100.0, 220.0), Hit::Element(Target::Block { slide: 6, block: 2 }), "the later block is above the earlier one");
+        assert_eq!(
+            hit_test(&rs, 100.0, 220.0),
+            Hit::Element(Target::Block { slide: 6, block: 2 }),
+            "the later block is above the earlier one"
+        );
         assert_eq!(hit_test(&rs, 820.0, 310.0), Hit::Element(Target::Label { id: "support".into() }));
         assert_eq!(hit_test(&rs, 1200.0, 700.0), Hit::Element(Target::Inset));
         assert_eq!(hit_test(&rs, 5.0, 5.0), Hit::Scene);
@@ -423,20 +483,38 @@ mod tests {
     }
 
     #[test]
+    fn camera_samples_require_a_time_but_default_to_no_drift() {
+        let mut reply = json!({"op":"cam.sampled","id":7,"ok":true,
+            "samples":[{"pos":[1,2,3],"target":[4,5,6]}]});
+        assert_eq!(parse(&reply), None);
+        reply["samples"][0]["t"] = json!(0.5);
+        let Some(PageMsg::CamSampled { id, authored }) = parse(&reply) else { panic!("missing sample") };
+        assert_eq!((id, authored.settle, authored.drift), (7, Some(2.5), Some([0.0; 3])));
+        assert_eq!(authored.samples, [Sample { t: 0.5, pos: [1., 2., 3.], target: [4., 5., 6.] }]);
+    }
+
+    #[test]
     fn camera_and_settle_wire_messages_preserve_request_identity() {
         let ask = StageCommand::Frame { id: 7, show: &["studio".into()] }.wire();
         assert_eq!(ask, json!({"op":"cam.frame","id":7,"show":["studio"]}));
         let reply = json!({"op":"cam.framed","id":ask["id"],"spheres":[{"c":[1,2,3],"r":1}]});
-        assert_eq!(parse(&reply), Some(PageMsg::CamFramed { id: 7, spheres: vec![([1., 2., 3.], 1.)] }));
+        assert_eq!(
+            parse(&reply),
+            Some(PageMsg::CamFramed { id: 7, spheres: vec![Sphere { c: [1., 2., 3.], r: 1. }] })
+        );
         assert_eq!(parse(&json!({"op":"cam.framed","spheres":[]})), None);
         let settle = StageCommand::Settle { id: 8, shot: 3, t: 2.5 }.wire();
         assert_eq!(settle, json!({"op":"settle","id":8,"shot":3,"t":2.5}));
-        assert_eq!(parse(&json!({"op":"settled","id":settle["id"]})), Some(PageMsg::Settled { id: 8, texts: vec![] }));
+        assert_eq!(
+            parse(&json!({"op":"settled","id":settle["id"]})),
+            Some(PageMsg::Settled { id: 8, texts: vec![] })
+        );
     }
 
     #[test]
     fn editing_and_typesetting_messages_preserve_origin_and_optional_coordinates() {
-        let begin = StageCommand::BeginEdit { id: 9, slide: 4, block: 1, kind: "title", point: Some((10, 20)) }.wire();
+        let begin =
+            StageCommand::BeginEdit { id: 9, slide: 4, block: 1, kind: "title", point: Some((10, 20)) }.wire();
         assert_eq!(begin, json!({"op":"edit.begin","editId":9,"slide":4,"block":1,"kind":"title","x":10,"y":20}));
         assert_eq!(StageCommand::EndEdit { id: 9 }.wire(), json!({"op":"edit.end","editId":9}));
         let request = StageCommand::RenderTex { id: 7, tex: "x", display: false, macros: &json!({}) }.wire();
@@ -445,10 +523,19 @@ mod tests {
             parse(&json!({"op":"tex.result","id":request["id"],"ok":true,"html":"x","ms":1})),
             Some(PageMsg::TexResult(TexResult { id: 7, outcome: Ok(_), .. }))
         ));
-        assert_eq!(StageCommand::Goto { shot: 3, travel: false, time: None }.wire(), json!({"op":"goto","shot":3,"travel":false}));
-        assert_eq!(StageCommand::Goto { shot: 1, travel: true, time: Some(0.) }.wire(), json!({"op":"goto","shot":1,"travel":true,"t":0}));
+        assert_eq!(
+            StageCommand::Goto { shot: 3, travel: false, time: None }.wire(),
+            json!({"op":"goto","shot":3,"travel":false})
+        );
+        assert_eq!(
+            StageCommand::Goto { shot: 1, travel: true, time: Some(0.) }.wire(),
+            json!({"op":"goto","shot":1,"travel":true,"t":0})
+        );
         assert_eq!(StageCommand::Exec { cmd: "bold", value: None }.wire(), json!({"op":"exec","cmd":"bold"}));
-        assert_eq!(StageCommand::Exec { cmd: "colour", value: Some("#fff") }.wire(), json!({"op":"exec","cmd":"colour","value":"#fff"}));
+        assert_eq!(
+            StageCommand::Exec { cmd: "colour", value: Some("#fff") }.wire(),
+            json!({"op":"exec","cmd":"colour","value":"#fff"})
+        );
         assert_eq!(StageCommand::EditSelectAll.wire(), json!({"op":"edit.selectAll"}));
         assert_eq!(StageCommand::EditTab { forward: false }.wire(), json!({"op":"edit.tab","forward":false}));
         assert_eq!(StageCommand::Play { on: true }.wire(), json!({"op":"play","on":true}));
@@ -465,7 +552,10 @@ mod tests {
             StageCommand::LabelPick { id: 3, group: "g", x: 10.0, y: 20.0 }.wire(),
             json!({"op":"label.pick","id":3,"group":"g","x":10.0,"y":20.0})
         );
-        assert_eq!(StageCommand::LabelOffset { id: "a", dx: 1.5, dy: -2.0 }.wire(), json!({"op":"label.offset","id":"a","dx":1.5,"dy":-2.0}));
+        assert_eq!(
+            StageCommand::LabelOffset { id: "a", dx: 1.5, dy: -2.0 }.wire(),
+            json!({"op":"label.offset","id":"a","dx":1.5,"dy":-2.0})
+        );
     }
 
     #[test]
@@ -479,10 +569,15 @@ mod tests {
             Some(PageMsg::SelState(s)) => assert_eq!((s.bold, s.italic, s.collapsed), (true, false, false)),
             other => panic!("{other:?}"),
         }
-        assert_eq!(parse(&json!({"op":"clip","text":"hi","cut":true})), Some(PageMsg::Clip { text: "hi".into(), cut: true }));
+        assert_eq!(
+            parse(&json!({"op":"clip","text":"hi","cut":true})),
+            Some(PageMsg::Clip { text: "hi".into(), cut: true })
+        );
         assert_eq!(parse(&json!({"op":"edit.commit"})), Some(PageMsg::EditCommit));
         assert_eq!(parse(&json!({"op":"edit.ended"})), Some(PageMsg::EditEnded));
-        assert!(matches!(parse(&json!({"op":"edit.fail","reason":"gone"})), Some(PageMsg::EditFail(r)) if r == "gone"));
+        assert!(
+            matches!(parse(&json!({"op":"edit.fail","reason":"gone"})), Some(PageMsg::EditFail(r)) if r == "gone")
+        );
     }
 
     #[test]
@@ -496,10 +591,15 @@ mod tests {
         }
         assert_eq!(parse(&json!({"op":"nav","shot":3})), Some(PageMsg::Nav { shot: 3 }));
         assert_eq!(parse(&json!({"op":"settled","id":9})), Some(PageMsg::Settled { id: 9, texts: vec![] }));
-        assert!(matches!(parse(&json!({"op":"time","shot":1,"t":1.5,"phase":2,"travelling":true})), Some(PageMsg::Time { travelling: true, .. })));
+        assert!(matches!(
+            parse(&json!({"op":"time","shot":1,"t":1.5,"phase":2,"travelling":true})),
+            Some(PageMsg::Time { travelling: true, .. })
+        ));
         assert_eq!(parse(&json!({"op":"nav"})), None, "a nav without a shot is dropped");
         assert_eq!(parse(&json!({"nope":1})), None);
-        assert!(matches!(parse(&json!({"op":"error","message":"boom","source":"app.js","line":4})), Some(PageMsg::Error(m)) if m.contains("boom")));
+        assert!(
+            matches!(parse(&json!({"op":"error","message":"boom","source":"app.js","line":4})), Some(PageMsg::Error(m)) if m.contains("boom"))
+        );
         assert!(matches!(parse(&json!({"op":"mystery"})), Some(PageMsg::Other(_))));
     }
 }

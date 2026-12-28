@@ -4,7 +4,8 @@ use lythos_archive::{Archive, ArchiveError, Origin, SkipReason, convert};
 use std::path::Path;
 
 fn fixture() -> Vec<u8> {
-    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/free-decompression-v3.lys")).expect("fixture")
+    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/free-decompression-v3.lys"))
+        .expect("fixture")
 }
 
 /// Build a tar by hand: (name bytes, typeflag, data, mtime).
@@ -156,7 +157,9 @@ fn directories_are_ignored_and_unsafe_types_skipped_with_warning() {
 
 #[test]
 fn each_bad_path_is_rejected_and_named() {
-    for (bad, why) in [(&b"/abs.txt"[..], "absolute"), (b"./dot.txt", "./"), (b"a/../b.txt", ".."), (b"a\\b.txt", "backslash")] {
+    for (bad, why) in
+        [(&b"/abs.txt"[..], "absolute"), (b"./dot.txt", "./"), (b"a/../b.txt", ".."), (b"a\\b.txt", "backslash")]
+    {
         let t = raw_tar(&[(bad, b'0', b"x"), (b"index.html", b'0', b"y")]);
         let (a, r) = open(&t).unwrap();
         assert_eq!(a.len(), 1, "{why}: only the good member loads");
@@ -311,6 +314,36 @@ fn folder_round_trip_byte_equal_and_ignores_junk() {
     assert!(r.skipped.is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn folder_import_never_aliases_distinct_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::create_dir(dir.join("nested")).unwrap();
+    std::fs::write(dir.join("index.html"), "").unwrap();
+    std::fs::write(dir.join("nested/scene.js"), "nested").unwrap();
+    std::fs::write(dir.join(r"nested\scene.js"), "literal").unwrap();
+    let (archive, report) = convert::import_folder(dir).unwrap();
+    assert_eq!(&archive.get("nested/scene.js").unwrap().bytes[..], b"nested");
+    assert_eq!(report.skipped.len(), 1);
+    assert!(matches!(report.skipped[0].reason, SkipReason::BadPath(_)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn folder_import_skips_non_utf8_names_without_lossy_conversion() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join("index.html"), "").unwrap();
+    std::fs::write(dir.join("a�"), "valid").unwrap();
+    std::fs::write(dir.join(std::ffi::OsStr::from_bytes(b"a\xff")), "invalid").unwrap();
+    let (archive, report) = convert::import_folder(dir).unwrap();
+    assert_eq!(&archive.get("a�").unwrap().bytes[..], b"valid");
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].reason, SkipReason::NotUtf8);
+}
+
 #[test]
 fn folder_wrapper_is_stripped() {
     let outer = tempfile::tempdir().unwrap();
@@ -320,6 +353,54 @@ fn folder_wrapper_is_stripped() {
     let (b, r) = convert::import_folder(outer.path()).unwrap();
     assert_eq!(r.stripped_wrapper.as_deref(), Some("talk"));
     assert!(b.contains("index.html"));
+}
+
+#[test]
+fn folder_export_preserves_distinct_names_or_rejects_aliases_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("probe"), b"").unwrap();
+    let insensitive = root.join("PROBE").exists();
+    let mut archive = Archive::default();
+    for (name, data) in [("index.html", "new"), ("Logo.svg", "first"), ("logo.svg", "second")] {
+        archive.set(name, data.as_bytes().to_vec(), 1).unwrap();
+    }
+    std::fs::write(root.join("index.html"), b"old").unwrap();
+    let result = convert::export_folder(&archive, root, true);
+    if insensitive {
+        assert!(result.unwrap_err().to_string().contains("logo.svg"));
+        assert_eq!(std::fs::read(root.join("index.html")).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 2);
+    } else {
+        result.unwrap();
+        assert_eq!(std::fs::read(root.join("Logo.svg")).unwrap(), b"first");
+        assert_eq!(std::fs::read(root.join("logo.svg")).unwrap(), b"second");
+    }
+}
+
+#[test]
+fn conflicting_file_and_directory_do_not_partially_export() {
+    let mut archive = Archive::default();
+    for path in ["index.html", "assets", "assets/image.png"] {
+        archive.set(path, vec![1], 1).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    assert!(convert::export_folder(&archive, dir.path(), false).is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn an_existing_file_in_place_of_a_directory_stops_the_whole_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("index.html"), b"original").unwrap();
+    std::fs::write(root.join("assets"), b"existing file").unwrap();
+    let mut archive = Archive::default();
+    archive.set("index.html", b"replacement".to_vec(), 1).unwrap();
+    archive.set("assets/image.png", vec![1], 1).unwrap();
+    assert!(convert::export_folder(&archive, root, true).is_err());
+    assert_eq!(std::fs::read(root.join("index.html")).unwrap(), b"original");
+    assert_eq!(std::fs::read(root.join("assets")).unwrap(), b"existing file");
 }
 
 #[test]
@@ -372,7 +453,10 @@ fn failed_save_keeps_the_original_and_removes_the_temp() {
     std::fs::write(target.join("inside"), b"x").unwrap();
     let (a, _) = open(&fixture()).unwrap();
     assert!(a.save(&target, 0).is_err());
-    let left: Vec<_> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    let left: Vec<_> = std::fs::read_dir(d.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
     assert_eq!(left, ["talk.lys"], "temp file removed");
     assert!(Path::new(&target).join("inside").exists());
 }
@@ -385,7 +469,11 @@ fn saving_an_untouched_deck_reproduces_the_file_byte_for_byte_and_twice_gives_th
     let two = d.path().join("two.lys");
     a.save(&one, 111).unwrap();
     a.save(&two, 222).unwrap();
-    assert_eq!(std::fs::read(&one).unwrap(), std::fs::read(&two).unwrap(), "the save time does not leak into untouched members");
+    assert_eq!(
+        std::fs::read(&one).unwrap(),
+        std::fs::read(&two).unwrap(),
+        "the save time does not leak into untouched members"
+    );
     let (back, _) = Archive::open(&one).unwrap();
     for (path, e) in a.iter() {
         assert_eq!(back.get(path).unwrap().bytes, e.bytes, "{path}");
@@ -479,4 +567,25 @@ fn export_folder_does_not_write_through_links_in_the_folder() {
     convert::export_folder(&a, dest.path(), true).unwrap();
     assert_eq!(std::fs::read_to_string(dest.path().join("index.html")).unwrap(), "new");
     assert_eq!(std::fs::read_to_string(outside.path().join("a.txt")).unwrap(), "keep");
+}
+
+#[test]
+fn encoded_size_budget_includes_headers_padding_and_replacements() {
+    use bytes::Bytes;
+    use lythos_archive::MAX_ARCHIVE_BYTES;
+    // Sharing a physical buffer exercises the real limit without allocating 2 GiB.
+    let bytes = Bytes::from(vec![1; 1024 * 1024 - 512]);
+    let mut deck = Archive::new();
+    for i in 0..2047 {
+        deck.set(&i.to_string(), bytes.clone(), 0).unwrap();
+    }
+    let last = bytes.slice(..bytes.len() - 1024);
+    deck.set("last", last.clone(), 0).unwrap();
+    assert!(matches!(deck.set("last", bytes.clone(), 0),
+        Err(ArchiveError::ArchiveTooLarge { size, .. }) if size == MAX_ARCHIVE_BYTES + 1024));
+    assert_eq!(deck.get("last").unwrap().bytes, last);
+    assert!(deck.set("empty", Vec::new(), 0).is_err());
+    deck.remove("last");
+    assert!(deck.set(&"x".repeat(101), last.clone(), 0).is_err(), "pax header also needs space");
+    deck.set("last", last, 0).unwrap();
 }

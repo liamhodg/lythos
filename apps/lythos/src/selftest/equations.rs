@@ -41,7 +41,13 @@ pub(super) fn equations(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
         // One character per answer: each keystroke is typeset before the next is typed.
         2 if t > run.mark + 3.0 && settled(app) => {
             if run.sub > 0 {
-                eprintln!("[equations] key {:>2} {:<46} → {} ({} frames)", run.sub, &FORMULA[..run.sub], status(app), run.frames);
+                eprintln!(
+                    "[equations] key {:>2} {:<46} → {} ({} frames)",
+                    run.sub,
+                    &FORMULA[..run.sub],
+                    status(app),
+                    run.frames
+                );
             }
             if run.sub < FORMULA.len() {
                 run.sub += 1;
@@ -64,7 +70,11 @@ pub(super) fn equations(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
                     .and_then(|s| s.blocks.iter().find(|b| b.tex.is_some()))
                     .and_then(|b| b.html.clone())
                     .unwrap_or_default();
-                eprintln!("[equations] stored html has KaTeX: {} ({} bytes)", html.contains("class=\"katex\""), html.len());
+                eprintln!(
+                    "[equations] stored html has KaTeX: {} ({} bytes)",
+                    html.contains("class=\"katex\""),
+                    html.len()
+                );
             }
             if let Some(l) = app.eq.latex.as_mut() {
                 l.source = "m(z)=\\fra".to_owned();
@@ -121,7 +131,11 @@ pub(super) fn equations(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::
                         .iter()
                         .enumerate()
                         .flat_map(|(si, s)| {
-                            s.blocks.iter().enumerate().filter(|(_, b)| b.tex.is_some()).map(move |(bi, _)| json!({ "slide": si, "block": bi }))
+                            s.blocks
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, b)| b.tex.is_some())
+                                .map(move |(bi, _)| json!({ "slide": si, "block": bi }))
                         })
                         .collect()
                 })
@@ -159,11 +173,17 @@ pub(super) fn convert(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Co
             eprintln!("[convert] after: {}", tally(app));
             eprintln!("[convert] errors: {:?}", app.errors);
             let shot: u64 = std::env::var("LYTHOS_CONVERT_SHOT").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
-            app.run("nav.goto", json!({ "shot": shot, "travel": std::env::var_os("LYTHOS_CONVERT_PLAY").is_some() }));
+            app.run(
+                "nav.goto",
+                json!({ "shot": shot, "travel": std::env::var_os("LYTHOS_CONVERT_PLAY").is_some() }),
+            );
             run.mark = t;
             run.step = 2;
         }
-        2 if std::env::var_os("LYTHOS_CONVERT_PLAY").is_some() && run.sub < 4 && t > run.mark + 3.5 * (run.sub as f32 + 1.0) => {
+        2 if std::env::var_os("LYTHOS_CONVERT_PLAY").is_some()
+            && run.sub < 4
+            && t > run.mark + 3.5 * (run.sub as f32 + 1.0) =>
+        {
             save(app, &run.dir, &format!("play-{}.png", run.sub));
             run.sub += 1;
         }

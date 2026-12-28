@@ -14,15 +14,21 @@ mod stage;
 mod tex;
 mod text;
 
-pub use boxes::{BoxKind, ItemOp, Part, Split, edit_items, items as box_items, parts as box_parts, recognise as recognise_box, split as split_box};
+pub use boxes::{
+    BoxKind, ItemOp, Part, Split, edit_items, items as box_items, parts as box_parts, recognise as recognise_box,
+    split as split_box,
+};
 pub use html::{normalise_inline, strip_active};
 pub use level::{Anchors, Level, classify, find_anchor_lines};
 pub use media::{image_ext, image_size, media_path};
-pub use patch::{HOOK_MARK, KATEX_LINK, LoaderPatch, Patched, RUNTIME_TAG, engine_hooks, patch_engine, patch_katex_link, patch_loader};
+pub use patch::{
+    HOOK_MARK, KATEX_LINK, LoaderPatch, Patched, RUNTIME_TAG, engine_hooks, patch_engine, patch_katex_link,
+    patch_loader,
+};
 pub use stage::{CamKey, CamOverride, LabelOverride, ShotOverride, StageData, StageSize, Travel};
 pub use tex::{
-    Inline, LegacyInline, data_tex, display_html, inline_equations, inline_html, is_legacy_equation, legacy_inlines, legacy_to_tex, replace_inline,
-    replace_legacy,
+    Inline, LegacyInline, data_tex, display_html, dollar_formulas, inline_equations, inline_html,
+    is_legacy_equation, legacy_inlines, legacy_to_tex, replace_inline, replace_legacy,
 };
 pub use text::{Block, BlockBox, DeckText, Kind, Slide, SlideBox};
 
@@ -41,7 +47,12 @@ pub enum ModelError {
 }
 
 pub(crate) fn parse<T: serde::de::DeserializeOwned>(member: &'static str, s: &str) -> Result<T, ModelError> {
-    serde_json::from_str(s).map_err(|e| ModelError::Json { member, line: e.line(), column: e.column(), message: e.to_string() })
+    serde_json::from_str(s).map_err(|e| ModelError::Json {
+        member,
+        line: e.line(),
+        column: e.column(),
+        message: e.to_string(),
+    })
 }
 
 /// `text.json` and `stage.json` are written with a one-space indent, keys in insertion order, a

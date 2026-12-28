@@ -34,7 +34,9 @@ pub fn patch_engine(js: &str) -> Patched {
     if js.contains(HOOK_MARK) {
         return Patched::AlreadyApplied;
     }
-    let Some([(pre, before), (post, after)]) = engine_hooks(js) else { return Patched::NoAnchors };
+    let Some([(pre, before), (post, after)]) = engine_hooks(js) else {
+        return Patched::NoAnchors;
+    };
     let mut out = Vec::with_capacity(js.lines().count() + 2);
     for (i, line) in js.split('\n').enumerate() {
         if i == pre {
@@ -62,24 +64,24 @@ pub enum LoaderPatch {
 /// Find the inline `<script>` element whose text holds both `fetch('text.json')` and `app.js`
 /// and replace the whole element with `<script src="lythos.js"></script>`.
 pub fn patch_loader(html: &str) -> LoaderPatch {
-    if html.contains(RUNTIME_TAG) {
-        return LoaderPatch::AlreadyApplied;
-    }
-    let lower = html.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(rel) = lower[from..].find("<script") {
-        let start = from + rel;
-        let Some(open_end) = lower[start..].find('>').map(|i| start + i + 1) else { break };
-        let Some(close) = lower[open_end..].find("</script>").map(|i| open_end + i) else { break };
-        let end = close + "</script>".len();
-        let opening = &lower[start..open_end];
-        let body = &html[open_end..close];
-        if !opening.contains(" src=") && body.contains("fetch('text.json')") && body.contains("app.js") {
-            return LoaderPatch::Applied(format!("{}{RUNTIME_TAG}{}", &html[..start], &html[end..]));
+    let mut loader = None;
+    for (range, tag) in crate::html::page_tags(html) {
+        if tag.name != "script" {
+            continue;
         }
-        from = end;
+        if let Some(path) = tag.script_path() {
+            if path == "lythos.js" {
+                return LoaderPatch::AlreadyApplied;
+            }
+        } else {
+            let body = &html[range.start + tag.len..range.end];
+            if loader.is_none() && body.contains("fetch('text.json')") && body.contains("app.js") {
+                loader = Some(range);
+            }
+        }
     }
-    LoaderPatch::NotRecognised
+    let Some(range) = loader else { return LoaderPatch::NotRecognised };
+    LoaderPatch::Applied(format!("{}{RUNTIME_TAG}{}", &html[..range.start], &html[range.end..]))
 }
 
 pub const KATEX_LINK: &str = "<link rel=\"stylesheet\" href=\"katex.css\">";

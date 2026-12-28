@@ -18,10 +18,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: taiki-e/install-action@cargo-audit
-      - run: cargo audit
-        continue-on-error: true
+      - run: cargo audit --deny warnings
   headless:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
@@ -29,7 +28,7 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: stable
       - if: github.event_name == 'schedule'
-        run: cargo +stable test --locked -p lythos-engine seeded_text_history
+        run: cargo +stable test --locked -p lythos-engine --test it -- seeded_text_history seeded_shot_history
         env:
           LYTHOS_SEQUENCE_STEPS: "2000"
       - if: github.event_name == 'schedule'
@@ -44,20 +43,20 @@ jobs:
           name: engine-timings
           path: target/engine-timings.json
   minimum:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.95.0 --profile minimal
       - run: cargo +1.95.0 check --locked --workspace --exclude lythos --exclude lythos-stage --all-targets
   offline:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - run: npm install --prefix target/browser --no-save playwright@1.62.1
-      - run: target/browser/node_modules/.bin/playwright install chromium --only-shell
+      - run: target/browser/node_modules/.bin/playwright install --with-deps chromium --only-shell
       - run: cargo run --locked -p lythos-engine --example offline -- target/offline
       - run: NODE_PATH="$PWD/target/browser/node_modules" node tools/offline.cjs target/offline
       - if: failure()
@@ -75,7 +74,9 @@ jobs:
         os: [macos-latest, ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
-      RUST_TEST_THREADS: "2"
+      RUST_TEST_THREADS: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
       RUSTDOCFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v4
@@ -105,21 +106,38 @@ jobs:
           fi
       - run: cargo +stable build --locked --workspace
       - run: cargo +stable check --workspace --locked --all-targets --all-features
-      - if: runner.os == 'macOS' || runner.os == 'Linux'
+      - name: Make the CEF runtime available to Windows test binaries
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          cargo +stable fmt --all -- --check
-          cargo +stable clippy --workspace --all-targets --all-features --locked -- -D warnings
-          cargo +stable test --workspace --locked
-          cargo +stable test --locked -p lythos --features selftest
-          cargo +stable doc --workspace --no-deps --locked
-      - if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
+          $cef = Get-ChildItem -Path $env:CEF_PATH -Filter libcef.dll -Recurse -File | Select-Object -First 1
+          if (-not $cef) { throw "libcef.dll missing from the downloaded CEF runtime" }
+          $cef.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - run: cargo +stable fmt --all -- --check
+      - run: cargo +stable clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo +stable test --workspace --locked
+      - run: cargo +stable test --locked -p lythos --features selftest
+      - run: cargo +stable doc --workspace --all-features --no-deps --locked
+      - name: Build the self-test package
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         run: |
+          cargo +stable build --locked -p lythos --features selftest
           cargo +stable run --locked -p lythos --features selftest --bin lythos-bundle
-          LYTHOS_CPU_FRAMES=1 python3 tools/smoke.py target/debug/lythos.app/Contents/MacOS/lythos
-      - if: always() && runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
+      - name: Run the packaged macOS checks
+        if: runner.os == 'macOS' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        run: LYTHOS_CPU_FRAMES=1 python3 tools/smoke.py target/debug/lythos.app/Contents/MacOS/lythos
+      - name: Check the packaged Linux editor on a virtual display
+        if: runner.os == 'Linux' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        run: |
+          sudo apt-get install -y xvfb xauth mesa-vulkan-drivers
+          xvfb-run -a -s "-screen 0 1920x1080x24" python3 tools/smoke.py target/debug/lythos-linux/lythos.sh roundtrip savecheck
+      - name: Check the packaged Windows editor
+        if: runner.os == 'Windows' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+        run: python tools/smoke.py target/debug/lythos-windows/lythos.exe roundtrip savecheck
+      - if: always() && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-smoke
+          name: desktop-smoke-${{ runner.os }}
           path: |
             target/smoke-*/*/result.json
             target/smoke-*/*/run.log

@@ -1,0 +1,3 @@
+# The runtime assets and command registry fixtures are included byte-for-byte.
+* text=auto eol=lf
+*.lys binary

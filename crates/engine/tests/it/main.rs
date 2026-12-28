@@ -23,7 +23,7 @@ fn fixture() -> String {
 fn fixture_with(s: &mut Session, change: impl FnOnce(&mut lythos_engine::DocState)) {
     let mut deck = s.doc().unwrap().clone();
     change(&mut deck);
-    s.close_document(s.active_index().unwrap());
+    s.discard_document(s.active_index().unwrap()).unwrap();
     s.add_document(deck);
 }
 
@@ -198,12 +198,13 @@ fn opening_a_non_deck_is_refused_with_a_reason() {
 }
 
 #[test]
-fn only_mutating_commands_are_journaled() {
+fn listing_members_leaves_history_and_the_current_revision_alone() {
     let mut s = opened();
+    let before = observe(&s);
     s.execute("archive.list", &json!({})).unwrap();
+    assert_eq!(observe(&s), before);
     s.execute("archive.add", &json!({ "member": "j.txt" })).unwrap();
-    let ids: Vec<_> = s.journal.iter().map(|j| j.id).collect();
-    assert_eq!(ids, ["file.open", "archive.add"]);
+    assert_eq!(s.doc().unwrap().history().undo.len(), 1);
 }
 
 #[test]
@@ -213,6 +214,27 @@ fn undo_history_is_capped_at_200_steps() {
         s.execute("archive.add", &json!({ "member": format!("f{i}.txt") })).unwrap();
     }
     assert_eq!(s.doc().unwrap().history().undo.len(), 200);
+}
+
+#[test]
+fn history_shares_the_byte_budget_between_undo_and_redo() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    fixture_with(&mut s, |d| d.set_history_byte_limit(8));
+    for i in 0..5 {
+        s.execute("archive.add", &json!({"member":format!("{i}.txt"),"base64":"YWJjZGVm"})).unwrap();
+    }
+    assert_eq!(s.doc().unwrap().history().undo.len(), 5);
+    for _ in 0..5 {
+        s.undo().unwrap();
+        let h = s.doc().unwrap().history();
+        assert!(h.undo.iter().chain(&h.redo).map(|e| e.cost).sum::<u64>() <= 8);
+        assert!(!h.redo.is_empty());
+    }
+    s.redo().unwrap();
+    let doc = s.doc().unwrap();
+    assert!(doc.archive().contains("0.txt"));
+    assert_eq!(doc.history().redo.len(), 0);
 }
 
 #[test]
@@ -239,7 +261,8 @@ fn automation_roots_confine_open_and_extract() {
         s.execute("file.open", &json!({ "path": inside })).unwrap();
         let outside: PathBuf = std::env::temp_dir().join("lythos-engine-outside.txt");
         assert!(s.execute("archive.extract", &json!({ "member": "README.md", "to": outside })).is_err());
-        s.execute("archive.extract", &json!({ "member": "README.md", "to": allowed.path().join("r.md") })).unwrap();
+        s.execute("archive.extract", &json!({ "member": "README.md", "to": allowed.path().join("r.md") }))
+            .unwrap();
         assert!(allowed.path().join("r.md").exists());
     });
 }
@@ -250,7 +273,13 @@ fn with_shots() -> (Session, u64) {
     let mut s = opened();
     let uid = s.doc().unwrap().uid;
     let shots: Vec<ShotInfo> = (0..5)
-        .map(|i| ShotInfo { key: format!("k{i}"), same: i == 3, card: if i < 3 { i } else { i - 1 }, poster: 7.0, ..Default::default() })
+        .map(|i| ShotInfo {
+            key: format!("k{i}"),
+            same: i == 3,
+            card: if i < 3 { i } else { i - 1 },
+            poster: 7.0,
+            ..Default::default()
+        })
         .collect();
     s.stage_ready(uid, shots, 2, vec!["st".into()]);
     (s, uid)
@@ -271,7 +300,10 @@ fn goto_queues_a_request_and_validates_the_shot() {
     let (mut s, _) = with_shots();
     s.execute("nav.goto", &json!({ "shot": 2 })).unwrap();
     s.execute("nav.goto", &json!({ "shot": "k4", "travel": false })).unwrap();
-    assert_eq!(s.take_requests(), [Request::Goto { shot: 2, travel: true }, Request::Goto { shot: 4, travel: false }]);
+    assert_eq!(
+        s.take_requests(),
+        [Request::Goto { shot: 2, travel: true }, Request::Goto { shot: 4, travel: false }]
+    );
     assert!(s.take_requests().is_empty(), "requests are taken once");
     assert!(matches!(s.execute("nav.goto", &json!({ "shot": 9 })), Err(EngineError::BadParams { .. })));
     assert!(matches!(s.execute("nav.goto", &json!({ "shot": "nope" })), Err(EngineError::BadParams { .. })));
@@ -289,7 +321,10 @@ fn next_and_previous_are_the_decks_own_keys() {
     for id in ["nav.next", "nav.prev", "nav.first", "nav.last"] {
         s.execute(id, &json!({})).unwrap();
     }
-    assert_eq!(s.take_requests(), [Request::Key("Right"), Request::Key("Left"), Request::Key("Home"), Request::Key("End")]);
+    assert_eq!(
+        s.take_requests(),
+        [Request::Key("Right"), Request::Key("Left"), Request::Key("Home"), Request::Key("End")]
+    );
 }
 
 #[test]
@@ -317,8 +352,12 @@ fn selecting_a_block_checks_it_exists_and_goto_clears_it() {
     let (mut s, _) = with_shots();
     s.execute("select.set", &json!({ "targets": [{ "kind": "block", "slide": 6, "block": 2 }] })).unwrap();
     assert_eq!(s.doc().unwrap().selection.targets.len(), 1);
-    assert!(s.execute("select.set", &json!({ "targets": [{ "kind": "block", "slide": 6, "block": 99 }] })).is_err());
-    assert!(s.execute("select.set", &json!({ "targets": [{ "kind": "block", "slide": 99, "block": 0 }] })).is_err());
+    assert!(
+        s.execute("select.set", &json!({ "targets": [{ "kind": "block", "slide": 6, "block": 99 }] })).is_err()
+    );
+    assert!(
+        s.execute("select.set", &json!({ "targets": [{ "kind": "block", "slide": 99, "block": 0 }] })).is_err()
+    );
     assert!(s.execute("select.set", &json!({ "targets": [{ "kind": "card", "slide": 99 }] })).is_err());
     assert_eq!(s.doc().unwrap().selection.targets.len(), 1, "a refused selection changes nothing");
     s.execute("nav.goto", &json!({ "shot": 1 })).unwrap();
@@ -335,7 +374,10 @@ fn page_errors_are_kept_but_only_the_last_fifty() {
         s.stage_error(uid, format!("e{i}"));
     }
     let e = &s.doc().unwrap().live.errors;
-    assert_eq!((e.len(), e.first().map(String::as_str), e.last().map(String::as_str)), (50, Some("e10"), Some("e59")));
+    assert_eq!(
+        (e.len(), e.first().map(String::as_str), e.last().map(String::as_str)),
+        (50, Some("e10"), Some("e59"))
+    );
 }
 
 fn title_of(s: &Session, slide: usize, block: usize) -> serde_json::Value {
@@ -348,7 +390,12 @@ fn members(s: &mut Session) -> std::collections::BTreeMap<String, (u64, String)>
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| (m["path"].as_str().unwrap().to_owned(), (m["size"].as_u64().unwrap(), m["state"].as_str().unwrap().to_owned())))
+        .map(|m| {
+            (
+                m["path"].as_str().unwrap().to_owned(),
+                (m["size"].as_u64().unwrap(), m["state"].as_str().unwrap().to_owned()),
+            )
+        })
         .collect()
 }
 
@@ -362,14 +409,19 @@ const T: (u64, u64) = (6, 1); // slide 7's title block
 fn retitling_changes_only_text_json_and_assigns_a_block_id() {
     let mut s = opened();
     let before = members(&mut s);
-    s.execute("block.text", &json!({ "target": { "slide": T.0, "block": T.1 }, "html": "Stieltjes <i>transforms</i> &amp; inverses" })).unwrap();
+    s.execute(
+        "block.text",
+        &json!({ "target": { "slide": T.0, "block": T.1 }, "html": "Stieltjes <i>transforms</i> &amp; inverses" }),
+    )
+    .unwrap();
     let b = title_of(&s, 6, 1);
     assert_eq!(b["title"], "Stieltjes <i>transforms</i> &amp; inverses");
     let id = b["id"].as_str().unwrap();
     assert!(id.len() == 6 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()), "{id}");
     s.execute("inspect.deck", &json!({})).unwrap(); // syncs the model into the archive
     let after = members(&mut s);
-    let changed: Vec<_> = after.iter().filter(|(k, v)| before.get(*k) != Some(v)).map(|(k, _)| k.as_str()).collect();
+    let changed: Vec<_> =
+        after.iter().filter(|(k, v)| before.get(*k) != Some(v)).map(|(k, _)| k.as_str()).collect();
     assert_eq!(changed, ["text.json"], "a reworded title changes only text.json: {changed:?}");
     assert_eq!(s.take_requests(), [Request::Block { slide: 6, block: 1 }]);
 }
@@ -394,7 +446,9 @@ fn block_ids_can_name_a_target() {
     let id = title_of(&s, 6, 1)["id"].as_str().unwrap().to_owned();
     s.execute("block.text", &json!({ "target": { "slide": 6, "block": id }, "html": "Two" })).unwrap();
     assert_eq!(title_of(&s, 6, 1)["title"], "Two");
-    assert!(s.execute("block.text", &json!({ "target": { "slide": 6, "block": "zzzzzz" }, "html": "x" })).is_err());
+    assert!(
+        s.execute("block.text", &json!({ "target": { "slide": 6, "block": "zzzzzz" }, "html": "x" })).is_err()
+    );
 }
 
 #[test]
@@ -402,8 +456,13 @@ fn the_reference_acceptance_edits_persist_and_touch_exactly_three_members() {
     let original = std::fs::read(fixture()).unwrap();
     let (orig_archive, _) = lythos_archive::Archive::from_bytes(&original).unwrap();
     let mut s = opened();
-    s.execute("block.text", &json!({ "target": { "slide": 6, "block": 1 }, "html": "<i>Stieltjes</i> transform, restated" })).unwrap();
-    s.execute("block.style", &json!({ "target": { "slide": 6, "block": 1 }, "set": { "fontSize": "60px" } })).unwrap();
+    s.execute(
+        "block.text",
+        &json!({ "target": { "slide": 6, "block": 1 }, "html": "<i>Stieltjes</i> transform, restated" }),
+    )
+    .unwrap();
+    s.execute("block.style", &json!({ "target": { "slide": 6, "block": 1 }, "set": { "fontSize": "60px" } }))
+        .unwrap();
     assert!(s.take_requests().contains(&Request::Reload), "installing the runtime reloads the page");
     assert_eq!(title_of(&s, 6, 1)["style"]["fontSize"], "3.75vw");
     let dir = tempfile::tempdir().unwrap();
@@ -417,7 +476,11 @@ fn the_reference_acceptance_edits_persist_and_touch_exactly_three_members() {
     assert_eq!(b["style"]["fontSize"], "3.75vw");
 
     let (saved, _) = lythos_archive::Archive::open(&out).unwrap();
-    let differ: Vec<&str> = saved.iter().filter(|(p, e)| orig_archive.get(p).is_none_or(|o| o.bytes != e.bytes)).map(|(p, _)| p).collect();
+    let differ: Vec<&str> = saved
+        .iter()
+        .filter(|(p, e)| orig_archive.get(p).is_none_or(|o| o.bytes != e.bytes))
+        .map(|(p, _)| p)
+        .collect();
     let mut differ = differ;
     differ.sort_unstable();
     assert_eq!(differ, ["index.html", "lythos.js", "text.json"]);
@@ -455,12 +518,18 @@ fn two_hundred_undos_return_every_member_to_the_original_bytes() {
 #[test]
 fn a_failed_style_edit_installs_nothing() {
     let mut s = opened();
-    let e = s.execute("block.style", &json!({ "target": { "slide": 6, "block": 1 }, "set": { "fontSize": "5px" } }));
+    let e =
+        s.execute("block.style", &json!({ "target": { "slide": 6, "block": 1 }, "set": { "fontSize": "5px" } }));
     assert!(matches!(e, Err(EngineError::BadParams { .. })));
-    assert!(!s.doc().unwrap().archive().contains("lythos.js"), "the runtime install was rolled back with the edit");
+    assert!(
+        !s.doc().unwrap().archive().contains("lythos.js"),
+        "the runtime install was rolled back with the edit"
+    );
     assert_eq!(
         bytes_of(&s, "index.html"),
-        std::fs::read(fixture()).map(|f| lythos_archive::Archive::from_bytes(&f).unwrap().0.get("index.html").unwrap().bytes.to_vec()).unwrap()
+        std::fs::read(fixture())
+            .map(|f| lythos_archive::Archive::from_bytes(&f).unwrap().0.get("index.html").unwrap().bytes.to_vec())
+            .unwrap()
     );
     assert!(title_of(&s, 6, 1)["id"].is_null(), "no id was assigned either");
     assert!(matches!(s.execute("edit.undo", &json!({})), Err(EngineError::Disabled(..))));
@@ -488,7 +557,8 @@ fn style_values_are_checked_and_stored_in_viewport_units() {
     assert_eq!(st["fontSize"], "3.25vw");
     assert_eq!(st["marginTop"], "5vh");
     assert_eq!(st["width"], "25vw");
-    s.execute("block.style", &json!({ "target": t, "unset": ["fontSize", "marginTop", "width", "opacity"] })).unwrap();
+    s.execute("block.style", &json!({ "target": t, "unset": ["fontSize", "marginTop", "width", "opacity"] }))
+        .unwrap();
     assert!(title_of(&s, 6, 1)["style"].is_null(), "an empty style object is not written");
 }
 
@@ -504,8 +574,14 @@ fn format_toggles_wrap_and_unwrap_the_whole_block() {
     s.execute("format.italic", &t).unwrap();
     s.execute("format.bold", &t).unwrap();
     assert_eq!(title_of(&s, 6, 4)["text"], before, "toggling back leaves the text as it was");
-    assert!(s.execute("format.bold", &json!({ "target": { "slide": 6, "block": 0 } })).is_err(), "a tag is plain text");
-    assert!(s.execute("format.bold", &json!({ "target": { "slide": 6, "block": 2 } })).is_err(), "an html block keeps its markup");
+    assert!(
+        s.execute("format.bold", &json!({ "target": { "slide": 6, "block": 0 } })).is_err(),
+        "a tag is plain text"
+    );
+    assert!(
+        s.execute("format.bold", &json!({ "target": { "slide": 6, "block": 2 } })).is_err(),
+        "an html block keeps its markup"
+    );
 }
 
 #[test]
@@ -543,9 +619,17 @@ fn grow_and_shrink_step_through_the_sizes() {
     s.execute("format.shrink", &json!({ "target": t })).unwrap();
     s.execute("format.shrink", &json!({ "target": t })).unwrap();
     assert_eq!(title_of(&s, 6, 1)["style"]["fontSize"], "3vw", "60 shrinks to 52 then 48");
+    s.execute("format.size", &json!({ "target": t, "px": 20 })).unwrap();
+    for expected in [18.0, 16.0] {
+        s.execute("format.shrink", &json!({ "target": t })).unwrap();
+        assert_eq!(s.doc().unwrap().font_px(6, 1).unwrap().round(), expected);
+    }
     s.execute("format.size", &json!({ "target": t, "px": 120 })).unwrap();
     assert!(s.execute("format.grow", &json!({ "target": t })).is_err(), "already the largest");
-    assert!(s.execute("format.grow", &json!({ "target": { "slide": 6, "block": 4 } })).is_err(), "unknown size needs `from`");
+    assert!(
+        s.execute("format.grow", &json!({ "target": { "slide": 6, "block": 4 } })).is_err(),
+        "unknown size needs `from`"
+    );
     s.execute("format.grow", &json!({ "target": { "slide": 6, "block": 4 }, "from": 23 })).unwrap();
     assert_eq!(title_of(&s, 6, 4)["style"]["fontSize"], "1.5vw", "from 23 grows to 24");
 }
@@ -561,7 +645,10 @@ fn paragraph_and_colour_commands_write_style_keys() {
     s.execute("format.smallcaps", &t).unwrap();
     s.execute("format.balance", &t).unwrap();
     let st = title_of(&s, 6, 4)["style"].clone();
-    assert_eq!((st["textAlign"].as_str(), st["lineHeight"].as_str(), st["color"].as_str()), (Some("center"), Some("1.12"), Some("#1D1A17")));
+    assert_eq!(
+        (st["textAlign"].as_str(), st["lineHeight"].as_str(), st["color"].as_str()),
+        (Some("center"), Some("1.12"), Some("#1D1A17"))
+    );
     assert_eq!((st["fontVariant"].as_str(), st["textWrap"].as_str()), (Some("small-caps"), Some("balance")));
     assert!(s.execute("format.align", &json!({ "target": t["target"], "value": "justify" })).is_err());
     s.execute("format.smallcaps", &t).unwrap();
@@ -588,17 +675,33 @@ fn kind_conversions_keep_the_words() {
 fn html_blocks_edit_as_markup_with_scripts_removed() {
     let mut s = opened();
     let t = json!({ "slide": 6, "block": 2 });
-    s.execute("block.html", &json!({ "target": t, "html": "<div class=\"eq\" onclick=\"x()\">E<script>bad()</script></div>" })).unwrap();
+    s.execute(
+        "block.html",
+        &json!({ "target": t, "html": "<div class=\"eq\" onclick=\"x()\">E<script>bad()</script></div>" }),
+    )
+    .unwrap();
     assert_eq!(title_of(&s, 6, 2)["html"], "<div class=\"eq\">E</div>");
-    assert!(s.execute("block.html", &json!({ "target": { "slide": 6, "block": 1 }, "html": "x" })).is_err(), "a title is not an html block");
+    assert!(
+        s.execute("block.html", &json!({ "target": { "slide": 6, "block": 1 }, "html": "x" })).is_err(),
+        "a title is not an html block"
+    );
 }
 
 #[test]
 fn an_unrecognised_loader_refuses_styles_but_not_text() {
     let mut s = opened();
-    let page = String::from_utf8(bytes_of(&s, "index.html")).unwrap().replace("fetch('text.json')", "fetch('other.json')");
-    s.execute("archive.replace", &json!({ "member": "index.html", "base64": lythos_engine::cmd::base64_encode(page.as_bytes()) })).unwrap();
-    let e = s.execute("block.style", &json!({ "target": { "slide": 6, "block": 1 }, "set": { "color": "red" } })).unwrap_err().to_string();
+    let page = String::from_utf8(bytes_of(&s, "index.html"))
+        .unwrap()
+        .replace("fetch('text.json')", "fetch('other.json')");
+    s.execute(
+        "archive.replace",
+        &json!({ "member": "index.html", "base64": lythos_engine::cmd::base64_encode(page.as_bytes()) }),
+    )
+    .unwrap();
+    let e = s
+        .execute("block.style", &json!({ "target": { "slide": 6, "block": 1 }, "set": { "color": "red" } }))
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("loader is not recognised"), "{e}");
     s.execute("block.text", &json!({ "target": { "slide": 6, "block": 1 }, "html": "Still works" })).unwrap();
 }
@@ -606,16 +709,23 @@ fn an_unrecognised_loader_refuses_styles_but_not_text() {
 #[test]
 fn a_deck_that_already_has_the_runtime_edits_blocks_in_place() {
     let mut s = opened();
-    s.execute("block.style", &json!({ "target": { "slide": 6, "block": 1 }, "set": { "color": "#B3301A" } })).unwrap();
+    s.execute("block.style", &json!({ "target": { "slide": 6, "block": 1 }, "set": { "color": "#B3301A" } }))
+        .unwrap();
     let _ = s.take_requests();
-    s.execute("block.style", &json!({ "target": { "slide": 6, "block": 1 }, "set": { "fontWeight": "700" } })).unwrap();
-    assert_eq!(s.take_requests(), [Request::Block { slide: 6, block: 1 }], "the runtime is already there, so no reload");
+    s.execute("block.style", &json!({ "target": { "slide": 6, "block": 1 }, "set": { "fontWeight": "700" } }))
+        .unwrap();
+    assert_eq!(
+        s.take_requests(),
+        [Request::Block { slide: 6, block: 1 }],
+        "the runtime is already there, so no reload"
+    );
 }
 
 #[test]
 fn undo_and_redo_tell_the_stage_what_changed() {
     let mut s = opened();
-    s.execute("block.style", &json!({ "target": { "slide": 6, "block": 1 }, "set": { "color": "#B3301A" } })).unwrap();
+    s.execute("block.style", &json!({ "target": { "slide": 6, "block": 1 }, "set": { "color": "#B3301A" } }))
+        .unwrap();
     let _ = s.take_requests();
     s.execute("block.text", &json!({ "target": { "slide": 6, "block": 1 }, "html": "Changed" })).unwrap();
     let _ = s.take_requests();
@@ -630,7 +740,11 @@ fn undo_and_redo_tell_the_stage_what_changed() {
 }
 
 fn slide_blocks(s: &Session, slide: usize) -> Vec<serde_json::Value> {
-    s.doc().unwrap().text().unwrap().slides[slide].blocks.iter().map(|b| serde_json::to_value(b).unwrap()).collect()
+    s.doc().unwrap().text().unwrap().slides[slide]
+        .blocks
+        .iter()
+        .map(|b| serde_json::to_value(b).unwrap())
+        .collect()
 }
 
 fn layout_of(s: &Session, slide: usize) -> String {
@@ -667,7 +781,11 @@ fn a_card_can_be_placed_and_returned_and_its_notes_touch_only_text_json() {
     let mut s = opened();
     s.execute("card.box", &json!({ "slide": 6, "box": { "x": 5.126, "y": 10, "w": 40 } })).unwrap();
     let b = serde_json::to_value(&s.doc().unwrap().text().unwrap().slides[6]).unwrap();
-    assert_eq!((b["box"]["x"].as_f64(), b["box"]["w"].as_f64()), (Some(5.13), Some(40.0)), "positions are rounded to 0.01");
+    assert_eq!(
+        (b["box"]["x"].as_f64(), b["box"]["w"].as_f64()),
+        (Some(5.13), Some(40.0)),
+        "positions are rounded to 0.01"
+    );
     assert!(s.execute("card.box", &json!({ "slide": 6, "box": { "w": 1 } })).is_err());
     s.execute("card.box", &json!({ "slide": 6, "box": null })).unwrap();
     assert!(serde_json::to_value(&s.doc().unwrap().text().unwrap().slides[6]).unwrap().get("box").is_none());
@@ -676,7 +794,8 @@ fn a_card_can_be_placed_and_returned_and_its_notes_touch_only_text_json() {
     t.execute("card.notes", &json!({ "slide": 6, "text": "Pause on the inset before moving on." })).unwrap();
     t.execute("inspect.deck", &json!({})).unwrap();
     let after = members(&mut t);
-    let changed: Vec<_> = after.iter().filter(|(k, v)| before.get(*k) != Some(v)).map(|(k, _)| k.as_str()).collect();
+    let changed: Vec<_> =
+        after.iter().filter(|(k, v)| before.get(*k) != Some(v)).map(|(k, _)| k.as_str()).collect();
     assert_eq!(changed, ["text.json"]);
     assert!(t.take_requests().is_empty(), "notes are never shown on the stage");
 }
@@ -720,7 +839,8 @@ fn blocks_delete_and_one_undo_brings_them_all_back() {
     let mut s = opened();
     let original = bytes_of(&s, "text.json");
     let n = slide_blocks(&s, 6).len();
-    s.execute("block.delete", &json!({ "targets": [{ "slide": 6, "block": 2 }, { "slide": 6, "block": 4 }] })).unwrap();
+    s.execute("block.delete", &json!({ "targets": [{ "slide": 6, "block": 2 }, { "slide": 6, "block": 4 }] }))
+        .unwrap();
     assert_eq!(slide_blocks(&s, 6).len(), n - 2);
     assert!(s.doc().unwrap().selection.targets.is_empty());
     s.execute("edit.undo", &json!({})).unwrap();
@@ -750,7 +870,12 @@ fn free_placement_is_checked_rounded_and_reversible() {
     let t = json!({ "slide": 6, "block": 4 });
     s.execute("block.box", &json!({ "target": t, "box": { "x": 62.5, "y": 12.004, "w": 30 } })).unwrap();
     assert_eq!(slide_blocks(&s, 6)[4]["box"], json!({ "x": 62.5, "y": 12.0, "w": 30.0 }));
-    for bad_box in [json!({ "x": 1, "y": 1, "w": 1 }), json!({ "x": 500, "y": 1, "w": 20 }), json!({ "x": 1, "y": 1 }), json!("x")] {
+    for bad_box in [
+        json!({ "x": 1, "y": 1, "w": 1 }),
+        json!({ "x": 500, "y": 1, "w": 20 }),
+        json!({ "x": 1, "y": 1 }),
+        json!("x"),
+    ] {
         assert!(s.execute("block.box", &json!({ "target": t, "box": bad_box })).is_err(), "{bad_box}");
     }
     s.execute("block.box", &json!({ "target": t, "box": null })).unwrap();
@@ -760,7 +885,12 @@ fn free_placement_is_checked_rounded_and_reversible() {
 #[test]
 fn a_pasted_png_becomes_a_free_picture_that_survives_save_and_reopen() {
     let mut s = opened();
-    let r = s.execute("insert.picture", &json!({ "slide": 6, "base64": png_b64(800, 400), "name": "Spectrum Plot.png" })).unwrap();
+    let r = s
+        .execute(
+            "insert.picture",
+            &json!({ "slide": 6, "base64": png_b64(800, 400), "name": "Spectrum Plot.png" }),
+        )
+        .unwrap();
     assert_eq!(r["member"], "media/spectrum-plot.png");
     let b = slide_blocks(&s, 6)[r["block"].as_u64().unwrap() as usize].clone();
     assert_eq!(b["img"], "media/spectrum-plot.png");
@@ -773,7 +903,11 @@ fn a_pasted_png_becomes_a_free_picture_that_survives_save_and_reopen() {
     let mut s2 = Session::new();
     s2.execute("file.open", &json!({ "path": out })).unwrap();
     let list = members(&mut s2);
-    assert!(list.contains_key("media/spectrum-plot.png"), "listed under media/: {:?}", list.keys().collect::<Vec<_>>());
+    assert!(
+        list.contains_key("media/spectrum-plot.png"),
+        "listed under media/: {:?}",
+        list.keys().collect::<Vec<_>>()
+    );
     assert_eq!(list["media/spectrum-plot.png"].1, "Original");
     assert!(slide_blocks(&s2, 6).iter().any(|b| b["img"] == "media/spectrum-plot.png"));
 }
@@ -781,19 +915,32 @@ fn a_pasted_png_becomes_a_free_picture_that_survives_save_and_reopen() {
 #[test]
 fn pictures_are_checked_named_apart_and_sized_from_their_header() {
     let mut s = opened();
-    let a = s.execute("insert.picture", &json!({ "slide": 6, "base64": png_b64(1600, 900), "name": "a.png" })).unwrap();
-    let b = s.execute("insert.picture", &json!({ "slide": 6, "base64": png_b64(10, 10), "name": "a.png" })).unwrap();
+    let a = s
+        .execute("insert.picture", &json!({ "slide": 6, "base64": png_b64(1600, 900), "name": "a.png" }))
+        .unwrap();
+    let b =
+        s.execute("insert.picture", &json!({ "slide": 6, "base64": png_b64(10, 10), "name": "a.png" })).unwrap();
     assert_eq!((a["member"].as_str(), b["member"].as_str()), (Some("media/a.png"), Some("media/a-2.png")));
     let wide = &slide_blocks(&s, 6)[a["block"].as_u64().unwrap() as usize];
     assert_eq!(wide["box"]["w"], 40.0, "a large picture starts at 40% of the stage");
     assert!(
-        s.execute("insert.picture", &json!({ "slide": 6, "base64": lythos_engine::cmd::base64_encode(b"not an image") }))
+        s.execute(
+            "insert.picture",
+            &json!({ "slide": 6, "base64": lythos_engine::cmd::base64_encode(b"not an image") })
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("not a PNG")
+    );
+    assert!(
+        s.execute("insert.picture", &json!({ "slide": 6, "base64": png_b64(9000, 10) }))
             .unwrap_err()
             .to_string()
-            .contains("not a PNG")
+            .contains("8000")
     );
-    assert!(s.execute("insert.picture", &json!({ "slide": 6, "base64": png_b64(9000, 10) })).unwrap_err().to_string().contains("8000"));
-    assert!(s.execute("insert.picture", &json!({ "slide": 6, "base64": png_b64(9000, 10), "as_is": true })).is_ok());
+    assert!(
+        s.execute("insert.picture", &json!({ "slide": 6, "base64": png_b64(9000, 10), "as_is": true })).is_ok()
+    );
     assert!(s.execute("insert.picture", &json!({ "slide": 6 })).is_err());
 }
 
@@ -815,13 +962,20 @@ fn undoing_a_picture_insert_removes_the_media_member_too() {
 #[test]
 fn a_picture_can_be_replaced_and_only_a_picture() {
     let mut s = opened();
-    let r = s.execute("insert.picture", &json!({ "slide": 6, "base64": png_b64(100, 50), "name": "one.png" })).unwrap();
+    let r = s
+        .execute("insert.picture", &json!({ "slide": 6, "base64": png_b64(100, 50), "name": "one.png" }))
+        .unwrap();
     let t = json!({ "slide": 6, "block": r["block"] });
     s.execute("block.img_replace", &json!({ "target": t, "base64": png_b64(60, 60), "name": "two.png" })).unwrap();
     let b = slide_blocks(&s, 6)[r["block"].as_u64().unwrap() as usize].clone();
     assert_eq!(b["img"], "media/two.png");
-    assert!(b["html"].as_str().unwrap().contains("media/two.png") && !b["html"].as_str().unwrap().contains("one.png"));
-    assert!(s.execute("block.img_replace", &json!({ "target": { "slide": 6, "block": 1 }, "base64": png_b64(1, 1) })).is_err());
+    assert!(
+        b["html"].as_str().unwrap().contains("media/two.png") && !b["html"].as_str().unwrap().contains("one.png")
+    );
+    assert!(
+        s.execute("block.img_replace", &json!({ "target": { "slide": 6, "block": 1 }, "base64": png_b64(1, 1) }))
+            .is_err()
+    );
 }
 
 #[test]
@@ -833,7 +987,8 @@ fn links_need_a_safe_scheme_and_a_text_block() {
     assert!(text.starts_with("<a href=\"https://example.com/a?b=1&amp;c=2\">"), "{text}");
     assert!(s.execute("insert.link", &json!({ "target": t, "href": "javascript:alert(1)" })).is_err());
     assert!(
-        s.execute("insert.link", &json!({ "target": { "slide": 6, "block": 2 }, "href": "https://e.com" })).is_err(),
+        s.execute("insert.link", &json!({ "target": { "slide": 6, "block": 2 }, "href": "https://e.com" }))
+            .is_err(),
         "an html block is not text"
     );
 }
@@ -856,14 +1011,19 @@ fn box_style_and_items_edit_a_recognised_box() {
     let st = &slide_blocks(&s, 18)[idx]["style"];
     assert_eq!((st["background"].as_str(), st["border"].as_str()), (Some("#FFF8EE"), Some("2px solid #8E1F0E")));
     assert!(s.execute("box.set", &json!({ "target": t, "prop": "sparkle", "value": 1 })).is_err());
-    assert!(s.execute("box.set", &json!({ "target": { "slide": 6, "block": 2 }, "prop": "fill", "value": "#fff" })).is_err());
+    assert!(
+        s.execute("box.set", &json!({ "target": { "slide": 6, "block": 2 }, "prop": "fill", "value": "#fff" }))
+            .is_err()
+    );
     assert!(s.execute("box.item_add", &json!({ "target": { "slide": 6, "block": 2 } })).is_err());
 }
 
 #[test]
 fn copy_cut_and_paste_carry_blocks_and_their_pictures_to_another_card() {
     let mut s = opened();
-    let r = s.execute("insert.picture", &json!({ "slide": 6, "base64": png_b64(200, 100), "name": "fig.png" })).unwrap();
+    let r = s
+        .execute("insert.picture", &json!({ "slide": 6, "base64": png_b64(200, 100), "name": "fig.png" }))
+        .unwrap();
     s.execute(
         "select.set",
         &json!({ "targets": [{ "kind": "block", "slide": 6, "block": r["block"] }, { "kind": "block", "slide": 6, "block": 1 }] }),
@@ -877,7 +1037,8 @@ fn copy_cut_and_paste_carry_blocks_and_their_pictures_to_another_card() {
     let blocks = slide_blocks(&s, 7);
     assert_eq!(blocks.len(), before + 2);
     let pasted_ids: Vec<_> = blocks.iter().rev().take(2).map(|b| b["id"].as_str().unwrap().to_owned()).collect();
-    let originals: Vec<_> = slide_blocks(&s, 6).iter().filter_map(|b| b["id"].as_str().map(str::to_owned)).collect();
+    let originals: Vec<_> =
+        slide_blocks(&s, 6).iter().filter_map(|b| b["id"].as_str().map(str::to_owned)).collect();
     assert!(pasted_ids.iter().all(|i| !originals.contains(i)), "pasted blocks get new ids");
     let mut t = opened();
     t.execute("edit.paste", &json!({ "slide": 3, "text": text })).unwrap();
@@ -896,7 +1057,8 @@ fn cut_removes_what_it_copies_and_duplicate_offsets_free_blocks() {
     assert_eq!(slide_blocks(&s, 6).len(), n - 1);
     s.execute("edit.paste", &json!({ "slide": 6 })).unwrap();
     assert_eq!(slide_blocks(&s, 6).len(), n);
-    s.execute("block.box", &json!({ "target": { "slide": 6, "block": 1 }, "box": { "x": 10, "y": 10, "w": 30 } })).unwrap();
+    s.execute("block.box", &json!({ "target": { "slide": 6, "block": 1 }, "box": { "x": 10, "y": 10, "w": 30 } }))
+        .unwrap();
     s.execute("select.set", &json!({ "targets": [{ "kind": "block", "slide": 6, "block": 1 }] })).unwrap();
     s.execute("edit.duplicate", &json!({})).unwrap();
     let b = slide_blocks(&s, 6);
@@ -912,7 +1074,8 @@ fn cut_removes_what_it_copies_and_duplicate_offsets_free_blocks() {
 fn select_all_picks_every_block_of_the_current_card() {
     let mut s = opened();
     let uid = s.doc().unwrap().uid;
-    let shots: Vec<ShotInfo> = (0..8).map(|i| ShotInfo { key: format!("k{i}"), card: i, poster: 7.0, ..Default::default() }).collect();
+    let shots: Vec<ShotInfo> =
+        (0..8).map(|i| ShotInfo { key: format!("k{i}"), card: i, poster: 7.0, ..Default::default() }).collect();
     s.stage_ready(uid, shots, 2, vec![]);
     s.stage_nav(uid, 6);
     let r = s.execute("edit.select_all", &json!({})).unwrap();
@@ -922,20 +1085,30 @@ fn select_all_picks_every_block_of_the_current_card() {
 
 #[test]
 fn grow_and_shrink_start_from_the_size_the_page_reports_when_the_block_has_no_style() {
-    use lythos_engine::{BlockRect, Rect};
+    use lythos_engine::{BlockRect, CardRect, Rect};
     let mut s = opened();
     let uid = s.doc().unwrap().uid;
-    s.stage_ready(uid, vec![lythos_engine::ShotInfo { key: "a".into(), card: 6, ..Default::default() }], 2, vec![]);
+    s.stage_ready(
+        uid,
+        (0..30).map(|card| ShotInfo { key: card.to_string(), card, ..Default::default() }).collect(),
+        2,
+        vec![],
+    );
+    let rect = Rect { x: 0.0, y: 0.0, w: 100.0, h: 40.0 };
     s.stage_rects(
         uid,
-        lythos_engine::Rects {
-            blocks: vec![BlockRect { index: 1, rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 40.0 }, font_px: Some(48.6), look: Default::default() }],
-            ..Default::default()
-        },
+        lythos_engine::Rects::for_card(
+            0,
+            CardRect { slide: 6, rect },
+            vec![BlockRect { index: 1, rect, font_px: Some(48.6), look: Default::default() }],
+        ),
     );
     s.execute("format.grow", &json!({ "target": { "slide": 6, "block": 1 } })).unwrap();
     let px = s.doc().unwrap().text().unwrap().slides[6].blocks[1].style.as_ref().unwrap()["fontSize"].clone();
     assert!(px.ends_with("vw"), "{px}");
+    // 48.6 px steps up to 52 px (3.25vw on a 1600 px stage), not from the 32 px default.
+    let grew_px = s.doc().unwrap().font_px(6, 1).unwrap();
+    assert!((grew_px - 52.0).abs() < 0.2, "expected step up from 48.6 px to ~52 px, got {grew_px} ({px})");
 }
 
 #[test]
@@ -1011,7 +1184,11 @@ fn every_template_makes_a_deck_in_its_own_colours_and_face() {
         assert_eq!(page.matches(":root{").count(), 1, "{}", theme.name);
         assert!(!page.contains("/*theme:"), "{}", theme.name);
         if theme.id != "parchment" {
-            assert!(!page.contains("241,234,219") && !page.contains("#8E1F0E"), "{} keeps none of the first look's colours", theme.name);
+            assert!(
+                !page.contains("241,234,219") && !page.contains("#8E1F0E"),
+                "{} keeps none of the first look's colours",
+                theme.name
+            );
         }
         let body = page.split("--body:").nth(1).unwrap().split([',', '}']).next().unwrap();
         assert!(member("fonts.css").contains(&format!("font-family:'{body}'")), "{}: {body}", theme.name);
@@ -1037,7 +1214,8 @@ fn the_unit_converter_leaves_embedded_data_alone() {
     for theme in &lythos_web::THEMES {
         let mut s = Session::new();
         s.execute("file.new", &json!({ "template": theme.id })).unwrap();
-        let page = String::from_utf8(s.active().unwrap().archive().get("index.html").unwrap().bytes.to_vec()).unwrap();
+        let page =
+            String::from_utf8(s.active().unwrap().archive().get("index.html").unwrap().bytes.to_vec()).unwrap();
         assert!(page.contains(r"var G=/url\([^)]*\)|(\d)(vw|vh)\b/g"), "{}", theme.name);
     }
 }
@@ -1051,7 +1229,7 @@ fn closing_an_earlier_tab_keeps_the_same_deck_and_drops_only_its_own_cache() {
     }
     s.set_active(1);
     let active = s.doc().unwrap().uid;
-    s.close_document(0);
+    s.close_document(0).unwrap();
     assert_eq!(s.doc().unwrap().uid, active);
     assert_eq!(s.thumbs.len(), 2);
     assert!(s.thumbs.contains_key(&active));
@@ -1095,7 +1273,6 @@ struct Observation {
     history: (usize, usize),
     revisions: (u64, u64),
     requests: Vec<lythos_engine::Request>,
-    journal: usize,
 }
 
 fn observe(s: &Session) -> Observation {
@@ -1107,7 +1284,6 @@ fn observe(s: &Session) -> Observation {
         history: (d.history().undo.len(), d.history().redo.len()),
         revisions: (d.revision(), d.saved_revision()),
         requests: s.pending_requests().to_vec(),
-        journal: s.journal.len(),
     }
 }
 
@@ -1118,7 +1294,13 @@ fn rejected_edits_preserve_redo_and_queued_effects() {
     s.execute("block.text", &json!({"slide":0,"block":0,"html":"edited"})).unwrap();
     s.execute("edit.undo", &json!({})).unwrap();
     let before = observe(&s);
-    assert!(s.execute("archive.apply", &json!({"files":[{"member":"first"},{"member":"index.html","remove":true}]})).is_err());
+    assert!(
+        s.execute(
+            "archive.apply",
+            &json!({"files":[{"member":"first","base64":""},{"member":"index.html","remove":true}]})
+        )
+        .is_err()
+    );
     assert_eq!(observe(&s), before);
 }
 
@@ -1127,11 +1309,15 @@ fn damaged_stage_is_preserved_until_an_explicit_undoable_repair() {
     for (body, why) in [(&b"{broken"[..], "valid JSON"), (b"\xff", "UTF-8"), (br#"{"lythos":2}"#, "unsupported")] {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
-        s.execute("archive.add", &json!({"member":"stage.json","base64":lythos_engine::cmd::base64_encode(body)})).unwrap();
+        s.execute("archive.add", &json!({"member":"stage.json","base64":lythos_engine::cmd::base64_encode(body)}))
+            .unwrap();
         assert!(s.doc().unwrap().stage_error().unwrap().contains(why));
         s.execute("block.text", &json!({"slide":0,"block":0,"html":"Kept"})).unwrap();
-        for (cmd, p) in [("design.camera", json!({"move":"cut"})), ("deck.page_size", json!({"size":"4:3"})), ("deck.macros", json!({"macros":null}))]
-        {
+        for (cmd, p) in [
+            ("design.camera", json!({"move":"cut"})),
+            ("deck.page_size", json!({"size":"4:3"})),
+            ("deck.macros", json!({"macros":null})),
+        ] {
             let before = observe(&s);
             assert_eq!(s.execute(cmd, &p).unwrap_err().code(), "malformed_member");
             assert_eq!(observe(&s), before);
@@ -1153,16 +1339,20 @@ fn damaged_stage_is_preserved_until_an_explicit_undoable_repair() {
 
 #[test]
 fn typed_text_and_legacy_targets_share_validation_and_effects() {
-    use lythos_engine::{Command, cmd::block::SetBlockText};
+    use lythos_engine::cmd::block::SetBlockText;
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     let context = s.doc().unwrap().context();
-    let edit = || Command::SetBlockText(SetBlockText::at(0, 0, "First".into()));
+    let edit = || SetBlockText::at(0, 0, "First".into());
     s.execute_typed(context, edit()).unwrap();
     let id = s.block(0, 0).unwrap().id.clone().unwrap();
     let before = observe(&s);
     assert_eq!(s.execute_typed(context, edit()).unwrap_err().code(), "stale_revision");
-    for p in [json!({"html":"x"}), json!({"slide":0,"block":1,"html":"x"}), json!({"slide":0,"block":0,"html":"x".repeat(262145)})] {
+    for p in [
+        json!({"html":"x"}),
+        json!({"slide":0,"block":1,"html":"x"}),
+        json!({"slide":0,"block":0,"html":"x".repeat(262145)}),
+    ] {
         assert!(s.execute("block.text", &p).is_err());
     }
     assert_eq!(before, observe(&s));
@@ -1179,46 +1369,76 @@ fn typed_text_and_legacy_targets_share_validation_and_effects() {
 }
 
 #[test]
-fn diagnostic_journal_is_bounded_and_replay_is_explicit() {
-    use std::{cell::Cell, rc::Rc};
+fn generated_ids_resolve_in_a_fresh_session() {
+    let mut first = Session::new();
+    let mut second = Session::new();
+    for s in [&mut first, &mut second] {
+        s.execute("file.new", &json!({})).unwrap();
+        let uid = s.doc().unwrap().uid;
+        s.stage_ready(uid, vec![ShotInfo { key: "intro".into(), ..Default::default() }], 2, vec![]);
+        s.execute("block.text", &json!({"slide":0,"block":0,"html":"First"})).unwrap();
+    }
+    assert_ne!(first.doc().unwrap().uid, second.doc().unwrap().uid);
+    let block = first.block(0, 0).unwrap().id.clone().unwrap();
+    let mut both = |id: &str, params: serde_json::Value| {
+        let result = first.execute(id, &params).unwrap();
+        assert_eq!(second.execute(id, &params).unwrap(), result);
+        result
+    };
+    both("block.text", json!({"slide":0,"block":block,"html":"Second"}));
+    let shot = both("shot.new", json!({}));
+    both("shot.hide", json!({"key":shot["key"]}));
+    let label = both("label.add", json!({"group":"studio","local":[0,1,0]}));
+    both("label.set", json!({"id":label["id"],"set":{"text":"Updated"}}));
+    assert_eq!(first.doc().unwrap().text(), second.doc().unwrap().text());
+    assert_eq!(first.doc().unwrap().stage(), second.doc().unwrap().stage());
+    let apply = json!({"expected":first.doc().unwrap().context(),"files":[{"member":"notes","base64":"YWJj"}]});
+    assert_eq!(second.execute("archive.apply", &apply).unwrap_err().code(), "stale_revision");
+    first.execute("archive.apply", &apply).unwrap();
+    assert_eq!(first.execute("archive.apply", &apply).unwrap_err().code(), "stale_revision");
+    assert_eq!(&first.doc().unwrap().archive().get("notes").unwrap().bytes[..], b"abc");
+}
+
+#[test]
+fn tab_switch_rejects_an_edit_for_the_previous_document() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
-    let count = Rc::new(Cell::new(0));
-    let recorded = Rc::clone(&count);
-    s.set_replay_sink(Some(Box::new(move |id, p| {
-        if id == "block.text" && p["html"].as_str().unwrap().starts_with("private") {
-            recorded.set(recorded.get() + 1);
-        }
-    })));
+    let context = s.doc().unwrap().context();
+    s.execute("file.new", &json!({})).unwrap();
+    let before = observe(&s);
+    let edit = lythos_engine::cmd::block::SetBlockText::at(0, 0, "First".into());
+    assert!(matches!(s.execute_typed(context, edit), Err(EngineError::Stale)));
+    assert_eq!(before, observe(&s));
+}
+
+#[test]
+fn history_stays_bounded_and_close_releases_assets() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
     for i in 0..1000 {
         s.execute("block.text", &json!({"slide":0,"block":0,"html":format!("private {i}")})).unwrap();
     }
-    assert_eq!(count.get(), 1000);
-    s.set_replay_sink(None);
+    assert_eq!(s.doc().unwrap().history().undo.len(), lythos_engine::UNDO_LIMIT);
     for _ in 0..4 {
-        s.execute("archive.apply", &json!({"files":[{"member":"asset","base64":"YWFh".repeat(100_000)}]})).unwrap();
+        s.execute("archive.apply", &json!({"files":[{"member":"asset","base64":"YWFh".repeat(100_000)}]}))
+            .unwrap();
     }
     let uid = s.doc().unwrap().uid;
     let asset = s.doc().unwrap().archive().get("asset").unwrap().bytes.clone();
     assert!(!asset.is_unique());
-    s.thumbs.entry(uid).or_default().jpgs.push(Some(vec![0; 4096]));
+    s.thumbs.entry(uid).or_default().push(Some(("preview".into(), vec![0; 4096].into())));
     s.execute("edit.undo", &json!({})).unwrap();
     let history = &s.doc().unwrap().history();
     let undo = history.undo.iter().map(|e| e.cost).sum::<u64>();
     let redo = history.redo.iter().map(|e| e.cost).sum::<u64>();
-    let thumbs = s.thumbs[&uid].jpgs.iter().flatten().map(Vec::len).sum::<usize>();
+    let thumbs = s.thumbs[&uid].iter().flatten().map(|(_, bytes)| bytes.len()).sum::<usize>();
     assert_eq!(redo, 300_000);
     assert!(undo <= lythos_engine::UNDO_BYTE_BUDGET);
     s.execute("edit.redo", &json!({})).unwrap();
-    s.execute("file.close", &json!({})).unwrap();
+    s.execute("file.close", &json!({"discard": true})).unwrap();
     assert!(asset.is_unique(), "only this test should still own the asset");
     assert!(s.thumbs.is_empty());
-    let diagnostics = serde_json::to_string(&s.journal).unwrap();
-    eprintln!("undo {undo}, redo {redo}, synthetic thumbnail {thumbs}, serialized journal {} bytes", diagnostics.len());
-    assert_eq!(s.journal.len(), lythos_engine::JOURNAL_LIMIT);
-    assert!(s.journal_dropped >= 1000 - lythos_engine::JOURNAL_LIMIT as u64);
-    assert!(diagnostics.len() < 8 << 20);
-    assert!(!diagnostics.contains("private") && !diagnostics.contains("YWFh"));
+    eprintln!("undo {undo}, redo {redo}, synthetic thumbnail {thumbs}");
 }
 
 #[test]
@@ -1227,16 +1447,15 @@ fn stable_command_history_policies_and_schemas() {
     let open = opened();
     let mut actual = Vec::new();
     for spec in lythos_engine::command_specs() {
-        let policy = match (spec.journal, spec.undoable) {
-            (true, true) => "undo",
-            (true, false) => "noundo",
-            (false, false) => "query",
-            _ => panic!("{} would silently omit an undoable command from replay", spec.id),
-        };
+        let policy = if spec.undoable { "undo" } else { "noundo" };
         let schema = spec.input_schema();
         assert_eq!(schema["type"], "object", "{}", spec.id);
         let input = if schema.get("properties").is_some() {
-            assert!(schema["examples"].as_array().is_some_and(|a| !a.is_empty()), "missing example for {}", spec.id);
+            assert!(
+                schema["examples"].as_array().is_some_and(|a| !a.is_empty()),
+                "missing example for {}",
+                spec.id
+            );
             "schema"
         } else {
             assert_eq!(schema["additionalProperties"], true, "{}", spec.id);
@@ -1278,8 +1497,13 @@ fn a_stale_or_malformed_file_batch_cannot_turn_into_an_empty_replacement() {
     s.execute("deck.title", &json!({"title":"Manual"})).unwrap();
     let before = observe(&s);
     let change = json!({"member":"text.json","base64":"e30="});
-    assert!(matches!(s.execute("archive.apply", &json!({"expected":context,"files":[change]})), Err(EngineError::Stale)));
+    assert!(matches!(
+        s.execute("archive.apply", &json!({"expected":context,"files":[change]})),
+        Err(EngineError::Stale)
+    ));
     for malformed in [
+        json!({"member":"index.html","content":"mistyped"}),
+        json!({"member":"index.html"}),
         json!({"member":"text.json","remove":"true"}),
         json!({"member":"text.json","base64":false}),
         json!({"member":"text.json","base64":null}),
@@ -1291,15 +1515,39 @@ fn a_stale_or_malformed_file_batch_cannot_turn_into_an_empty_replacement() {
 }
 
 #[test]
-fn scoped_block_handles_expire_on_edit_and_undo() {
-    use lythos_engine::{BlockIndex, SlideIndex};
+fn an_edit_context_stays_stale_even_after_undo_restores_the_same_block() {
     let mut s = opened();
-    let d = s.doc().unwrap();
-    let sl = d.slide_id(SlideIndex::new(6)).unwrap();
-    let id = d.block_id(sl, BlockIndex::new(1)).unwrap();
-    assert!(d.read_block(id).is_ok());
-    s.execute("block.text", &json!({"slide":6,"block":1,"html":"Changed"})).unwrap();
+    let context = s.doc().unwrap().context();
+    let params = json!({"slide":6,"block":1,"html":"Changed"});
+    s.execute_at(context, "block.text", &params).unwrap();
     s.execute("edit.undo", &json!({})).unwrap();
-    assert!(matches!(s.doc().unwrap().read_block(id), Err(EngineError::Stale)));
-    assert!(s.doc().unwrap().block_id(sl, BlockIndex::new(1)).is_none());
+    let before = observe(&s);
+    let edit = lythos_engine::cmd::block::SetBlockText::at(6, 1, "Late".into());
+    assert!(matches!(s.execute_typed(context, edit), Err(EngineError::Stale)));
+    assert!(matches!(s.execute_at(context, "block.text", &params), Err(EngineError::Stale)));
+    assert_eq!(before, observe(&s));
+}
+
+#[test]
+fn links_and_word_joiners_survive_formatting_history_and_reopening() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let t = json!({"slide":0,"block":0});
+    let words = "می\u{200c}روم 👩\u{200d}🔬 A\u{2060}B";
+    s.execute("block.text", &json!({"target":t,"html":words})).unwrap();
+    s.execute("insert.link", &json!({"target":t,"href":"https://example.org/?a=1&b=2"})).unwrap();
+    let check = |s: &Session| {
+        let title = s.block(0, 0).unwrap().title.as_deref().unwrap();
+        assert!(title.contains(words), "{title}");
+        assert!(title.contains(r#"href="https://example.org/?a=1&amp;b=2""#), "{title}");
+    };
+    for id in ["format.bold", "format.italic", "edit.undo", "edit.redo"] {
+        s.execute(id, &json!({"target":t})).unwrap();
+        check(&s);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rich.lys");
+    s.execute("file.save_as", &json!({"path":path})).unwrap();
+    s.execute("file.open", &json!({"path":path})).unwrap();
+    check(&s);
 }

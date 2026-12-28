@@ -134,7 +134,13 @@ pub fn apply(ctx: &egui::Context, t: &Tokens) {
     v.selection.stroke = Stroke::new(1.0, t.accent_text);
     v.hyperlink_color = t.accent;
     v.override_text_color = Some(t.text);
-    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+    for w in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
         w.corner_radius = CornerRadius::same(5);
     }
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, t.separator);
@@ -185,16 +191,21 @@ pub fn font_definitions() -> FontDefinitions {
         defs.font_data.insert(name.clone(), std::sync::Arc::new(FontData::from_static(f.bytes)));
         names.push((f.family, f.style, name));
     }
-    let regular: Vec<String> = names.iter().filter(|(_, st, _)| *st == "Regular").map(|(_, _, n)| n.clone()).collect();
+    let regular: Vec<String> =
+        names.iter().filter(|(_, st, _)| *st == "Regular").map(|(_, _, n)| n.clone()).collect();
     if let Some(list) = defs.families.get_mut(&FontFamily::Proportional) {
         for (k, n) in regular.iter().enumerate() {
             list.insert(k, n.clone());
         }
     }
-    let mut bold: Vec<String> = names.iter().filter(|(_, st, _)| *st == "SemiBold").map(|(_, _, n)| n.clone()).collect();
+    let mut bold: Vec<String> =
+        names.iter().filter(|(_, st, _)| *st == "SemiBold").map(|(_, _, n)| n.clone()).collect();
     bold.extend(defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     defs.families.insert(FontFamily::Name(craft_ui::fonts::SEMIBOLD.into()), bold.clone());
-    defs.families.insert(craft_ui::fonts::FontRef::signature().family(), defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
+    defs.families.insert(
+        craft_ui::fonts::FontRef::signature().family(),
+        defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default(),
+    );
     defs.families.insert(FontFamily::Name("bold".into()), bold);
     // Hack is bundled for Monospace and covers arrows and triangles; keep it last in every chain.
     if defs.font_data.contains_key("Hack") {

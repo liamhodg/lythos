@@ -18,8 +18,16 @@ pub enum Handle {
 }
 
 impl Handle {
-    pub const ALL: [Handle; 8] =
-        [Handle::TopLeft, Handle::Top, Handle::TopRight, Handle::Right, Handle::BottomRight, Handle::Bottom, Handle::BottomLeft, Handle::Left];
+    pub const ALL: [Handle; 8] = [
+        Handle::TopLeft,
+        Handle::Top,
+        Handle::TopRight,
+        Handle::Right,
+        Handle::BottomRight,
+        Handle::Bottom,
+        Handle::BottomLeft,
+        Handle::Left,
+    ];
 
     pub fn is_corner(self) -> bool {
         matches!(self, Handle::TopLeft | Handle::TopRight | Handle::BottomRight | Handle::BottomLeft)
@@ -64,7 +72,8 @@ pub fn hit_handle(r: Rect, available: &[Handle], x: f64, y: f64, radius: f64) ->
 }
 
 pub fn handles_for(corners: bool) -> &'static [Handle] {
-    const HANDLES: &[Handle] = &[Handle::Left, Handle::Right, Handle::TopLeft, Handle::TopRight, Handle::BottomLeft, Handle::BottomRight];
+    const HANDLES: &[Handle] =
+        &[Handle::Left, Handle::Right, Handle::TopLeft, Handle::TopRight, Handle::BottomLeft, Handle::BottomRight];
     if corners { HANDLES } else { &HANDLES[..2] }
 }
 
@@ -185,15 +194,6 @@ pub fn detached(card: Rect, x: f64, y: f64) -> bool {
     x < card.x - DETACH || x > card.x + card.w + DETACH || y < card.y - DETACH || y > card.y + card.h + DETACH
 }
 
-/// Clamp placement to the limits accepted by `block.place` before release.
-pub fn to_box_percent(r: Rect, w: f64, h: f64) -> (f64, f64, f64) {
-    (clamp_pct(r.x / w * 100.0, -50.0, 150.0), clamp_pct(r.y / h * 100.0, -50.0, 150.0), clamp_pct(r.w / w * 100.0, 2.5, 100.0))
-}
-
-fn clamp_pct(v: f64, lo: f64, hi: f64) -> f64 {
-    if v.is_nan() { lo.max(0.0).min(hi) } else { v.clamp(lo, hi) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,7 +206,11 @@ mod tests {
     fn spans_snap_edge_centre_or_edge_to_the_nearest_line_in_range() {
         assert_eq!(snap_span(96.0, 196.0, &[100.0], false), Some((4.0, 100.0)));
         assert_eq!(snap_span(96.0, 196.0, &[143.0], false), Some((-3.0, 143.0)));
-        assert_eq!(snap_span(96.0, 196.0, &[190.0], false), Some((-6.0, 190.0)), "the right edge is 6 px past the line");
+        assert_eq!(
+            snap_span(96.0, 196.0, &[190.0], false),
+            Some((-6.0, 190.0)),
+            "the right edge is 6 px past the line"
+        );
         assert_eq!(snap_span(0.0, 100.0, &[107.0], false), None);
         assert_eq!(snap_span(96.0, 196.0, &[100.0], true), None);
     }
@@ -285,8 +289,12 @@ mod tests {
 
     #[test]
     fn a_dragged_flow_block_drops_into_the_slot_nearest_the_pointer() {
-        let blocks =
-            [(0, r(90.0, 90.0, 100.0, 40.0)), (1, r(90.0, 150.0, 500.0, 90.0)), (2, r(90.0, 260.0, 500.0, 60.0)), (3, r(90.0, 340.0, 500.0, 80.0))];
+        let blocks = [
+            (0, r(90.0, 90.0, 100.0, 40.0)),
+            (1, r(90.0, 150.0, 500.0, 90.0)),
+            (2, r(90.0, 260.0, 500.0, 60.0)),
+            (3, r(90.0, 340.0, 500.0, 80.0)),
+        ];
         assert_eq!(insertion_index(&blocks, 3, 270.0), 2);
         assert_eq!(insertion_index(&blocks, 3, 100.0), 0, "above everything");
         assert_eq!(insertion_index(&blocks, 3, 500.0), 3, "below everything: stays last");
@@ -306,18 +314,22 @@ mod tests {
         assert!(detached(card, 300.0, 20.0));
     }
 
+    const STAGE: lythos_engine::StageDimensions = lythos_engine::StageDimensions { w: 1600.0, h: 900.0 };
+
     #[test]
     fn placements_are_stored_as_percentages_of_the_stage() {
-        let (x, y, w) = to_box_percent(r(90.0, 150.0, 572.0, 97.0), 1600.0, 900.0);
-        assert_eq!((format!("{x:.2}"), format!("{y:.2}"), format!("{w:.2}")), ("5.62".to_string(), "16.67".to_string(), "35.75".to_string()));
+        let lythos_model::BlockBox { x, y, w, .. } = STAGE.placement(r(90.0, 150.0, 572.0, 97.0));
+        assert_eq!(
+            (format!("{x:.2}"), format!("{y:.2}"), format!("{w:.2}")),
+            ("5.62".to_string(), "16.67".to_string(), "35.75".to_string())
+        );
     }
 
     #[test]
     fn a_drag_past_the_limits_stops_at_them() {
-        let (x, y, w) = to_box_percent(r(9000.0, -9000.0, 99999.0, 10.0), 1600.0, 900.0);
+        let lythos_model::BlockBox { x, y, w, .. } = STAGE.placement(r(9000.0, -9000.0, 99999.0, 10.0));
         assert_eq!((x, y, w), (150.0, -50.0, 100.0));
-        let (_, _, w) = to_box_percent(r(0.0, 0.0, 1.0, 10.0), 1600.0, 900.0);
-        assert_eq!(w, 2.5);
-        assert_eq!(to_box_percent(r(f64::NAN, 0.0, f64::NAN, 1.0), 1600.0, 900.0).0, 0.0);
+        assert_eq!(STAGE.placement(r(0.0, 0.0, 1.0, 10.0)).w, 2.5);
+        assert_eq!(STAGE.placement(r(f64::NAN, 0.0, f64::NAN, 1.0)).x, 0.0);
     }
 }

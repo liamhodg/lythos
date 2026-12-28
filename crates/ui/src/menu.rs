@@ -33,6 +33,7 @@ const CMD_SHIFT: Modifiers = Modifiers { alt: false, ctrl: false, shift: true, m
 const FILE: &[Entry] = &[
     Item("New", "Cmd+N", Press(CMD, Key::N)),
     Item("Open…", "Cmd+O", Press(CMD, Key::O)),
+    Item("Close", "Cmd+W", Press(CMD, Key::W)),
     Recent,
     Line,
     Item("Save", "Cmd+S", Press(CMD, Key::S)),
@@ -85,15 +86,19 @@ const INSERT: &[Entry] = &[
     Item("Link…", "Cmd+K", Run("insert.link")),
 ];
 
-const STYLE: &[Entry] = &[Item("Tag", "", Run("kind.tag")), Item("Title", "", Run("kind.title")), Item("Paragraph", "", Run("kind.text"))];
+const STYLE: &[Entry] = &[
+    Item("Tag", "", Run("kind.tag")),
+    Item("Title", "", Run("kind.title")),
+    Item("Paragraph", "", Run("kind.text")),
+];
 
 const FORMAT: &[Entry] = &[
-    Item("Bold", "Cmd+B", Run("mark.bold")),
-    Item("Italic", "Cmd+I", Run("mark.italic")),
-    Item("Underline", "Cmd+U", Run("mark.underline")),
-    Item("Strikethrough", "Cmd+Shift+X", Run("mark.strike")),
-    Item("Superscript", "", Run("mark.sup")),
-    Item("Subscript", "", Run("mark.sub")),
+    Item("Bold", "Cmd+B", Run("format.bold")),
+    Item("Italic", "Cmd+I", Run("format.italic")),
+    Item("Underline", "Cmd+U", Run("format.underline")),
+    Item("Strikethrough", "Cmd+Shift+X", Run("format.strike")),
+    Item("Superscript", "", Run("format.sup")),
+    Item("Subscript", "", Run("format.sub")),
     Item("Inline Maths", "Cmd+M", Press(CMD, Key::M)),
     Line,
     Item("Bigger", "Cmd+Shift+.", Run("format.grow")),
@@ -125,8 +130,11 @@ const SLIDE: &[Entry] = &[
     Item("Move Camera", "", Run("camera")),
 ];
 
-const APPEARANCE: &[Entry] =
-    &[Item("Light", "", Run("theme.light")), Item("Dark", "", Run("theme.dark")), Item("Match System", "", Run("theme.system"))];
+const APPEARANCE: &[Entry] = &[
+    Item("Light", "", Run("theme.light")),
+    Item("Dark", "", Run("theme.dark")),
+    Item("Match System", "", Run("theme.system")),
+];
 
 const VIEW: &[Entry] = &[
     Item("Normal", "Cmd+1", Run("view.normal")),
@@ -155,8 +163,15 @@ const SHOW: &[Entry] = &[
     Item("Presenter View", "", Run("presenter")),
 ];
 
-pub const MENUS: &[(&str, &[Entry])] =
-    &[("File", FILE), ("Edit", EDIT), ("Insert", INSERT), ("Format", FORMAT), ("Slide", SLIDE), ("View", VIEW), ("Slide Show", SHOW)];
+pub const MENUS: &[(&str, &[Entry])] = &[
+    ("File", FILE),
+    ("Edit", EDIT),
+    ("Insert", INSERT),
+    ("Format", FORMAT),
+    ("Slide", SLIDE),
+    ("View", VIEW),
+    ("Slide Show", SHOW),
+];
 
 pub const ABOUT: &str = "page.about";
 pub const SETTINGS: &str = "page.settings";
@@ -182,9 +197,9 @@ impl LythosApp {
             "quit" => return ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "page.about" => return self.open_page(Page::About),
             "page.settings" => return self.open_page(Page::Settings),
-            "theme.light" => return self.set_theme(0),
-            "theme.dark" => return self.set_theme(1),
-            "theme.system" => return self.set_theme(2),
+            "theme.light" => return self.ui.set_theme(0),
+            "theme.dark" => return self.ui.set_theme(1),
+            "theme.system" => return self.ui.set_theme(2),
             "import" => return self.open_page(Page::Import),
             _ => {}
         }
@@ -205,90 +220,18 @@ impl LythosApp {
             "page.info" => self.open_page(Page::Info),
             "export.folder" => self.export_folder(),
             "font.add" => self.add_font_file(),
-            "shot.new" => self.new_slide("content"),
             _ if id.starts_with("layout.") => self.new_slide(&id["layout.".len()..]),
-            "shot.continue" => {
-                self.run_typed(lythos_engine::Command::Action(lythos_engine::Action::ContinueCard));
-            }
-            "shot.duplicate" | "shot.hide" | "shot.join" | "shot.delete" => self.slide_command(id),
             "section" => self.edit_card_tag(),
-            "insert.text" => {
-                self.run("insert.text", json!({ "kind": "text", "free": true }));
-            }
-            "insert.equation" => self.insert_equation(),
-            "insert.picture" => self.insert_picture_file(),
-            "insert.box" => self.ui.gallery_open = true,
-            "insert.link" => self.ui.link = Some(String::new()),
-            "insert.label" => {
-                let group = self
-                    .session
-                    .active()
-                    .and_then(|d| d.live.shots.get(d.live.cur).and_then(|s| s.show.first().cloned()).or_else(|| d.live.groups.first().cloned()));
-                match group {
-                    Some(g) => {
-                        self.set_camera_mode(false);
-                        self.scene.new_label = Some(g);
-                    }
-                    None => self.toast = Some(crate::toast::Toast::info("This deck lists no scene groups to place a label in.")),
-                }
-            }
+            "insert.label" => self.begin_label(),
             "kind.tag" | "kind.title" | "kind.text" => {
-                if let Some(t) = self.selected_block().filter(|_| self.editing.is_none()) {
-                    use lythos_engine::cmd::block::{BlockChange, BlockTarget, Change, TextKind};
-                    let kind = match id {
-                        "kind.tag" => TextKind::Tag,
-                        "kind.title" => TextKind::Title,
-                        _ => TextKind::Text,
-                    };
-                    let change = BlockChange { target: BlockTarget::at(t.slide, t.block), change: Change::Kind { kind } };
-                    self.run_typed(lythos_engine::Command::ChangeBlock(change));
-                }
+                self.run_on_block("block.kind", json!({ "kind": &id["kind.".len()..] }))
             }
-            "mark.bold" | "mark.italic" | "mark.underline" | "mark.strike" | "mark.sup" | "mark.sub" => {
-                let mark = &id[5..];
-                if self.editing.is_none() && ctx.egui_wants_keyboard_input() {
-                    return;
-                }
-                if self.editing.is_some() {
-                    self.edit_exec(mark);
-                } else if self.selected_block().is_some() {
-                    use lythos_engine::cmd::block::{Format, Formatting};
-                    let style = match mark {
-                        "bold" => Formatting::Bold {},
-                        "italic" => Formatting::Italic {},
-                        "underline" => Formatting::Underline {},
-                        "strike" => Formatting::Strike {},
-                        "sup" => Formatting::Superscript {},
-                        _ => Formatting::Subscript {},
-                    };
-                    self.run_typed(lythos_engine::Command::Format(Format { target: None, style }));
-                }
-            }
+            // A native shortcut in a text field must not format a block on the stage.
+            _ if !self.edit.is_active()
+                && ctx.egui_wants_keyboard_input()
+                && lythos_engine::cmd::block::inline_tag(id).is_some() => {}
             "list.bullets" => self.toggle_list(false),
             "list.numbers" => self.toggle_list(true),
-            "format.grow" | "format.shrink" | "format.clear" | "format.balance" | "align.left" | "align.center" | "align.right" => {
-                if self.editing.is_some() {
-                    // These change the whole block: hand over what was typed first.
-                    if !self.commit_burst() {
-                        return;
-                    }
-                    self.end_edit();
-                }
-                if self.session.active().is_some_and(|d| d.selection.targets.is_empty()) {
-                    return;
-                }
-                use lythos_engine::cmd::block::{Alignment, Format, Formatting};
-                let style = match id {
-                    "align.left" => Formatting::Align { value: Alignment::Left },
-                    "align.center" => Formatting::Align { value: Alignment::Center },
-                    "align.right" => Formatting::Align { value: Alignment::Right },
-                    "format.grow" => Formatting::Grow { from: None },
-                    "format.shrink" => Formatting::Shrink { from: None },
-                    "format.clear" => Formatting::Clear {},
-                    _ => Formatting::Balance { value: None },
-                };
-                self.run_typed(lythos_engine::Command::Format(Format { target: None, style }));
-            }
             "slide.previous" => self.step_slide(-1),
             "slide.next" => self.step_slide(1),
             "start.key" | "start.once" => {
@@ -301,29 +244,19 @@ impl LythosApp {
             "view.normal" => self.ui.view = ViewMode::Normal,
             "view.sorter" => self.ui.view = ViewMode::Sorter,
             "show.thumbs" => self.ui.show_thumbs = !self.ui.show_thumbs,
-            "show.timeline" | "show.notes" => {
-                let strip = if id == "show.notes" { Strip::Notes } else { Strip::Timeline };
-                self.ui.show_strip = !(self.ui.show_strip && self.ui.strip == strip);
-                self.ui.strip = strip;
-            }
+            "show.timeline" => self.ui.toggle_strip(Strip::Timeline),
+            "show.notes" => self.ui.toggle_strip(Strip::Notes),
             "show.format" => self.ui.pane_hidden = !self.ui.pane_hidden,
             "show.elements" => self.ui.elements_open = !self.ui.elements_open,
             "show.code" => self.ui.code_open = !self.ui.code_open,
             "show.chat" => self.ui.chat_open = !self.ui.chat_open,
-            "zoom.in" => self.ui.zoom = Some((self.ui.zoom.unwrap_or(self.ui.fit_scale) * 1.25).min(4.0)),
-            "zoom.out" => self.ui.zoom = Some((self.ui.zoom.unwrap_or(self.ui.fit_scale) / 1.25).max(0.1)),
+            "zoom.in" => self.ui.zoom_by(1.25),
+            "zoom.out" => self.ui.zoom_by(1.0 / 1.25),
             "zoom.fit" => self.ui.zoom = None,
             "present.first" => self.start_show(crate::present::From::Beginning),
             "present.here" => self.start_show(crate::present::From::CurrentShot),
             "presenter" => self.present.opts.presenter_view = !self.present.opts.presenter_view,
-            _ => {}
-        }
-    }
-
-    fn set_theme(&mut self, mode: usize) {
-        self.ui.theme_mode = mode;
-        if mode < 2 {
-            self.ui.brightness = if mode == 1 { crate::theme::Brightness::Dark } else { crate::theme::Brightness::Light };
+            _ => self.run_command(id),
         }
     }
 }
@@ -335,7 +268,12 @@ mod tests {
 
     #[test]
     fn no_two_entries_share_a_shortcut_or_a_place() {
-        fn walk(entries: &'static [Entry], path: &str, keys: &mut HashSet<&'static str>, ids: &mut HashSet<String>) {
+        fn walk(
+            entries: &'static [Entry],
+            path: &str,
+            keys: &mut HashSet<&'static str>,
+            ids: &mut HashSet<String>,
+        ) {
             for e in entries {
                 match e {
                     Item(label, key, _) => {

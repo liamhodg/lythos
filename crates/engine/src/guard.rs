@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
+use lythos_model::html::{attribute, markup};
 use lythos_model::{Block, DeckText, replace_inline};
 
 /// Style properties that only the editor's own controls may set on text.
@@ -40,57 +41,11 @@ const PAINTED: [(&str, &str); 6] = [
 /// writing words of its own is not.
 const SINKS: [&str; 5] = [".innerHTML", ".innerText", ".textContent", "insertAdjacentHTML(", "createTextNode("];
 
-pub(crate) fn tags(html: &str) -> Vec<(Range<usize>, String)> {
-    let b = html.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] != b'<' || !b.get(i + 1).is_some_and(u8::is_ascii_alphabetic) {
-            i += 1;
-            continue;
-        }
-        let mut j = i + 1;
-        let mut quote = 0u8;
-        while j < b.len() && (quote != 0 || b[j] != b'>') {
-            if quote == 0 && (b[j] == b'"' || b[j] == b'\'') {
-                quote = b[j];
-            } else if b[j] == quote {
-                quote = 0;
-            }
-            j += 1;
-        }
-        let end = (j + 1).min(b.len());
-        let name: String = html[i + 1..end].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
-        out.push((i..end, name.to_ascii_lowercase()));
-        i = end;
-    }
-    out
-}
-
-pub(crate) fn attribute<'a>(tag: &'a str, name: &str) -> Option<(Range<usize>, &'a str)> {
-    let low = tag.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(at) = low[from..].find(name).map(|p| p + from) {
-        from = at + name.len();
-        if !low[..at].ends_with(char::is_whitespace) {
-            continue;
-        }
-        let Some(rest) = tag[from..].trim_start().strip_prefix('=') else { continue };
-        let rest = rest.trim_start();
-        let start = tag.len() - rest.len();
-        let (value, end) = match rest.chars().next() {
-            Some(q @ ('"' | '\'')) => {
-                let len = rest[1..].find(q).unwrap_or(rest.len() - 1);
-                (&rest[1..1 + len], start + len + 2)
-            }
-            _ => {
-                let len = rest.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(rest.len());
-                (&rest[..len], start + len)
-            }
-        };
-        return Some((at..end.min(tag.len()), value));
-    }
-    None
+pub(crate) fn tags(html: &str) -> impl Iterator<Item = (Range<usize>, lythos_model::html::Tag)> {
+    markup(html).filter_map(|(range, tag)| {
+        let tag = tag.filter(|t| !t.closing)?;
+        Some((range.start..range.start + tag.len, tag))
+    })
 }
 
 fn property(declaration: &str) -> String {
@@ -102,24 +57,34 @@ fn property(declaration: &str) -> String {
 pub fn drop_inline(html: &str, props: &[&str]) -> String {
     let mut out = String::with_capacity(html.len());
     let mut last = 0;
-    for (range, _) in tags(html) {
+    for (range, parsed) in tags(html) {
         let mut tag = html[range.clone()].to_owned();
         if let Some((at, value)) = attribute(&tag, "style") {
-            let kept: Vec<&str> = value.split(';').map(str::trim).filter(|d| !d.is_empty() && !props.contains(&property(d).as_str())).collect();
+            let kept: Vec<&str> = value
+                .split(';')
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && !props.contains(&property(d).as_str()))
+                .collect();
             if kept.len() != value.split(';').filter(|d| !d.trim().is_empty()).count() {
-                let new = if kept.is_empty() { String::new() } else { format!("style=\"{}\"", kept.join(";").replace('"', "'")) };
+                let new = if kept.is_empty() {
+                    String::new()
+                } else {
+                    format!("style=\"{}\"", kept.join(";").replace('"', "'"))
+                };
                 tag.replace_range(at, &new);
             }
         }
         for (prop, attr) in [("color", "color"), ("font-size", "size"), ("font-family", "face")] {
             if props.contains(&prop)
-                && tag.to_ascii_lowercase().starts_with("<font")
+                && parsed.name == "font"
                 && let Some((at, _)) = attribute(&tag, attr)
             {
                 tag.replace_range(at, "");
             }
         }
-        let tag = tag.replace(" >", ">");
+        if tag.ends_with(" >") {
+            tag.remove(tag.len() - 2);
+        }
         out.push_str(&html[last..range.start]);
         out.push_str(&tag);
         last = range.end;
@@ -131,7 +96,9 @@ pub fn drop_inline(html: &str, props: &[&str]) -> String {
 type Problem = (String, String);
 
 fn tex_problems(tex: &str, out: &mut Vec<Problem>) {
-    for name in tex.split('\\').skip(1).map(|p| p.chars().take_while(char::is_ascii_alphabetic).collect::<String>()) {
+    for name in
+        tex.split('\\').skip(1).map(|p| p.chars().take_while(char::is_ascii_alphabetic).collect::<String>())
+    {
         if TEX.contains(&name.as_str()) {
             out.push((
                 format!("\\{name} in maths fixes a colour or size; leave it out and style it with block.style or block.part"),
@@ -143,19 +110,18 @@ fn tex_problems(tex: &str, out: &mut Vec<Problem>) {
 
 fn html_problems(html: &str, out: &mut Vec<Problem>) {
     // Typeset maths is the editor's own markup: judge it by its source.
-    let source = replace_inline(html, |tex| Some(format!("${tex}$")));
-    for (i, part) in source.split('$').enumerate() {
-        if i % 2 == 1 {
-            tex_problems(part, out);
-        }
+    let source = replace_inline(html, |tex| {
+        tex_problems(tex, out);
+        Some(String::new())
+    });
+    for range in lythos_model::dollar_formulas(&source) {
+        tex_problems(&source[range], out);
     }
-    let tags = tags(&source);
-    let has_svg_text = tags.iter().any(|(_, n)| matches!(n.as_str(), "text" | "tspan" | "textpath" | "foreignobject"));
-    for (range, name) in tags {
+    for (range, parsed) in tags(&source) {
         let tag = &source[range];
         let mut say = |why: &str| out.push((why.to_owned(), tag.to_owned()));
-        match name.as_str() {
-            "text" | "tspan" | "textpath" | "foreignobject" if has_svg_text => {
+        match parsed.name.as_str() {
+            "text" | "tspan" | "textpath" | "foreignobject" => {
                 say("words inside an SVG cannot be edited; put them in a text block or a 3D label")
             }
             "iframe" | "object" | "embed" => say("iframe, object and embed hold content the user cannot edit"),
@@ -164,11 +130,13 @@ fn html_problems(html: &str, out: &mut Vec<Problem>) {
             "font" => say("<font> overrides the colour and size controls"),
             _ => {}
         }
-        if let Some((_, style)) = attribute(tag, "style") {
+        if let Some(style) = parsed.attr("style") {
             for d in style.split(';') {
                 let p = property(d);
                 if OWNED.contains(&p.as_str()) || (p == "content" && d.contains(['"', '\''])) {
-                    say(&format!("inline `{p}` bypasses the colour and size controls; remove it and style with block.style or block.part"));
+                    say(&format!(
+                        "inline `{p}` bypasses the colour and size controls; remove it and style with block.style or block.part"
+                    ));
                 }
             }
         }
@@ -279,7 +247,11 @@ fn written_words(code: &str) -> HashSet<&str> {
                 rest
             } else {
                 let after = rest.trim_start();
-                let Some(value) = after.strip_prefix("+=").or_else(|| after.strip_prefix('=').filter(|v| !v.starts_with('='))) else { continue };
+                let Some(value) =
+                    after.strip_prefix("+=").or_else(|| after.strip_prefix('=').filter(|v| !v.starts_with('=')))
+                else {
+                    continue;
+                };
                 value.trim_start()
             };
             // The first argument of insertAdjacentHTML says where, not what.
@@ -308,50 +280,31 @@ fn code_problems(old: &str, new: &str) -> Vec<String> {
     out
 }
 
-fn split_out<'a>(page: &'a str, name: &str) -> (Vec<&'a str>, String) {
-    let low = page.to_ascii_lowercase();
-    let (open, close) = (format!("<{name}"), format!("</{name}"));
-    let (mut inside, mut outside, mut at) = (Vec::new(), String::new(), 0);
-    while let Some(start) = low[at..].find(&open).map(|p| p + at) {
-        let Some(body) = low[start..].find('>').map(|p| p + start + 1) else { break };
-        let end = low[body..].find(&close).map_or(page.len(), |p| p + body);
-        outside.push_str(&page[at..start]);
-        inside.push(&page[body..end]);
-        at = low[end..].find('>').map_or(page.len(), |p| p + end + 1);
-    }
-    outside.push_str(&page[at..]);
-    (inside, outside)
-}
-
 fn page_parts(page: &str) -> (Vec<String>, Vec<String>, String) {
-    let mut bare = String::new();
-    let mut rest = page;
-    while let Some(start) = rest.find("<!--") {
-        bare.push_str(&rest[..start]);
-        rest = rest[start..].find("-->").map_or("", |end| &rest[start + end + 3..]);
-    }
-    bare.push_str(rest);
-    let (scripts, bare) = split_out(&bare, "script");
-    let (sheets, bare) = split_out(&bare, "style");
-    let mut styles: Vec<String> = sheets.iter().map(|s| (*s).to_owned()).collect();
-    let (mut words, mut last) = (Vec::new(), 0);
-    for (range, _) in tags(&bare) {
-        words.push(&bare[last..range.start]);
-        if let Some((_, style)) = attribute(&bare[range.clone()], "style") {
-            styles.push(style.to_owned());
+    let (mut scripts, mut styles, mut words) = (Vec::new(), Vec::new(), Vec::new());
+    let mut last = 0;
+    for (range, tag) in markup(page) {
+        let text = page[last..range.start].trim();
+        if has_words(text) {
+            words.push(text.to_owned());
         }
         last = range.end;
+        let Some(tag) = tag.filter(|t| !t.closing) else { continue };
+        if let Some(style) = tag.attr("style") {
+            styles.push(style.to_owned());
+        }
+        let body = &page[range.start + tag.len..last];
+        match tag.name.as_str() {
+            "script" => scripts.push(body),
+            "style" => styles.push(body.to_owned()),
+            _ if has_words(body.trim()) => words.push(body.trim().to_owned()),
+            _ => {}
+        }
     }
-    words.push(&bare[last..]);
-    // Closing tags are not listed by `tags`, so they are cut from the runs here.
-    let words = words
-        .iter()
-        .flat_map(|w| w.split('<'))
-        .map(|w| w.split_once('>').map_or(w, |(tag, text)| if tag.starts_with(['/', '!']) { text } else { w }))
-        .map(str::trim)
-        .filter(|w| has_words(w))
-        .map(str::to_owned)
-        .collect();
+    let tail = page[last..].trim();
+    if has_words(tail) {
+        words.push(tail.to_owned());
+    }
     let owned = styles
         .iter()
         .flat_map(|s| s.split(['{', '}', ';']))
@@ -360,7 +313,8 @@ fn page_parts(page: &str) -> (Vec<String>, Vec<String>, String) {
             let p = property(d);
             d.contains(':')
                 && (OWNED.contains(&p.as_str())
-                    || (p == "content" && d.split_once(':').is_some_and(|(_, v)| v.contains(['"', '\'']) && has_words(v))))
+                    || (p == "content"
+                        && d.split_once(':').is_some_and(|(_, v)| v.contains(['"', '\'']) && has_words(v))))
         })
         .map(str::to_owned)
         .collect();
@@ -374,7 +328,10 @@ fn page_problems(old: &str, new: &str) -> Vec<String> {
         .iter()
         .filter(|w| !words0.contains(w))
         .map(|w| {
-            format!("words written straight into the page cannot be edited (`{}`); put them in a text block", w.chars().take(60).collect::<String>())
+            format!(
+                "words written straight into the page cannot be edited (`{}`); put them in a text block",
+                w.chars().take(60).collect::<String>()
+            )
         })
         .collect();
     out.extend(styles1.iter().filter(|d| !styles0.contains(d)).map(|d| {
@@ -414,6 +371,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_empty_svg_title_does_not_hide_following_markup() {
+        assert!(!markup_problems("", "<svg><title/><script>x()</script></svg>").is_empty());
+    }
+
+    #[test]
     fn inline_colour_and_size_are_new_problems_only_when_new() {
         let old = r#"<div class="eq" style="display:flex;color:#c00">a</div>"#;
         assert!(markup_problems(old, old).is_empty());
@@ -426,6 +388,8 @@ mod tests {
             "<svg><text x=\"0\">hi</text></svg>",
             "<iframe></iframe>",
             r"so $\color{red}x$",
+            r"costs $5, then $\color{red}x$",
+            &lythos_model::inline_html(r" \color{red}x ", "<i>x</i>"),
         ] {
             assert!(!markup_problems("", bad).is_empty(), "{bad}");
         }
@@ -437,8 +401,15 @@ mod tests {
     #[test]
     fn dropping_a_property_keeps_the_rest_of_the_markup() {
         let html = r#"<div class="a" style="display:flex; color:red"><span style="color:#000">x</span> <font color="red">y</font></div>"#;
-        assert_eq!(drop_inline(html, &["color"]), r#"<div class="a" style="display:flex"><span>x</span> <font>y</font></div>"#);
+        assert_eq!(
+            drop_inline(html, &["color"]),
+            r#"<div class="a" style="display:flex"><span>x</span> <font>y</font></div>"#
+        );
         assert_eq!(drop_inline("<b>é</b> <", &["color"]), "<b>é</b> <");
+        let html = r#"<p title='example style="color:blue" >' style="color:red">ok</p>"#;
+        assert_eq!(drop_inline(html, &["color"]), r#"<p title='example style="color:blue" >'>ok</p>"#);
+        assert!(!markup_problems("", html).is_empty());
+        assert!(markup_problems("", r#"<p title='example style="color:blue"'>ok</p>"#).is_empty());
     }
 
     #[test]
@@ -452,7 +423,12 @@ mod tests {
         ] {
             assert!(js(fine).is_empty(), "{fine}: {:?}", js(fine));
         }
-        for wrong in ["ctx.fillText(s, 0, 0)", "el.textContent = 'Results so far'", "el.innerHTML = `<b>Total</b> ${n}`", "el.style.color = 'red'"] {
+        for wrong in [
+            "ctx.fillText(s, 0, 0)",
+            "el.textContent = 'Results so far'",
+            "el.innerHTML = `<b>Total</b> ${n}`",
+            "el.style.color = 'red'",
+        ] {
             assert!(!js(wrong).is_empty(), "{wrong}");
         }
         assert!(file_problems("scenes/a.js", b"ctx.fillText(a)", b"ctx.fillText(b)").is_empty());
@@ -460,7 +436,8 @@ mod tests {
 
     #[test]
     fn the_page_may_gain_animation_but_not_words_or_text_styling() {
-        let old = "<style>.h{color:red}</style><!-- note --><div id=\"stage\"><p>Kept</p></div>\n<!-- lythos-hook -->";
+        let old =
+            "<style>.h{color:red}</style><!-- note --><div id=\"stage\"><p>Kept</p></div>\n<!-- lythos-hook -->";
         let page = |new: &str| file_problems("index.html", old.as_bytes(), new.as_bytes());
         let animated = old.replace(
             ".h{color:red}",

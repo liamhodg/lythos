@@ -16,7 +16,8 @@ fn deck_with(change: impl FnOnce(&mut Archive)) -> (tempfile::TempDir, String) {
 fn a_file_that_is_not_a_tar_or_is_truncated_fails_to_open_and_nothing_opens() {
     let dir = tempfile::tempdir().unwrap();
     let junk = dir.path().join("junk.lys");
-    std::fs::write(&junk, b"this is not a tar file at all, and it is longer than a header block would be?").unwrap();
+    std::fs::write(&junk, b"this is not a tar file at all, and it is longer than a header block would be?")
+        .unwrap();
     let mut s = Session::new();
     let e = s.execute("file.open", &json!({ "path": junk })).unwrap_err().to_string();
     assert!(!e.is_empty());
@@ -56,10 +57,16 @@ fn text_json_that_is_not_json_opens_play_only_with_the_line_of_the_error() {
 fn a_page_with_a_different_number_of_cards_than_text_json_has_slides_drops_to_play_only() {
     let mut s = super::opened();
     let uid = s.doc().unwrap().uid;
-    let shots =
-        |n: usize| (0..n).map(|i| serde_json::from_value::<ShotInfo>(json!({ "key": format!("k{i}"), "card": i })).unwrap()).collect::<Vec<_>>();
+    let shots = |n: usize| {
+        (0..n)
+            .map(|i| serde_json::from_value::<ShotInfo>(json!({ "key": format!("k{i}"), "card": i })).unwrap())
+            .collect::<Vec<_>>()
+    };
     s.stage_ready(uid, shots(30), 2, vec![]);
-    assert!(s.doc().unwrap().level as u8 >= 2 && s.doc().unwrap().level_note.is_none(), "30 slides, 30 cards: fine");
+    assert!(
+        s.doc().unwrap().level as u8 >= 2 && s.doc().unwrap().level_note.is_none(),
+        "30 slides, 30 cards: fine"
+    );
     s.stage_ready(uid, shots(5), 2, vec![]);
     let d = s.doc().unwrap();
     assert_eq!(d.level as u8, 0);
@@ -67,6 +74,36 @@ fn a_page_with_a_different_number_of_cards_than_text_json_has_slides_drops_to_pl
     assert!(note.contains("30 slides") && note.contains("5 cards"), "{note}");
     s.stage_ready(uid, shots(30), 2, vec![]);
     assert!(s.doc().unwrap().level as u8 >= 2 && s.doc().unwrap().level_note.is_none());
+}
+
+#[test]
+fn a_mismatch_blocks_both_edit_adapters_until_the_page_agrees_even_after_history_changes() {
+    use lythos_engine::{EngineError, cmd::block::SetBlockText, model::Level};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("block.text", &json!({"slide":0,"block":0,"html":"Valid"})).unwrap();
+    let uid = s.doc().unwrap().uid;
+    let shot = |card| ShotInfo { key: format!("k{card}"), card, ..Default::default() };
+    s.stage_ready(uid, vec![shot(0), shot(1)], 2, vec![]);
+    for action in ["edit.undo", "edit.redo"] {
+        let before = super::observe(&s);
+        let context = s.doc().unwrap().context();
+        let cmd = SetBlockText::at(0, 0, "Rejected".into());
+        assert!(matches!(s.execute_typed(context, cmd), Err(EngineError::Disabled(..))));
+        assert!(matches!(
+            s.execute("block.text", &json!({"slide":0,"block":0,"html":"Rejected"})),
+            Err(EngineError::Disabled(..))
+        ));
+        assert_eq!(super::observe(&s), before);
+        assert!(s.commands().iter().any(|c| c.id == "block.text" && !c.enabled));
+        s.execute(action, &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().level, Level::PlayOnly);
+        assert!(s.doc().unwrap().level_note.is_some());
+    }
+    s.execute("archive.add", &json!({"member":"notes.txt"})).unwrap();
+    assert_eq!(s.doc().unwrap().level, Level::PlayOnly);
+    s.stage_ready(uid, vec![shot(0)], 2, vec![]);
+    s.execute("block.text", &json!({"slide":0,"block":0,"html":"Editable again"})).unwrap();
 }
 
 #[test]
@@ -102,6 +139,9 @@ fn an_engine_without_the_anchors_is_level_one_and_scene_commands_say_why() {
 fn a_block_of_more_than_256_kib_of_html_is_refused() {
     let mut s = super::opened();
     let big = "x".repeat(257 * 1024);
-    let e = s.execute("block.text", &json!({ "target": { "slide": 6, "block": 1 }, "html": big })).unwrap_err().to_string();
+    let e = s
+        .execute("block.text", &json!({ "target": { "slide": 6, "block": 1 }, "html": big }))
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("256 KiB"), "{e}");
 }

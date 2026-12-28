@@ -25,6 +25,12 @@ pub struct CodeDraft {
     pub pos: usize,
 }
 
+impl CodeDraft {
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.buf != self.loaded
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct UiState {
     pub brightness: Brightness,
@@ -72,6 +78,29 @@ pub struct UiState {
     pub code_repl: String,
     pub code_case: bool,
     pub link: Option<String>,
+}
+
+impl UiState {
+    pub const THEMES: [&'static str; 3] = ["Light", "Dark", "System"];
+
+    pub fn set_theme(&mut self, mode: usize) {
+        self.theme_mode = mode;
+        match mode {
+            0 => self.brightness = Brightness::Light,
+            1 => self.brightness = Brightness::Dark,
+            _ => {} // Resolved from the system each frame.
+        }
+    }
+
+    pub(crate) fn toggle_strip(&mut self, strip: Strip) {
+        self.show_strip = !(self.show_strip && self.strip == strip);
+        self.strip = strip;
+    }
+
+    pub(crate) fn zoom_by(&mut self, factor: f32) {
+        let next = self.zoom.unwrap_or(self.fit_scale) * factor;
+        self.zoom = Some(if factor > 1.0 { next.min(4.0) } else { next.max(0.1) });
+    }
 }
 
 impl Default for UiState {

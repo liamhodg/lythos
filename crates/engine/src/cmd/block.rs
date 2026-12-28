@@ -2,41 +2,41 @@ use lythos_model::{Block, DeckText, Kind, normalise_inline, strip_active};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::{CommandSpec, bad, cmd, f64_param, has_doc, str_of};
+use super::{CommandSpec, bad, cmd, optional, required, schema, str_of};
 use crate::{DocState, EngineError, Request, Result, Session, StageDimensions};
 
 macro_rules! format_spec {
-    ($id:literal,$label:literal,[$($menu:literal),*],$shortcut:expr,$params:literal) => {
-        cmd!($id,$label,[$($menu),*],$shortcut,$params,has_doc,|s,p|Format::decode($id,p)?.apply(s))
+    ($id:literal, $label:literal, $menu:expr) => {
+        cmd($id, $label, &$menu, || format_schema($id), |s, p| format_block($id, s, p))
     };
 }
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("block.text", "Edit Text", ["Home"], None, "{target, html}", has_doc, text),
-        cmd!("block.html", "Edit HTML", ["Home"], None, "{target, html}", has_doc, html),
-        cmd!("block.kind", "Change Kind", ["Home", "Styles"], None, "{target, kind: tag|title|text|html}", has_doc, kind),
-        cmd!("block.style", "Block Style", ["Home"], None, "{target, set?: {fontSize, color, …}, unset?: [name]}", has_doc, style),
-        cmd!("block.cls", "Block Class", ["Home"], None, "{target, value: string|null}", has_doc, cls),
-        cmd!("block.hidden", "Hide Block", ["Home"], None, "{target, value: bool}", has_doc, hidden),
-        format_spec!("format.paint", "Copy Style", ["Home", "Clipboard"], None, "{from: {slide, block}, target, look?: {style…}}"),
-        format_spec!("format.bold", "Bold", ["Home", "Font"], Some("Cmd+B"), "{target?}"),
-        format_spec!("format.italic", "Italic", ["Home", "Font"], Some("Cmd+I"), "{target?}"),
-        format_spec!("format.underline", "Underline", ["Home", "Font"], Some("Cmd+U"), "{target?}"),
-        format_spec!("format.strike", "Strikethrough", ["Home", "Font"], None, "{target?}"),
-        format_spec!("format.sup", "Superscript", ["Home", "Font"], None, "{target?}"),
-        format_spec!("format.sub", "Subscript", ["Home", "Font"], None, "{target?}"),
-        format_spec!("format.maths", "Inline Maths", ["Home", "Font"], Some("Cmd+M"), "{target?}"),
-        format_spec!("format.smallcaps", "Small Caps", ["Home", "Font"], None, "{target?}"),
-        format_spec!("format.font", "Font", ["Home", "Font"], None, "{target?, family}"),
-        format_spec!("format.size", "Font Size", ["Home", "Font"], None, "{target?, px}"),
-        format_spec!("format.grow", "Grow Font", ["Home", "Font"], Some("Cmd+Shift+."), "{target?, from?: px}"),
-        format_spec!("format.shrink", "Shrink Font", ["Home", "Font"], Some("Cmd+Shift+,"), "{target?, from?: px}"),
-        format_spec!("format.colour", "Text Colour", ["Home", "Font"], None, "{target?, value}"),
-        format_spec!("format.align", "Align", ["Home", "Paragraph"], None, "{target?, value: left|center|right}"),
-        format_spec!("format.line_height", "Line Height", ["Home", "Paragraph"], None, "{target?, value}"),
-        format_spec!("format.balance", "Balance Lines", ["Home", "Paragraph"], None, "{target?, value?: bool}"),
-        format_spec!("format.clear", "Clear Formatting", ["Home", "Font"], None, "{target?}"),
+        super::typed::<SetBlockText>("Edit Text", &["Home"]),
+        cmd("block.html", "Edit HTML", &["Home"], html_schema, html),
+        cmd("block.kind", "Change Kind", &["Home", "Styles"], kind_schema, kind),
+        cmd("block.style", "Block Style", &["Home"], style_schema, style),
+        cmd("block.cls", "Block Class", &["Home"], cls_schema, cls),
+        cmd("block.hidden", "Hide Block", &["Home"], hidden_schema, hidden),
+        format_spec!("format.paint", "Copy Style", ["Home", "Clipboard"]),
+        format_spec!("format.bold", "Bold", ["Home", "Font"]).shortcut("Cmd+B"),
+        format_spec!("format.italic", "Italic", ["Home", "Font"]).shortcut("Cmd+I"),
+        format_spec!("format.underline", "Underline", ["Home", "Font"]).shortcut("Cmd+U"),
+        format_spec!("format.strike", "Strikethrough", ["Home", "Font"]),
+        format_spec!("format.sup", "Superscript", ["Home", "Font"]),
+        format_spec!("format.sub", "Subscript", ["Home", "Font"]),
+        format_spec!("format.maths", "Inline Maths", ["Home", "Font"]).shortcut("Cmd+M"),
+        format_spec!("format.smallcaps", "Small Caps", ["Home", "Font"]),
+        format_spec!("format.font", "Font", ["Home", "Font"]),
+        format_spec!("format.size", "Font Size", ["Home", "Font"]),
+        format_spec!("format.grow", "Grow Font", ["Home", "Font"]).shortcut("Cmd+Shift+."),
+        format_spec!("format.shrink", "Shrink Font", ["Home", "Font"]).shortcut("Cmd+Shift+,"),
+        format_spec!("format.colour", "Text Colour", ["Home", "Font"]),
+        format_spec!("format.align", "Align", ["Home", "Paragraph"]),
+        format_spec!("format.line_height", "Line Height", ["Home", "Paragraph"]),
+        format_spec!("format.balance", "Balance Lines", ["Home", "Paragraph"]),
+        format_spec!("format.clear", "Clear Formatting", ["Home", "Font"]),
     ]
 }
 
@@ -139,14 +139,17 @@ pub(crate) fn style_value(cmd: &str, key: &str, raw: &Value, dims: StageDimensio
     if s.is_empty() || s.contains(['{', '}', ';', '<', '>']) || s.to_ascii_lowercase().contains("url(") {
         return Err(bad(cmd, format!("`{key}` has a value that is not allowed")));
     }
-    let length = |unit: &str| s.strip_suffix(unit).and_then(|n| n.trim().parse::<f64>().ok()).filter(|n| n.is_finite());
+    let length =
+        |unit: &str| s.strip_suffix(unit).and_then(|n| n.trim().parse::<f64>().ok()).filter(|n| n.is_finite());
     match key {
         "fontSize" => {
             let px = if let Some(px) = length("px") {
                 px
             } else if let Some(vw) = length("vw") {
                 vw / 100.0 * dims.w
-            } else if ["em", "%", "cqw"].iter().any(|u| length(u).is_some()) || ["clamp(", "calc(", "min(", "max("].iter().any(|f| s.starts_with(f)) {
+            } else if ["em", "%", "cqw"].iter().any(|u| length(u).is_some())
+                || ["clamp(", "calc(", "min(", "max("].iter().any(|f| s.starts_with(f))
+            {
                 return Ok(s);
             } else {
                 return Err(bad(cmd, "`fontSize` is a length in px, vw, cqw, em, rem or %, or clamp(…)"));
@@ -175,24 +178,34 @@ pub(crate) fn style_value(cmd: &str, key: &str, raw: &Value, dims: StageDimensio
 
 impl BlockTarget {
     pub fn at(slide: usize, block: usize) -> Self {
-        Self { slide: crate::SlideIndex::new(slide), block: BlockRef::Index(crate::BlockIndex::new(block)) }
+        Self { slide, block: BlockRef::Index(block) }
     }
 
     pub(super) fn decode(p: &Value, cmd: &str) -> Result<Self> {
+        if p.get("target").is_some() {
+            optional::<usize>(p, "slide", cmd)?;
+            if p.get("block").is_some_and(|v| !v.is_string()) {
+                optional::<usize>(p, "block", cmd)?;
+            }
+        }
         serde::Deserialize::deserialize(p.get("target").unwrap_or(p))
             .map_err(|e| bad(cmd, format!("target.slide and target.block must identify a block: {e}")))
     }
 
     pub(super) fn optional(p: &Value, cmd: &str) -> Result<Option<Self>> {
-        (p.get("target").is_some() || p.get("slide").is_some()).then(|| Self::decode(p, cmd)).transpose()
+        (p.get("target").is_some() || p.get("slide").is_some() || p.get("block").is_some())
+            .then(|| Self::decode(p, cmd))
+            .transpose()
     }
 
     pub(super) fn resolve(&self, d: &DocState, cmd: &str) -> Result<(usize, usize)> {
-        let slide = self.slide.get();
-        let text = d.text.as_ref().ok_or_else(|| EngineError::Other(d.text_error.clone().unwrap_or_else(|| "this deck has no card text".into())))?;
+        let slide = self.slide;
+        let text = d.text.as_ref().ok_or_else(|| {
+            EngineError::Other(d.text_error.clone().unwrap_or_else(|| "this deck has no card text".into()))
+        })?;
         let sl = text.slides.get(slide).ok_or_else(|| bad(cmd, format!("no slide {slide}")))?;
         let block = match &self.block {
-            BlockRef::Index(i) => i.get(),
+            BlockRef::Index(i) => *i,
             BlockRef::Id(id) => sl
                 .blocks
                 .iter()
@@ -225,7 +238,9 @@ pub(crate) fn resolve_or_selection(s: &Session, p: &Value, cmd: &str) -> Result<
 }
 
 pub(crate) fn new_id(text: &DeckText, seed: u64) -> String {
-    super::unique_id("", seed, |id| text.slides.iter().flat_map(|s| &s.blocks).any(|b| b.id.as_deref() == Some(id)))
+    super::unique_id("", seed, |id| {
+        text.slides.iter().flat_map(|s| &s.blocks).any(|b| b.id.as_deref() == Some(id))
+    })
 }
 
 /// Run one undoable edit of a block. `runtime`: the edit uses a feature the deck's own loader
@@ -240,7 +255,7 @@ pub(crate) fn edit_block(
 ) -> Result<Value> {
     s.edit_cards(label, runtime, |d| {
         let dm = d.stage_dimensions();
-        let seed = d.uid ^ (d.revision << 20) ^ ((slide as u64) << 8) ^ block as u64;
+        let seed = d.id_seed() ^ ((slide as u64) << 8) ^ block as u64;
         let t = d.text_mut()?;
         let gone = || EngineError::Other("no such block".into());
         let missing = t.slides.get(slide).and_then(|sl| sl.blocks.get(block)).ok_or_else(gone)?.id.is_none();
@@ -260,18 +275,7 @@ pub(crate) fn block_of(s: &Session, slide: usize, block: usize) -> Result<&Block
 }
 
 fn plain(html: &str) -> String {
-    let n = normalise_inline(html);
-    let mut out = String::new();
-    let mut in_tag = false;
-    for c in n.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
-        }
-    }
-    out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+    lythos_model::html::text_content(&normalise_inline(html))
 }
 
 pub const MAX_BLOCK_HTML: usize = 256 * 1024;
@@ -286,17 +290,17 @@ fn too_big(html: &str, cmd: &str) -> Result<()> {
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum BlockRef {
-    Index(crate::BlockIndex),
+    Index(usize),
     Id(String),
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct BlockTarget {
-    pub slide: crate::SlideIndex,
+    pub slide: usize,
     pub block: BlockRef,
 }
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct SetBlockText {
     pub target: BlockTarget,
     pub html: String,
@@ -306,49 +310,62 @@ impl SetBlockText {
     pub fn at(slide: usize, block: usize, html: String) -> Self {
         Self { target: BlockTarget::at(slide, block), html }
     }
+}
 
-    pub fn for_block(id: crate::BlockId, html: String) -> Self {
-        let (slide, block) = id.position();
-        Self { target: BlockTarget { slide, block: BlockRef::Index(block) }, html }
+impl super::typed::TypedCommand for SetBlockText {
+    const ID: &'static str = "block.text";
+
+    fn decode(p: &Value) -> Result<Self> {
+        Ok(Self { target: BlockTarget::decode(p, Self::ID)?, html: str_of(p, "html", Self::ID)?.to_owned() })
     }
 
-    pub fn schema() -> Value {
-        let index = json!({"type":"integer","minimum":0});
-        let block = json!({"oneOf":[index,{"type":"string"}]});
-        let target = json!({"type":"object","required":["slide","block"],"properties":{"slide":index,"block":block}});
-        json!({"type":"object","required":["html"],"properties":{
-            "html":{"type":"string","description":"Inline HTML, at most 262144 UTF-8 bytes"},
-            "target":target,"slide":index,"block":block
-        },"anyOf":[{"required":["target"]},{"required":["slide","block"]}],
-             "examples":[Self::at(0,0,"Title".into()),{"slide":0,"block":"caption","html":"New caption"}]})
+    fn schema() -> Value {
+        let mut s = schema::targeted(
+            true,
+            json!({ "html": { "type": "string", "description": "Inline HTML, at most 262144 UTF-8 bytes" } }),
+            &["html"],
+            json!({}),
+        );
+        s["examples"] =
+            json!([Self::at(0, 0, "Title".into()), { "slide": 0, "block": "caption", "html": "New caption" }]);
+        s
+    }
+
+    fn run(self, s: &mut Session) -> Result<Value> {
+        let target = &self.target;
+        let html = self.html.as_str();
+        let (slide, block) = target.resolve(s.doc()?, "block.text")?;
+        too_big(html, "block.text")?;
+        let kind = block_of(s, slide, block)?.kind();
+        edit_block(s, "Edit text", slide, block, false, |b, _| {
+            match kind {
+                Kind::Tag => b.tag = Some(plain(html)),
+                Kind::Title => b.title = Some(normalise_inline(html)),
+                Kind::Text => b.text = Some(normalise_inline(html)),
+                _ => {
+                    return Err(bad(
+                        "block.text",
+                        "only tag, title and text blocks hold text; use block.html for an html block",
+                    ));
+                }
+            }
+            Ok(())
+        })
     }
 }
 
-fn text(s: &mut Session, p: &Value) -> Result<Value> {
-    let target = BlockTarget::decode(p, "block.text")?;
-    apply_text(s, &target, str_of(p, "html", "block.text")?)
-}
-
-pub(super) fn apply_text(s: &mut Session, target: &BlockTarget, html: &str) -> Result<Value> {
-    let (slide, block) = target.resolve(s.doc()?, "block.text")?;
-    too_big(html, "block.text")?;
-    let kind = block_of(s, slide, block)?.kind();
-    edit_block(s, "Edit text", slide, block, false, |b, _| {
-        match kind {
-            Kind::Tag => b.tag = Some(plain(html)),
-            Kind::Title => b.title = Some(normalise_inline(html)),
-            Kind::Text => b.text = Some(normalise_inline(html)),
-            _ => return Err(bad("block.text", "only tag, title and text blocks hold text; use block.html for an html block")),
-        }
-        Ok(())
-    })
+fn html_schema() -> Value {
+    schema::targeted(
+        true,
+        json!({ "html": { "type": "string", "description": "HTML, at most 262144 UTF-8 bytes" } }),
+        &["html"],
+        json!({ "html": "<p>Caption</p>" }),
+    )
 }
 
 fn html(s: &mut Session, p: &Value) -> Result<Value> {
-    apply_html(s, &BlockTarget::decode(p, "block.html")?, str_of(p, "html", "block.html")?)
-}
-
-pub(super) fn apply_html(s: &mut Session, target: &BlockTarget, html: &str) -> Result<Value> {
+    let target = BlockTarget::decode(p, "block.html")?;
+    let html = str_of(p, "html", "block.html")?;
     let (slide, block) = target.resolve(s.doc()?, "block.html")?;
     too_big(html, "block.html")?;
     let html = strip_active(html);
@@ -364,56 +381,45 @@ pub(super) fn apply_html(s: &mut Session, target: &BlockTarget, html: &str) -> R
 
 #[derive(Clone, Copy, Debug, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum TextKind {
+enum TextKind {
     Tag,
     Title,
     Text,
     Html,
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct BlockChange {
-    pub target: BlockTarget,
-    #[serde(flatten)]
-    pub change: Change,
+fn kind_schema() -> Value {
+    schema::targeted(
+        true,
+        json!({ "kind": { "enum": ["tag", "title", "text", "html"] } }),
+        &["kind"],
+        json!({ "kind": "title" }),
+    )
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(untagged)]
-pub enum Change {
-    Kind { kind: TextKind },
-    Style(super::SetUnset),
-    Class { value: Option<String> },
-    Hidden { value: bool },
+fn style_schema() -> Value {
+    let mut s = schema::targeted(true, json!({}), &[], json!({ "set": { "color": "red" } }));
+    schema::add_style_patch(&mut s);
+    schema::with_all_of(s, json!([schema::non_empty_patch()]))
 }
 
-impl BlockChange {
-    pub(super) fn id(&self) -> &'static str {
-        match self.change {
-            Change::Kind { .. } => "block.kind",
-            Change::Style(_) => "block.style",
-            Change::Class { .. } => "block.cls",
-            Change::Hidden { .. } => "block.hidden",
-        }
-    }
-    pub(super) fn apply(&self, s: &mut Session) -> Result<Value> {
-        let (slide, block) = self.target.resolve(s.doc()?, self.id())?;
-        match &self.change {
-            Change::Kind { kind } => set_kind(s, slide, block, *kind),
-            Change::Style(patch) => set_style(s, slide, block, patch),
-            Change::Class { value } => set_cls(s, slide, block, value.as_deref()),
-            Change::Hidden { value } => set_hidden(s, slide, block, *value),
-        }
-    }
+fn cls_schema() -> Value {
+    schema::targeted(
+        true,
+        json!({ "value": { "type": ["string", "null"], "description": "Space-separated CSS class names or null to clear" } }),
+        &["value"],
+        json!({ "value": "heading" }),
+    )
+}
+
+fn hidden_schema() -> Value {
+    schema::targeted(true, json!({ "value": schema::bool_() }), &["value"], json!({ "value": true }))
 }
 
 fn kind(s: &mut Session, p: &Value) -> Result<Value> {
     let (slide, block) = resolve(s.doc()?, p, "block.kind")?;
-    let want = serde::Deserialize::deserialize(&p["kind"]).map_err(|_| bad("block.kind", "kind is tag, title, text or html"))?;
-    set_kind(s, slide, block, want)
-}
-
-fn set_kind(s: &mut Session, slide: usize, block: usize, want: TextKind) -> Result<Value> {
+    let want: TextKind = serde::Deserialize::deserialize(&p["kind"])
+        .map_err(|_| bad("block.kind", "kind is tag, title, text or html"))?;
     let from = block_of(s, slide, block)?.kind();
     if matches!(from, Kind::Tex | Kind::Img) {
         return Err(bad("block.kind", "equations and pictures keep their kind"));
@@ -449,30 +455,32 @@ fn set_kind(s: &mut Session, slide: usize, block: usize, want: TextKind) -> Resu
     })
 }
 
-pub(crate) fn apply_style(b: &mut Block, dm: StageDimensions, cmd: &str, set: &Map<String, Value>, unset: &[String]) -> Result<()> {
-    for k in set.keys().chain(unset.iter()) {
-        if !STYLE_KEYS.contains(&k.as_str()) {
-            return Err(bad(cmd, format!("`{k}` is not a style property a block may carry")));
+pub(crate) fn apply_style(
+    block: &mut Block,
+    dims: StageDimensions,
+    cmd: &str,
+    set: &Map<String, Value>,
+    unset: &[String],
+) -> Result<()> {
+    for key in set.keys().chain(unset.iter()) {
+        if !STYLE_KEYS.contains(&key.as_str()) {
+            return Err(bad(cmd, format!("`{key}` is not a style property a block may carry")));
         }
     }
-    let mut next = b.style.take().unwrap_or_default();
-    for (k, v) in set {
-        next.insert(k.clone(), style_value(cmd, k, v, dm)?);
+    let mut updated = block.style.take().unwrap_or_default();
+    for (key, value) in set {
+        updated.insert(key.clone(), style_value(cmd, key, value, dims)?);
     }
-    for k in unset {
-        next.shift_remove(k);
+    for key in unset {
+        updated.shift_remove(key);
     }
-    b.style = (!next.is_empty()).then_some(next);
+    block.style = (!updated.is_empty()).then_some(updated);
     Ok(())
 }
 
 fn style(s: &mut Session, p: &Value) -> Result<Value> {
     let (slide, block) = resolve(s.doc()?, p, "block.style")?;
     let patch = super::SetUnset::decode(p, "block.style")?;
-    set_style(s, slide, block, &patch)
-}
-
-fn set_style(s: &mut Session, slide: usize, block: usize, patch: &super::SetUnset) -> Result<Value> {
     if patch.is_empty() {
         return Err(bad("block.style", "give `set` or `unset`"));
     }
@@ -501,19 +509,13 @@ fn set_style(s: &mut Session, slide: usize, block: usize, patch: &super::SetUnse
 fn cls(s: &mut Session, p: &Value) -> Result<Value> {
     let (slide, block) = resolve(s.doc()?, p, "block.cls")?;
     let v = match p.get("value") {
-        Some(Value::String(c)) => Some(c.as_str()),
-        Some(Value::Null) => None,
-        _ => return Err(bad("block.cls", "`value` is class names, or null")),
-    };
-    set_cls(s, slide, block, v)
-}
-
-fn set_cls(s: &mut Session, slide: usize, block: usize, cls: Option<&str>) -> Result<Value> {
-    let v = match cls {
-        Some(c) if c.split_whitespace().all(|t| t.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')) => {
+        Some(Value::String(c))
+            if c.split_whitespace()
+                .all(|t| t.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')) =>
+        {
             Some(c.trim().to_owned()).filter(|c| !c.is_empty())
         }
-        None => None,
+        Some(Value::Null) => None,
         _ => return Err(bad("block.cls", "`value` is class names, or null")),
     };
     edit_block(s, "Block class", slide, block, true, |b, _| {
@@ -524,11 +526,8 @@ fn set_cls(s: &mut Session, slide: usize, block: usize, cls: Option<&str>) -> Re
 
 fn hidden(s: &mut Session, p: &Value) -> Result<Value> {
     let (slide, block) = resolve(s.doc()?, p, "block.hidden")?;
-    let v = p.get("value").and_then(Value::as_bool).ok_or_else(|| bad("block.hidden", "`value` is true or false"))?;
-    set_hidden(s, slide, block, v)
-}
-
-fn set_hidden(s: &mut Session, slide: usize, block: usize, v: bool) -> Result<Value> {
+    let v =
+        p.get("value").and_then(Value::as_bool).ok_or_else(|| bad("block.hidden", "`value` is true or false"))?;
     edit_block(s, if v { "Hide block" } else { "Show block" }, slide, block, true, |b, _| {
         b.hidden = v.then_some(true);
         Ok(())
@@ -603,7 +602,10 @@ fn inline_mut(b: &mut Block) -> Option<&mut String> {
 fn wrap(s: &mut Session, slide: usize, block: usize, cmd: &str, tag: &str) -> Result<Value> {
     edit_block(s, &format!("Format {}", cmd.trim_start_matches("format.")), slide, block, false, |b, _| {
         let Some(h) = inline_mut(b) else {
-            return Err(bad(cmd, "this formats title and text blocks; tags are plain text and html blocks keep their markup"));
+            return Err(bad(
+                cmd,
+                "this formats title and text blocks; tags are plain text and html blocks keep their markup",
+            ));
         };
         *h = normalise_inline(&toggle_wrap(h, tag));
         Ok(())
@@ -633,25 +635,31 @@ fn wrapped(html: &str, tag: &str) -> bool {
     h.starts_with(&format!("<{tag}>")) && h.ends_with(&format!("</{tag}>"))
 }
 
-fn paint(s: &mut Session, slide: usize, block: usize, from: &BlockTarget, look: &Map<String, Value>) -> Result<Value> {
-    let (from_slide, from_block) = from.resolve(s.doc()?, "format.paint")?;
-    let mut source = block_of(s, from_slide, from_block)?.clone();
-    edit_block(s, "Copy style", slide, block, true, move |b, dm| {
-        let mut next = b.style.take().unwrap_or_default();
-        next.retain(|k, _| !TEXT_LOOK.contains(&k.as_str()));
-        for (k, v) in source.style.iter().flatten().filter(|(k, _)| TEXT_LOOK.contains(&k.as_str())) {
-            next.insert(k.clone(), v.clone());
+fn paint(
+    session: &mut Session,
+    slide: usize,
+    block: usize,
+    from: &BlockTarget,
+    look: &Map<String, Value>,
+) -> Result<Value> {
+    let (from_slide, from_block) = from.resolve(session.doc()?, "format.paint")?;
+    let mut source = block_of(session, from_slide, from_block)?.clone();
+    edit_block(session, "Copy style", slide, block, true, move |target_block, dims| {
+        let mut updated = target_block.style.take().unwrap_or_default();
+        updated.retain(|key, _| !TEXT_LOOK.contains(&key.as_str()));
+        for (key, value) in source.style.iter().flatten().filter(|(key, _)| TEXT_LOOK.contains(&key.as_str())) {
+            updated.insert(key.clone(), value.clone());
         }
-        b.style = (!next.is_empty()).then_some(next);
+        target_block.style = (!updated.is_empty()).then_some(updated);
         if !look.is_empty() {
-            apply_style(b, dm, "format.paint", look, &[])?;
+            apply_style(target_block, dims, "format.paint", look, &[])?;
         }
-        if let Some(src) = inline_mut(&mut source)
-            && let Some(h) = inline_mut(b)
+        if let Some(source_html) = inline_mut(&mut source)
+            && let Some(target_html) = inline_mut(target_block)
         {
             for tag in ["b", "i", "u", "s"] {
-                if wrapped(src, tag) != wrapped(h, tag) {
-                    *h = normalise_inline(&toggle_wrap(h, tag));
+                if wrapped(source_html, tag) != wrapped(target_html, tag) {
+                    *target_html = normalise_inline(&toggle_wrap(target_html, tag));
                 }
             }
         }
@@ -659,7 +667,8 @@ fn paint(s: &mut Session, slide: usize, block: usize, from: &BlockTarget, look: 
     })
 }
 
-const STEPS: [f64; 16] = [14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 36.0, 40.0, 44.0, 48.0, 52.0, 60.0, 72.0, 96.0, 120.0];
+const STEPS: [f64; 16] =
+    [14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 36.0, 40.0, 44.0, 48.0, 52.0, 60.0, 72.0, 96.0, 120.0];
 
 fn clear(s: &mut Session, slide: usize, block: usize) -> Result<Value> {
     edit_block(s, "Clear formatting", slide, block, false, |b, _| {
@@ -676,176 +685,153 @@ fn clear(s: &mut Session, slide: usize, block: usize) -> Result<Value> {
     })
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct Format {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub target: Option<BlockTarget>,
-    #[serde(flatten)]
-    pub style: Formatting,
-}
-
 #[derive(Clone, Copy, Debug, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Alignment {
+enum Alignment {
     Left,
     Center,
     Right,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(untagged)]
-pub enum Formatting {
-    Bold {},
-    Italic {},
-    Underline {},
-    Strike {},
-    Superscript {},
-    Subscript {},
-    Maths {},
-    SmallCaps {},
-    Clear {},
-    Font {
-        family: String,
-    },
-    Size {
-        px: f64,
-    },
-    Grow {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        from: Option<f64>,
-    },
-    Shrink {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        from: Option<f64>,
-    },
-    Colour {
-        value: String,
-    },
-    Align {
-        value: Alignment,
-    },
-    LineHeight {
-        value: f64,
-    },
-    Balance {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        value: Option<bool>,
-    },
-    Paint {
-        from: BlockTarget,
-        look: Map<String, Value>,
-    },
+fn format_schema(id: &str) -> Value {
+    let (props, req, example) = match id {
+        "format.grow" | "format.shrink" => (json!({ "from": schema::num() }), &[][..], json!({ "from": 20 })),
+        "format.font" => (json!({ "family": schema::str_() }), &["family"][..], json!({ "family": "Arial" })),
+        "format.size" => (json!({ "px": schema::range(6.0..=400.0) }), &["px"][..], json!({ "px": 20 })),
+        "format.align" => (
+            json!({ "value": { "enum": ["left", "center", "right"] } }),
+            &["value"][..],
+            json!({ "value": "center" }),
+        ),
+        "format.balance" => (json!({ "value": schema::bool_() }), &[][..], json!({ "value": true })),
+        "format.line_height" => {
+            (json!({ "value": schema::range(0.5..=4.0) }), &["value"][..], json!({ "value": 1.2 }))
+        }
+        "format.colour" => (json!({ "value": schema::str_() }), &["value"][..], json!({ "value": "#345678" })),
+        "format.paint" => (
+            json!({ "from": schema::target(), "look": { "type": "object" } }),
+            &["from"][..],
+            json!({ "from": { "slide": 0, "block": 1 } }),
+        ),
+        _ => (json!({}), &[][..], json!({})),
+    };
+    schema::targeted(id == "format.paint", props, req, example)
 }
 
-impl Format {
-    pub(super) fn id(&self) -> &'static str {
-        use Formatting::*;
-        match self.style {
-            Bold {} => "format.bold",
-            Italic {} => "format.italic",
-            Underline {} => "format.underline",
-            Strike {} => "format.strike",
-            Superscript {} => "format.sup",
-            Subscript {} => "format.sub",
-            Maths {} => "format.maths",
-            SmallCaps {} => "format.smallcaps",
-            Clear {} => "format.clear",
-            Font { .. } => "format.font",
-            Size { .. } => "format.size",
-            Grow { .. } => "format.grow",
-            Shrink { .. } => "format.shrink",
-            Colour { .. } => "format.colour",
-            Align { .. } => "format.align",
-            LineHeight { .. } => "format.line_height",
-            Balance { .. } => "format.balance",
-            Paint { .. } => "format.paint",
-        }
-    }
+enum Formatting<'a> {
+    Wrap(&'static str),
+    Clear,
+    Paint(BlockTarget, Map<String, Value>),
+    SmallCaps,
+    Balance(Option<bool>),
+    Font(&'a str),
+    Colour(&'a str),
+    Align(Alignment),
+    Size(f64),
+    Step { grow: bool, from: Option<f64> },
+    LineHeight(f64),
+}
 
-    fn decode(cmd: &str, p: &Value) -> Result<Self> {
-        use Formatting::*;
-        let target = BlockTarget::optional(p, cmd)?;
-        let style = match cmd {
-            "format.bold" => Bold {},
-            "format.italic" => Italic {},
-            "format.underline" => Underline {},
-            "format.strike" => Strike {},
-            "format.sup" => Superscript {},
-            "format.sub" => Subscript {},
-            "format.maths" => Maths {},
-            "format.smallcaps" => SmallCaps {},
-            "format.clear" => Clear {},
-            "format.font" => Font { family: str_of(p, "family", cmd)?.to_owned() },
-            "format.size" => Size { px: f64_param(p, "px").ok_or_else(|| bad(cmd, "`px` is required"))? },
-            "format.grow" => Grow { from: f64_param(p, "from") },
-            "format.shrink" => Shrink { from: f64_param(p, "from") },
-            "format.colour" => Colour { value: str_of(p, "value", cmd)?.to_owned() },
-            "format.align" => Align { value: serde::Deserialize::deserialize(&p["value"]).map_err(|_| bad(cmd, "value is left, center or right"))? },
-            "format.line_height" => LineHeight { value: f64_param(p, "value").ok_or_else(|| bad(cmd, "`value` is a number from 0.5 to 4"))? },
-            "format.balance" => Balance { value: super::bool_param(p, "value") },
-            "format.paint" => Paint {
-                from: serde::Deserialize::deserialize(&p["from"]).map_err(|_| bad(cmd, "`from` is {slide, block}"))?,
-                look: p.get("look").and_then(Value::as_object).cloned().unwrap_or_default(),
-            },
-            _ => return Err(EngineError::UnknownCommand(cmd.into())),
-        };
-        Ok(Self { target, style })
+/// HTML tag for a mark that can toggle on an inline selection or a whole block.
+pub fn inline_tag(id: &str) -> Option<&'static str> {
+    match id {
+        "format.bold" => Some("b"),
+        "format.italic" => Some("i"),
+        "format.underline" => Some("u"),
+        "format.strike" => Some("s"),
+        "format.sup" => Some("sup"),
+        "format.sub" => Some("sub"),
+        _ => None,
     }
+}
 
-    pub(super) fn apply(&self, s: &mut Session) -> Result<Value> {
-        use Formatting::*;
-        let cmd = self.id();
-        if matches!(self.style, Paint { .. }) && self.target.is_none() {
-            return Err(bad(cmd, "give a target block"));
-        }
-        let (slide, block) = BlockTarget::selected(s.doc()?, self.target.as_ref(), cmd)?;
-        let b = block_of(s, slide, block)?;
-        let has = |key: &str, value: &str| b.style_value(key) == Some(value);
-        let (label, key, val) = match &self.style {
-            Bold {} => return wrap(s, slide, block, cmd, "b"),
-            Italic {} => return wrap(s, slide, block, cmd, "i"),
-            Underline {} => return wrap(s, slide, block, cmd, "u"),
-            Strike {} => return wrap(s, slide, block, cmd, "s"),
-            Superscript {} => return wrap(s, slide, block, cmd, "sup"),
-            Subscript {} => return wrap(s, slide, block, cmd, "sub"),
-            Maths {} => return wrap(s, slide, block, cmd, "span"),
-            Clear {} => return clear(s, slide, block),
-            Paint { from, look } => return paint(s, slide, block, from, look),
-            SmallCaps {} => ("Small caps", "fontVariant", (!has("fontVariant", "small-caps")).then(|| json!("small-caps"))),
-            Balance { value } => ("Balance lines", "textWrap", value.unwrap_or_else(|| !has("textWrap", "balance")).then(|| json!("balance"))),
-            Font { family } => ("Font", "fontFamily", Some(json!(family))),
-            Colour { value } => ("Text colour", "color", Some(json!(value))),
-            Align { value } => ("Align", "textAlign", Some(json!(value))),
-            Size { px } => {
-                if !px.is_finite() {
-                    return Err(bad(cmd, "font size must be finite"));
-                }
-                ("Font size", "fontSize", Some(json!(format!("{px}px"))))
-            }
-            Grow { from } | Shrink { from } => {
-                let grow = matches!(self.style, Grow { .. });
-                let now = from
-                    .or_else(|| s.active()?.font_px(slide, block))
-                    .filter(|v| v.is_finite())
-                    .ok_or_else(|| bad(cmd, "the block's size is not known yet; give `from`"))?;
-                let next = if grow { STEPS.iter().copied().find(|&v| v > now + 0.01) } else { STEPS.iter().rev().copied().find(|&v| v < now - 0.01) };
-                let px = next.ok_or_else(|| bad(cmd, if grow { "already the largest step" } else { "already the smallest step" }))?;
-                ("Font size", "fontSize", Some(json!(format!("{px}px"))))
-            }
-            LineHeight { value } => {
-                if !(0.5..=4.0).contains(value) {
-                    return Err(bad(cmd, "`value` is a number from 0.5 to 4"));
-                }
-                ("Line height", "lineHeight", Some(json!(trim_num(*value))))
-            }
-        };
-        let mut set = Map::new();
-        let mut unset = Vec::new();
-        if let Some(v) = val {
-            set.insert(key.to_owned(), v);
-        } else {
-            unset.push(key.to_owned());
-        }
-        edit_block(s, label, slide, block, true, |b, dm| apply_style(b, dm, cmd, &set, &unset))
+fn formatting<'a>(cmd: &str, p: &'a Value) -> Result<Formatting<'a>> {
+    use Formatting::*;
+    if let Some(tag) = inline_tag(cmd) {
+        return Ok(Wrap(tag));
     }
+    Ok(match cmd {
+        "format.maths" => Wrap("span"),
+        "format.clear" => Clear,
+        "format.paint" => Paint(
+            serde::Deserialize::deserialize(&p["from"]).map_err(|_| bad(cmd, "`from` is {slide, block}"))?,
+            optional(p, "look", cmd)?.unwrap_or_default(),
+        ),
+        "format.smallcaps" => SmallCaps,
+        "format.balance" => Balance(optional(p, "value", cmd)?),
+        "format.font" => Font(str_of(p, "family", cmd)?),
+        "format.colour" => Colour(str_of(p, "value", cmd)?),
+        "format.align" => Align(
+            serde::Deserialize::deserialize(&p["value"])
+                .map_err(|_| bad(cmd, "value is left, center or right"))?,
+        ),
+        "format.size" => Size(required(p, "px", cmd)?),
+        "format.grow" | "format.shrink" => Step { grow: cmd == "format.grow", from: optional(p, "from", cmd)? },
+        "format.line_height" => LineHeight(required(p, "value", cmd)?),
+        _ => return Err(EngineError::UnknownCommand(cmd.into())),
+    })
+}
+
+fn format_block(cmd: &str, s: &mut Session, p: &Value) -> Result<Value> {
+    use Formatting::*;
+    let target = BlockTarget::optional(p, cmd)?;
+    let style = formatting(cmd, p)?;
+    if matches!(style, Paint(..)) && target.is_none() {
+        return Err(bad(cmd, "give a target block"));
+    }
+    let (slide, block) = BlockTarget::selected(s.doc()?, target.as_ref(), cmd)?;
+    let b = block_of(s, slide, block)?;
+    let has = |key: &str, value: &str| b.style_value(key) == Some(value);
+    let (label, key, val) = match style {
+        Wrap(tag) => return wrap(s, slide, block, cmd, tag),
+        Clear => return clear(s, slide, block),
+        Paint(from, look) => return paint(s, slide, block, &from, &look),
+        SmallCaps => {
+            ("Small caps", "fontVariant", (!has("fontVariant", "small-caps")).then(|| json!("small-caps")))
+        }
+        Balance(value) => (
+            "Balance lines",
+            "textWrap",
+            value.unwrap_or_else(|| !has("textWrap", "balance")).then(|| json!("balance")),
+        ),
+        Font(family) => ("Font", "fontFamily", Some(json!(family))),
+        Colour(value) => ("Text colour", "color", Some(json!(value))),
+        Align(value) => ("Align", "textAlign", Some(json!(value))),
+        Size(px) => {
+            if !px.is_finite() {
+                return Err(bad(cmd, "font size must be finite"));
+            }
+            ("Font size", "fontSize", Some(json!(format!("{px}px"))))
+        }
+        Step { grow, from } => {
+            // Step from the size shown in the ribbon. Stored vw lengths round off in pixels.
+            let now = from
+                .or_else(|| s.active()?.font_px(slide, block).map(f64::round))
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| bad(cmd, "the block's size is not known yet; give `from`"))?;
+            let next = if grow {
+                STEPS.iter().copied().find(|&v| v > now)
+            } else {
+                STEPS.iter().rev().copied().find(|&v| v < now)
+            };
+            let px = next.ok_or_else(|| {
+                bad(cmd, if grow { "already the largest step" } else { "already the smallest step" })
+            })?;
+            ("Font size", "fontSize", Some(json!(format!("{px}px"))))
+        }
+        LineHeight(value) => {
+            if !(0.5..=4.0).contains(&value) {
+                return Err(bad(cmd, "`value` is a number from 0.5 to 4"));
+            }
+            ("Line height", "lineHeight", Some(json!(trim_num(value))))
+        }
+    };
+    let mut set = Map::new();
+    let mut unset = Vec::new();
+    if let Some(v) = val {
+        set.insert(key.to_owned(), v);
+    } else {
+        unset.push(key.to_owned());
+    }
+    edit_block(s, label, slide, block, true, |b, dm| apply_style(b, dm, cmd, &set, &unset))
 }

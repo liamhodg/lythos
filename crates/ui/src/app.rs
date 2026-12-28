@@ -1,14 +1,17 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use egui_wgpu::RenderState;
-use lythos_engine::{Request, Session, StageDimensions};
-use serde_json::{Value, json};
+use lythos_engine::Session;
+use serde_json::json;
 
-use crate::bridge::{self, Hit, PageMsg, SelState, StageCommand};
+use crate::bridge::StageCommand;
+use crate::documents::DocumentManager;
+use crate::editing::EditController;
+use crate::renderer::{CrashAction, FrameHints, StageRenderer};
 use crate::services::Services;
-use crate::stage::{KeyMods, PageId, PageRole, StageHost, StageInput, StageKey, StageSize};
+use crate::stage::{StageHost, StageInput, StageSize};
 use crate::state::UiState;
-use crate::texture::StageTexture;
 use crate::thumbs::Thumbs;
 use crate::toast::Toast;
 use lythos_model::Kind;
@@ -34,150 +37,23 @@ impl SelectedBlock {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
     Quit,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EditingPhase {
-    Active,
-    Rejected { browser_only: bool },
-    Ending { since: std::time::Instant },
-}
-
-/// The page owns the live draft. Each accepted typing burst creates one undo step.
-#[derive(Clone, Debug)]
-pub struct Editing {
-    target: lythos_engine::BlockId,
-    id: u64,
-    pub(crate) phase: EditingPhase,
-    sequence: u64,
-    pub slide: usize,
-    pub block: usize,
-    pub kind: Kind,
-    pub html: String,
-    pub dirty: bool,
-    pub state: SelState,
-    /// Last draft accepted by the engine.
-    pub committed: String,
-    pub last_input: std::time::Instant,
-    next: Option<usize>,
-}
-
-impl Editing {
-    pub(crate) fn version(&self) -> (u64, u64) {
-        (self.id, self.sequence)
-    }
-
-    pub(crate) fn is_rejected(&self) -> bool {
-        matches!(self.phase, EditingPhase::Rejected { .. })
-    }
-
-    pub(crate) fn is_browser_only(&self) -> bool {
-        matches!(self.phase, EditingPhase::Rejected { browser_only: true })
-    }
-
-    pub(crate) fn is_ending(&self) -> bool {
-        matches!(self.phase, EditingPhase::Ending { .. })
-    }
-
-    pub(crate) fn ending_since(&self) -> Option<std::time::Instant> {
-        match self.phase {
-            EditingPhase::Ending { since } => Some(since),
-            _ => None,
-        }
-    }
-
-    /// Advance the acknowledged text and revision together, only once the edit is accepted.
-    fn commit(&mut self, session: &mut Session, live_uid: Option<u64>) -> lythos_engine::Result<()> {
-        if self.is_browser_only() {
-            Err(lythos_engine::EngineError::Other("This block exceeds 256 KiB. Shorten it or copy the text in sections.".into()))
-        } else if live_uid != Some(self.target.context().document.get()) {
-            Err(lythos_engine::EngineError::Stale)
-        } else {
-            let op = lythos_engine::cmd::block::SetBlockText::for_block(self.target, self.html.clone());
-            let command = if self.kind == Kind::Html { lythos_engine::Command::SetBlockHtml(op) } else { lythos_engine::Command::SetBlockText(op) };
-            session.execute_typed(self.target.context(), command)
-        }?;
-        let (slide, block) = self.target.position();
-        if let Some(d) = session.active()
-            && let Some(target) = d.slide_id(slide).and_then(|sl| d.block_id(sl, block))
-        {
-            self.target = target;
-        }
-        self.committed.clone_from(&self.html);
-        self.dirty = false;
-        if self.is_rejected() {
-            self.phase = EditingPhase::Active;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-struct LastClick {
-    at: std::time::Instant,
-    x: f32,
-    y: f32,
-    count: u8,
-}
-
-#[derive(Clone, Copy)]
-struct PressReplay {
-    x: i32,
-    y: i32,
-    since: std::time::Instant,
+    Close(lythos_engine::EditContext),
 }
 
 pub struct LythosApp {
     pub session: Session,
     pub ui: UiState,
-    /// Unapplied code edits in other open decks, by document ID.
-    pub(crate) code_drafts: std::collections::HashMap<u64, crate::state::CodeDraft>,
     pub services: Services,
     pub toast: Option<Toast>,
     pub dialog: Option<Dialog>,
     pub quit_confirmed: bool,
     pub(crate) framework_host: Arc<craft_host::Host>,
-    pub(crate) stage: Box<dyn StageHost>,
-    pub(crate) live: Option<(u64, PageId)>,
-    pub(crate) importing: Option<crate::import::Importing>,
-    pub(crate) tex: Option<StageTexture>,
-    pub(crate) pointer: Option<(i32, i32)>,
+    pub renderer: StageRenderer,
+    pub edit: EditController,
+    pub(crate) interaction: crate::input::StageInteraction,
+    pub docs: DocumentManager,
     pub thumbs: Thumbs,
-    seed_thumbs: Option<(u64, usize)>,
-    pub save_error: Option<String>,
-    pub(crate) saves: crate::documents::DocumentSaves,
-    crashes: Vec<std::time::Instant>,
-    /// Three crashes in a minute: no more automatic recovery.
-    pub crash_stopped: bool,
-    pub no_webgl: bool,
     pub palette: Option<String>,
-    page_fps: u32,
-    window_focused: bool,
-    fast_until: Option<std::time::Instant>,
-    pub dropped_messages: u64,
-    pub page_fonts: Vec<String>,
-    pub big_picture: Option<crate::picture::Large>,
-    restore_to: Option<(usize, f64)>,
-    reloading_since: Option<std::time::Instant>,
-    /// Moves asked of the stage while it was reloading, which the page would have dropped; they
-    /// go in once it is ready.
-    queued_moves: Vec<Request>,
-    /// What a click that ended a text edit landed on: selected when the edit is over.
-    after_edit: Option<lythos_engine::Target>,
-    pub editing: Option<Editing>,
-    edit_id: u64,
-    edit_when_drawn: Option<(usize, usize, Option<(i32, i32)>)>,
-    pending_clip: Option<String>,
-    last_click: Option<LastClick>,
-    press_prev: Option<(std::time::Instant, f32, f32)>,
-    /// Replay the second press once the browser has focus so dragging extends the selection.
-    press_replay: Option<PressReplay>,
-    /// A press that began inside the edited block is still held, so moves and the release reach
-    /// the page even when the pointer leaves the stage.
-    edit_press: bool,
-    ime_rect: Option<egui::Rect>,
-    pub(crate) hover: Option<Hit>,
-    pub(crate) drag: Option<crate::drag::Drag>,
     /// Commands that were refused or failed, newest last; the control channel and tests read it.
     pub errors: Vec<String>,
     fonts_installed: bool,
@@ -186,8 +62,6 @@ pub struct LythosApp {
     pub present: crate::present::PresentUi,
     pub(crate) export: Option<crate::export_job::ExportJob>,
     pub(crate) export_note: Option<String>,
-    pub(crate) last_stage: Option<(egui::Rect, StageSize)>,
-    pub recovery_offer: Vec<lythos_engine::recovery::Entry>,
     pub bars: crate::bars::BarState,
     pub chat: crate::chat::Chat,
 }
@@ -197,46 +71,17 @@ impl LythosApp {
         LythosApp {
             session: Session::new(),
             ui: UiState::default(),
-            code_drafts: Default::default(),
             services,
             toast: None,
             dialog: None,
             quit_confirmed: false,
             framework_host: crate::framework::host(),
-            stage,
-            live: None,
-            importing: None,
-            tex: None,
-            pointer: None,
+            renderer: StageRenderer::new(stage),
+            edit: EditController::default(),
+            interaction: Default::default(),
+            docs: DocumentManager::default(),
             thumbs: Thumbs::default(),
-            seed_thumbs: None,
-            save_error: None,
-            saves: Default::default(),
-            crashes: Vec::new(),
-            crash_stopped: false,
-            no_webgl: false,
             palette: None,
-            page_fps: 60,
-            window_focused: true,
-            fast_until: None,
-            dropped_messages: 0,
-            page_fonts: Vec::new(),
-            big_picture: None,
-            restore_to: None,
-            reloading_since: None,
-            queued_moves: Vec::new(),
-            after_edit: None,
-            editing: None,
-            edit_id: 0,
-            edit_when_drawn: None,
-            pending_clip: None,
-            last_click: None,
-            press_prev: None,
-            press_replay: None,
-            edit_press: false,
-            ime_rect: None,
-            hover: None,
-            drag: None,
             errors: Vec::new(),
             fonts_installed: false,
             eq: Default::default(),
@@ -244,8 +89,6 @@ impl LythosApp {
             present: Default::default(),
             export: None,
             export_note: None,
-            last_stage: None,
-            recovery_offer: Vec::new(),
             bars: Default::default(),
             chat: Default::default(),
         }
@@ -253,69 +96,11 @@ impl LythosApp {
 
     pub(crate) fn selected_block(&self) -> Option<SelectedBlock> {
         let d = self.session.active()?;
-        let [lythos_engine::Target::Block { slide, block }] = d.selection.targets.as_slice() else { return None };
+        let [lythos_engine::Target::Block { slide, block }] = d.selection.targets.as_slice() else {
+            return None;
+        };
         let b = d.block(*slide, *block)?;
         Some(SelectedBlock { slide: *slide, block: *block, kind: b.kind(), free: b.box_.is_some() })
-    }
-
-    pub fn run(&mut self, id: &str, params: Value) -> Option<Value> {
-        self.execute_ui(id, |s| s.execute(id, &params))
-    }
-
-    pub fn run_typed(&mut self, command: lythos_engine::Command) -> Option<Value> {
-        let id = command.id();
-        self.execute_ui(id, |s| {
-            let ctx = s.doc()?.context();
-            s.execute_typed(ctx, command)
-        })
-    }
-
-    fn execute_ui(&mut self, id: &str, run: impl FnOnce(&mut Session) -> lythos_engine::Result<Value>) -> Option<Value> {
-        if self.edits_locked() && !allowed_while_locked(id) {
-            let msg = "Editing is off while the stage is fullscreen. Press Esc to leave.".to_owned();
-            self.errors.push(msg.clone());
-            self.toast = Some(Toast::info(msg));
-            return None;
-        }
-        let saving = id == "file.save" || id == "file.save_as";
-        if saving {
-            self.save_error = None;
-            self.saves.conflict = None;
-        }
-        let switching = matches!(id, "file.new" | "file.open" | "file.recover" | "file.close");
-        let history = matches!(id, "edit.undo" | "edit.redo");
-        if (saving || switching || history || id.starts_with("nav.") || id.starts_with("export.")) && !self.commit_drafts() {
-            if saving {
-                self.save_error = self.errors.last().cloned();
-            }
-            return None;
-        }
-        if history && self.editing.is_some() {
-            self.end_edit();
-            self.finish_edit();
-        }
-        if saving {
-            self.stash_thumbs();
-        }
-        if id.starts_with("nav.") {
-            self.scene.cancel_frame();
-        }
-        match run(&mut self.session) {
-            Ok(v) => Some(v),
-            Err(e) => {
-                let msg = e.to_string();
-                self.errors.push(msg.clone());
-                if saving {
-                    if matches!(e, lythos_engine::EngineError::DiskConflict) {
-                        self.saves.conflict = self.session.active().map(|d| d.uid);
-                    }
-                    self.save_error = Some(msg);
-                } else {
-                    self.toast = Some(Toast::error(msg));
-                }
-                None
-            }
-        }
     }
 
     /// Whether the current shot has arrived and is waiting to be started (an "On key" shot).
@@ -323,128 +108,24 @@ impl LythosApp {
         self.session.active().is_some_and(|d| d.live.ready && d.live.phase == 1 && !d.live.travelling)
     }
 
-    /// Buffer an extra paint only during playback. Editing needs the latest frame.
-    fn prepare_stage_frame(&mut self) {
-        let Some((_, page)) = self.live else { return };
-        let Some(d) = self.session.active() else { return };
-        let waiting = d.live.ready && !d.live.travelling && (d.live.phase == 1 || !self.ui.playing && d.live.phase == 2);
-        let manipulating = self.drag.is_some() || self.editing.is_some() || self.scene.camera;
-        let active = manipulating || self.thumbs.page.is_some();
-        let busy = self.fast_until.is_some_and(|t| std::time::Instant::now() < t);
-        // The audience can still be watching while the editor lacks focus.
-        let unfocused = !self.window_focused && !self.presenting();
-        let want = if (waiting || unfocused) && !active && !busy { 10 } else { 60 };
-        let buffer = want == 60 && self.stage_moving() && !manipulating && self.eq.latex.is_none();
-        self.stage.present_frame(page, buffer);
-        if self.page_fps != want {
-            self.page_fps = want;
-            self.stage.set_frame_rate(page, want);
-        }
+    pub fn idle_repaint(&self) -> Duration {
+        self.renderer.idle_repaint(self.session.active(), self.ui.playing)
     }
 
-    fn stage_moving(&self) -> bool {
-        self.live.is_some() && self.session.active().is_some_and(|d| d.live.ready && (d.live.travelling || (d.live.phase == 2 && self.ui.playing)))
-    }
-
-    /// A buffered paint still needs a turn when Chromium has no new work.
-    /// Keep the slower safety timers for static and throttled pages.
-    pub fn idle_repaint(&self) -> std::time::Duration {
-        use std::time::Duration;
-        if self.page_fps <= 10 {
-            Duration::from_millis(250)
-        } else if self.stage_moving() {
-            Duration::from_secs_f64(1.0 / f64::from(self.page_fps))
-        } else {
-            Duration::from_millis(100)
-        }
-    }
-
-    pub fn start_show_here(&mut self) {
-        self.start_show(crate::present::From::CurrentShot);
-    }
-
-    pub fn thumbs_page_open(&self) -> bool {
-        self.thumbs.page.is_some()
-    }
-
-    pub(crate) fn page_busy(&mut self) {
-        self.fast_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1500));
+    pub(crate) fn stage_ready(&self) -> bool {
+        self.renderer.live.is_some() && self.command_enabled("nav.goto")
     }
 
     fn recover_from_crashes(&mut self) {
-        let now = std::time::Instant::now();
-        let new = self.stage.take_crashes();
-        if new.is_empty() {
-            return;
-        }
-        self.crashes.extend(new);
-        self.crashes.retain(|t| now.duration_since(*t) < std::time::Duration::from_secs(60));
-        if self.crashes.len() >= 3 {
-            self.crash_stopped = true;
-            return;
-        }
-        let Some(d) = self.session.active() else { return };
-        self.restore_to = Some((d.live.cur, d.live.t));
-        if self.publish_stage() {
+        let action = self.renderer.check_crashes(self.session.active(), Instant::now());
+        if action == CrashAction::Reload && self.publish_stage() {
             self.reload_pages();
         }
     }
 
     pub fn restart_after_crashes(&mut self) {
-        self.crashes.clear();
-        self.crash_stopped = false;
+        self.renderer.restart_after_crashes();
         self.reload_stage();
-    }
-
-    fn palette_matches(&self, text: &str) -> Vec<&'static lythos_engine::CommandSpec> {
-        let q = text.trim().to_lowercase();
-        let mut v: Vec<_> = lythos_engine::command_specs()
-            .iter()
-            .filter(|c| {
-                (c.enabled)(&self.session).is_ok()
-                    && !lythos_engine::cmd::needs_arguments(c.params)
-                    && (q.is_empty()
-                        || c.label.to_lowercase().contains(&q)
-                        || c.id.contains(&q)
-                        || c.menu.iter().any(|m| m.to_lowercase().contains(&q)))
-            })
-            .collect();
-        v.sort_by_key(|c| (!c.label.to_lowercase().starts_with(&q), c.label));
-        v.truncate(10);
-        v
-    }
-
-    fn command_search(&mut self, ctx: &egui::Context) {
-        let Some(mut text) = self.palette.take() else { return };
-        let matches = self.palette_matches(&text);
-        let mut chosen = None;
-        let mut close = false;
-        egui::Window::new("Command search")
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 80.0))
-            .fixed_size(egui::vec2(460.0, 0.0))
-            .show(ctx, |ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut text).hint_text("Search commands").desired_width(f32::INFINITY));
-                r.request_focus();
-                if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    chosen = matches.first().map(|c| c.id);
-                    close = true;
-                }
-                ui.add_space(4.0);
-                for c in &matches {
-                    let keys = c.shortcut.map_or(String::new(), |k| format!("   {k}"));
-                    if ui.button(format!("{}{keys}", c.label)).clicked() {
-                        chosen = Some(c.id);
-                        close = true;
-                    }
-                }
-            });
-        self.palette = (!close).then_some(text);
-        if let Some(id) = chosen {
-            self.run_command(id);
-        }
     }
 
     pub fn rename_section(&mut self, from: &str, to: &str, cards: &[usize]) {
@@ -454,12 +135,14 @@ impl LythosApp {
         }
         let html = to.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
         let targets: Vec<(usize, usize)> = match self.session.active().and_then(|d| d.text()) {
-            Some(t) => cards.iter().filter_map(|&c| Some((c, crate::cards::naming_tag(t.slides.get(c)?)?.0))).collect(),
+            Some(t) => {
+                cards.iter().filter_map(|&c| Some((c, crate::cards::naming_tag(t.slides.get(c)?)?.0))).collect()
+            }
             None => return,
         };
         for (slide, block) in targets {
             let op = lythos_engine::cmd::block::SetBlockText::at(slide, block, html.clone());
-            self.run_typed(lythos_engine::Command::SetBlockText(op));
+            self.run_typed(op);
         }
         if self.ui.collapsed.remove(from) {
             self.ui.collapsed.insert(to.to_owned());
@@ -468,23 +151,35 @@ impl LythosApp {
 
     pub fn edit_card_tag(&mut self) {
         let Some(d) = self.session.active() else { return };
-        let Some(card) = d.live.shots.get(d.live.cur).map(|s| s.card) else { return };
-        let Some(block) = d
-            .slide(card)
-            .and_then(|sl| crate::cards::naming_tag(sl).map(|(i, _)| i).or_else(|| sl.blocks.iter().position(|b| b.kind() == Kind::Tag)))
-        else {
+        let Some(card) = d.live.current().map(|s| s.card) else {
+            return;
+        };
+        let Some(block) = d.slide(card).and_then(|sl| {
+            crate::cards::naming_tag(sl)
+                .map(|(i, _)| i)
+                .or_else(|| sl.blocks.iter().position(|b| b.kind() == Kind::Tag))
+        }) else {
             return;
         };
         self.begin_edit(card, block, None);
     }
 
     pub fn logic(&mut self, ctx: &egui::Context) {
-        self.stage.pump();
+        let now = Instant::now();
+        self.renderer.pump();
         self.import_pump(ctx);
         self.sync_stage();
-        self.window_focused = ctx.input(|i| i.focused);
-        self.pump_bridge();
-        self.prepare_stage_frame();
+        self.renderer.window_focused = ctx.input(|i| i.focused);
+        self.pump_bridge(ctx);
+        let manipulating = self.interaction.drag.is_some() || self.edit.is_active() || self.scene.camera;
+        let hints = FrameHints {
+            playing: self.ui.playing,
+            manipulating,
+            thumbs_open: self.thumbs.page.is_some(),
+            presenting: self.presenting(),
+            latex_open: self.eq.latex.is_some(),
+        };
+        self.renderer.prepare_frame(self.session.active(), hints, now);
         self.recover_from_crashes();
         self.forward_requests();
         self.advance_thumbs(ctx);
@@ -494,176 +189,16 @@ impl LythosApp {
         self.present_pump(ctx);
         self.export_pump(ctx);
         self.pump_saves(ctx);
-        if self.session.pump_recovery(std::time::Instant::now()) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        if self.session.pump_recovery(now) {
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
         self.bars_pump(ctx);
         self.open_dropped(ctx);
-        if self
-            .editing
-            .as_ref()
-            .is_some_and(|e| matches!(e.phase, EditingPhase::Active) && e.dirty && e.last_input.elapsed() > std::time::Duration::from_secs(1))
-        {
-            self.commit_burst();
-        }
-        // An edit the page never confirmed is finished anyway after a short wait.
-        if self.editing.as_ref().and_then(Editing::ending_since).is_some_and(|t| t.elapsed() > std::time::Duration::from_millis(600)) {
-            self.finish_edit();
-        }
+        self.tick_edit(now);
     }
 
-    /// Start editing a text block in place. `point` (stage pixels) puts the caret where the user
-    /// clicked; without it the caret goes to the end.
-    pub fn begin_edit(&mut self, slide: usize, block: usize, point: Option<(i32, i32)>) {
-        let Some((_, page)) = self.live else { return };
-        if self.edits_locked() {
-            return;
-        }
-        if self.editing.is_some() {
-            if !self.commit_burst() {
-                return;
-            }
-            self.end_edit();
-            self.finish_edit();
-        }
-        let Some(d) = self.session.active() else { return };
-        let Some(slide_id) = d.slide_id(lythos_engine::SlideIndex::new(slide)) else { return };
-        let Some(target) = d.block_id(slide_id, lythos_engine::BlockIndex::new(block)) else { return };
-        let Ok(b) = d.read_block(target) else { return };
-        let kind = b.kind();
-        // Convert SVG labels to editable text before placing the caret.
-        if kind == Kind::Html && b.html.as_deref().and_then(lythos_engine::cmd::labels::convert).is_some() {
-            if self.run("block.convert_labels", serde_json::json!({ "target": { "slide": slide, "block": block } })).is_some() {
-                self.edit_when_drawn = Some((slide, block, point));
-            }
-            return;
-        }
-        if kind == Kind::Tex {
-            self.open_latex(slide, block);
-            return;
-        }
-        if !matches!(kind, Kind::Tag | Kind::Title | Kind::Text | Kind::Html) {
-            self.toast = Some(Toast::info("Equations and pictures are not edited in place. Use the Format pane."));
-            return;
-        }
-        let (name, html) = match kind {
-            Kind::Tag => ("tag", &b.tag),
-            Kind::Title => ("title", &b.title),
-            Kind::Html => ("html", &b.html),
-            _ => ("text", &b.text),
-        };
-        let html = html.clone().unwrap_or_default();
-        if self.present.opts.hold_while_typing {
-            self.auto_hold();
-        }
-        // The caret only shows in a page that has the browser's focus.
-        self.stage.input(page, StageInput::Focus(true));
-        self.edit_id += 1;
-        let msg = StageCommand::BeginEdit { id: self.edit_id, slide, block, kind: name, point };
-        self.stage.send(page, &msg);
-        self.run_typed(lythos_engine::Command::Select(vec![lythos_engine::Target::Block { slide, block }]));
-        self.editing = Some(Editing {
-            target,
-            id: self.edit_id,
-            phase: EditingPhase::Active,
-            sequence: 0,
-            slide,
-            block,
-            kind,
-            committed: html.clone(),
-            html,
-            dirty: false,
-            state: SelState { collapsed: true, ..Default::default() },
-            last_input: std::time::Instant::now(),
-            next: None,
-        });
-    }
-
-    /// Wait for the page’s final input and acknowledgment before switching blocks.
-    pub fn end_edit(&mut self) {
-        let Some((_, page)) = self.live else {
-            self.finish_edit();
-            return;
-        };
-        if self.editing.as_ref().is_some_and(Editing::is_rejected) && !self.commit_burst() {
-            return;
-        }
-        let Some(e) = self.editing.as_mut() else { return };
-        if e.is_ending() {
-            return;
-        }
-        e.phase = EditingPhase::Ending { since: std::time::Instant::now() };
-        self.stage.send(page, &StageCommand::EndEdit { id: e.id });
-    }
-
-    /// Give the engine what was typed since the last burst, as one undo step. The page already
-    /// shows it, so the block being edited is not redrawn.
-    pub fn commit_burst(&mut self) -> bool {
-        let Some(e) = self.editing.as_mut().filter(|e| e.dirty) else { return true };
-        let result = e.commit(&mut self.session, self.live.map(|(uid, _)| uid));
-        if let Err(err) = result {
-            let message = format!("Text is still unsaved. {err}");
-            if !e.is_rejected() || self.errors.last() != Some(&message) {
-                self.errors.push(message.clone());
-            }
-            self.toast = Some(Toast::error(message));
-            e.phase = EditingPhase::Rejected { browser_only: e.is_browser_only() };
-            return false;
-        }
-        true
-    }
-
-    pub fn discard_rejected_draft(&mut self) {
-        if self.editing.as_ref().is_some_and(Editing::is_rejected) {
-            self.editing = None;
-            self.after_edit = None;
-            self.auto_release();
-            self.ime_rect = None;
-            self.reload_stage();
-        }
-    }
-
-    pub(crate) fn finish_edit(&mut self) {
-        if !self.commit_burst() {
-            return;
-        }
-        self.auto_release();
-        self.ime_rect = None;
-        let Some(e) = self.editing.take() else { return };
-        if let Some(next) = e.next {
-            self.begin_edit(e.slide, next, None);
-        } else if let Some(t) = self.after_edit.take() {
-            self.run_typed(lythos_engine::Command::Select(vec![t]));
-        }
-    }
-
-    fn edit_neighbour(&mut self, forward: bool) {
-        let Some(edit) = self.editing.as_mut() else { return };
-        let blocks = self.session.active().and_then(|d| d.slide(edit.slide)).map_or(&[][..], |slide| slide.blocks.as_slice());
-        let editable = |&i: &usize| matches!(blocks[i].kind(), Kind::Tag | Kind::Title | Kind::Text | Kind::Html);
-        edit.next = if forward {
-            (edit.block.saturating_add(1)..blocks.len()).find(editable)
-        } else {
-            (0..edit.block.min(blocks.len())).rev().find(editable)
-        };
-        self.end_edit();
-    }
-
-    fn edit_history(&mut self, redo: bool) {
+    pub(crate) fn edit_history(&mut self, redo: bool) {
         self.run(if redo { "edit.redo" } else { "edit.undo" }, json!({}));
-    }
-
-    /// Copy or cut the selected blocks: onto the app's clipboard and, as marker-prefixed text, the
-    /// system's.
-    pub fn copy_selection(&mut self, ctx: &egui::Context, cut: bool) {
-        if self.session.active().is_none_or(|d| d.selection.targets.is_empty()) {
-            return;
-        }
-        if let Some(out) = self.run(if cut { "edit.cut" } else { "edit.copy" }, json!({}))
-            && let Some(t) = out["text"].as_str()
-        {
-            ctx.copy_text(t.to_owned());
-        }
     }
 
     pub fn paste_text(&mut self, text: &str) {
@@ -676,14 +211,18 @@ impl LythosApp {
 
     /// Paste a picture from the system clipboard as a free picture. False if there is none.
     pub fn paste_picture(&mut self) -> bool {
-        let Some(get) = self.services.clipboard_image.as_mut() else { return false };
+        let Some(get) = self.services.clipboard_image.as_mut() else {
+            return false;
+        };
         let Some(png) = get() else { return false };
         self.insert_picture_bytes(png, "pasted.png".to_owned());
         true
     }
 
     pub fn insert_picture_file(&mut self) {
-        let Some(pick) = self.services.pick_picture.as_mut() else { return };
+        let Some(pick) = self.services.pick_picture.as_mut() else {
+            return;
+        };
         if let Some(p) = pick() {
             self.insert_picture_path(&p);
         }
@@ -693,7 +232,8 @@ impl LythosApp {
         let path = p.to_string_lossy().into_owned();
         match lythos_engine::io::read_file(&path) {
             Ok(bytes) => {
-                let name = p.file_name().map_or_else(|| "picture".to_owned(), |n| n.to_string_lossy().into_owned());
+                let name =
+                    p.file_name().map_or_else(|| "picture".to_owned(), |n| n.to_string_lossy().into_owned());
                 self.insert_picture_bytes(bytes, name);
             }
             Err(e) => self.toast = Some(Toast::error(e)),
@@ -702,7 +242,7 @@ impl LythosApp {
 
     pub fn insert_picture_bytes(&mut self, bytes: Vec<u8>, name: String) {
         if crate::picture::is_large(&bytes) {
-            self.big_picture = Some(crate::picture::Large { bytes, name });
+            self.docs.big_picture = Some(crate::picture::Large { bytes, name });
             return;
         }
         let b64 = lythos_engine::cmd::base64_encode(&bytes);
@@ -724,650 +264,46 @@ impl LythosApp {
     }
 
     pub fn send_stage_input(&mut self, e: StageInput) {
-        if let Some((_, page)) = self.live {
-            self.stage.input(page, e);
-        }
+        self.renderer.input(e);
     }
 
     pub fn send_stage_message(&mut self, msg: &StageCommand<'_>) {
-        if let Some((_, page)) = self.live {
-            self.stage.send(page, msg);
-        }
+        self.renderer.send(msg);
     }
 
     pub fn toggle_list(&mut self, ordered: bool) {
-        if self.editing.is_some() {
+        if self.edit.is_active() {
             self.edit_exec(if ordered { "numbering" } else { "bullets" });
             return;
         }
-        let Some(t) = self.selected_block().filter(|t| t.kind == Kind::Text) else { return };
-        let Some(text) = self.session.block(t.slide, t.block).and_then(|b| b.text.as_deref()) else { return };
+        let Some(t) = self.selected_block().filter(|t| t.kind == Kind::Text) else {
+            return;
+        };
+        let Some(text) = self.session.block(t.slide, t.block).and_then(|b| b.text.as_deref()) else {
+            return;
+        };
         let html = lythos_model::html::toggle_list(text, ordered);
         let op = lythos_engine::cmd::block::SetBlockText::at(t.slide, t.block, html);
-        self.run_typed(lythos_engine::Command::SetBlockText(op));
+        self.run_typed(op);
     }
 
     pub fn edit_exec(&mut self, cmd: &str) {
-        let (Some((_, page)), Some(_)) = (self.live, self.editing.as_ref()) else { return };
-        if !self.commit_burst() {
+        if self.renderer.live.is_none() || !self.edit.is_active() || !self.commit_burst() {
             return;
         }
-        self.stage.send(page, &StageCommand::Exec { cmd, value: None });
+        self.renderer.send(&StageCommand::Exec { cmd, value: None });
     }
 
     /// Colour the selection of the block being edited; "" gives it back its own colour.
     pub fn edit_colour(&mut self, value: &str) {
-        let (Some((_, page)), Some(_)) = (self.live, self.editing.as_ref()) else { return };
-        if !self.commit_burst() {
+        if self.renderer.live.is_none() || !self.edit.is_active() || !self.commit_burst() {
             return;
         }
-        self.stage.send(page, &StageCommand::Exec { cmd: "colour", value: Some(value) });
-    }
-
-    pub(crate) fn stash_thumbs(&mut self) {
-        let Some(uid) = self.thumbs.doc else { return };
-        if !self.thumbs.images.is_empty() && self.session.document(uid).is_some() {
-            self.session.thumbs.insert(uid, self.thumbs.export());
-        }
-    }
-
-    fn pump_bridge(&mut self) {
-        for (page, raw) in self.stage.drain() {
-            let Some(msg) = bridge::parse(&raw) else {
-                self.dropped_messages += 1;
-                continue;
-            };
-            let live = self.live.filter(|(_, p)| *p == page).map(|(uid, _)| uid);
-            let thumb = self.thumbs.page == Some(page);
-            // Background pages can finish renders and report errors, but cannot drive the editor.
-            let Some(uid) = live else {
-                match msg {
-                    PageMsg::Ready { .. } if thumb => self.thumbs.page_ready = true,
-                    PageMsg::Ready { shots, .. } => self.export_ready(page, &shots),
-                    PageMsg::Settled { id, .. } if thumb => self.thumbs.on_settled(id, self.stage.as_ref()),
-                    PageMsg::Settled { id, texts } => self.export_settled(page, id, texts),
-                    PageMsg::Error(message) => {
-                        self.export_error(page, &message);
-                        self.errors.push(message);
-                    }
-                    PageMsg::NoGl => self.export_error(page, "WebGL is unavailable"),
-                    _ => {}
-                }
-                continue;
-            };
-            // A reopened block can receive late messages from its previous edit.
-            if let Some(id) = raw.get("editId").and_then(Value::as_u64)
-                && !self.editing.as_ref().is_some_and(|e| e.id == id)
-            {
-                continue;
-            }
-            match msg {
-                PageMsg::Ready { shots, level, groups, labels, fonts } => {
-                    self.scene.cancel_frame();
-                    self.page_fonts = fonts;
-                    let count = shots.len();
-                    self.session.stage_ready(uid, shots, level, groups);
-                    self.reloading_since = None;
-                    if let Some((shot, t)) = self.restore_to.take() {
-                        self.stage.send(page, &StageCommand::Goto { shot, travel: false, time: Some(t) });
-                    }
-                    for r in std::mem::take(&mut self.queued_moves) {
-                        self.send_move(page, r);
-                    }
-                    self.session.stage_labels(uid, labels);
-                    self.auto_release();
-                    self.start_thumbs(uid, count);
-                }
-                PageMsg::NoGl => self.no_webgl = true,
-                PageMsg::Strings(list) => self.session.stage_strings(uid, list),
-                PageMsg::Rects(r) => self.session.stage_rects(uid, r),
-                PageMsg::Time { shot, t, phase, travelling } => self.session.stage_time(uid, shot, t, phase, travelling),
-                PageMsg::Nav { shot } => {
-                    self.scene.cancel_frame();
-                    if self.commit_burst() {
-                        self.session.stage_nav(uid, shot);
-                        self.end_edit();
-                    } else if let Some(d) = self.session.document(uid) {
-                        self.stage.send(page, &StageCommand::Goto { shot: d.selection.shot, travel: false, time: None });
-                    }
-                }
-                PageMsg::TextLimit { slide, block } => self.text_input(slide, block, raw["sequence"].as_u64(), None),
-                PageMsg::TextInput { slide, block, html } => self.text_input(slide, block, raw["sequence"].as_u64(), Some(html)),
-                PageMsg::SelState(st) => {
-                    if let Some(e) = self.editing.as_mut() {
-                        e.state = st;
-                    }
-                }
-                PageMsg::Clip { text, .. } => self.pending_clip = Some(text),
-                PageMsg::Fullscreen { on } => self.present.want_fullscreen = Some(on),
-                PageMsg::TexResult(r) => self.on_tex_result(r),
-                PageMsg::CamSampled(s) => self.on_cam_sampled(s),
-                PageMsg::CamState { pos, target, fov } => self.on_cam_state(pos, target, fov),
-                PageMsg::CamFramed { id, spheres } => self.on_cam_framed(id, spheres),
-                PageMsg::LabelPicked(l) => self.on_label_picked(l),
-                PageMsg::EditDollar { tex, back } => self.on_dollar(tex, back),
-                PageMsg::EditCommit => self.end_edit(),
-                PageMsg::EditEnded if self.editing.as_ref().is_some_and(Editing::is_ending) => self.finish_edit(),
-                PageMsg::EditNeighbour { forward } => self.edit_neighbour(forward),
-                PageMsg::EditFail(why) => {
-                    if self.commit_burst() {
-                        self.editing = None;
-                    }
-                    self.toast = Some(Toast::error(format!("This block cannot be edited in place: {why}")));
-                }
-                PageMsg::Error(m) => {
-                    self.session.stage_error(uid, m.clone());
-                    self.errors.push(m);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// Over-limit drafts stay in the browser but still advance the input sequence.
-    fn text_input(&mut self, slide: usize, block: usize, sequence: Option<u64>, html: Option<String>) {
-        let Some(e) = self.editing.as_mut().filter(|e| e.slide == slide && e.block == block) else { return };
-        if let Some(seq) = sequence {
-            if seq <= e.sequence {
-                return;
-            }
-            e.sequence = seq;
-        }
-        let Some(html) = html else {
-            e.phase = EditingPhase::Rejected { browser_only: true };
-            e.dirty = true;
-            self.commit_burst();
-            return;
-        };
-        e.html = html;
-        e.dirty = e.html != e.committed;
-        e.last_input = std::time::Instant::now();
-        if e.html.len() > lythos_engine::cmd::block::MAX_BLOCK_HTML {
-            e.phase = EditingPhase::Rejected { browser_only: false };
-            self.toast = Some(Toast::error("This block exceeds 256 KiB. Shorten or copy the text before leaving."));
-        } else if e.is_rejected() {
-            e.phase = EditingPhase::Active;
-        }
-    }
-
-    fn start_thumbs(&mut self, uid: u64, count: usize) {
-        if count == 0 {
-            return;
-        }
-        if let Some(old) = self.thumbs.page.take() {
-            self.stage.close(old);
-            self.thumbs.page_ready = false;
-        }
-        if self.thumbs.doc == Some(uid) {
-            self.thumbs_follow();
-            self.thumbs.resize(count);
-            let stale: Vec<usize> = match self.session.document(uid) {
-                Some(d) => {
-                    let base = lythos_engine::thumbs::base_hash(d);
-                    (0..count).filter(|&i| self.thumbs.fingerprint_of(i) != Some(lythos_engine::thumbs::fingerprint_with(base, d, i))).collect()
-                }
-                None => Vec::new(),
-            };
-            self.thumbs.mark_stale(stale);
-            return;
-        }
-        self.thumbs.start(count, self.session.document(uid).map_or(0, |d| d.live.cur));
-        self.thumbs.doc = Some(uid);
-        self.thumbs_follow();
-        self.seed_thumbs = Some((uid, count));
-    }
-
-    pub(crate) fn thumbs_follow(&mut self) {
-        let Some(d) = self.session.active().filter(|d| self.thumbs.doc == Some(d.uid)) else { return };
-        let keys: Vec<String> = d.live.shots.iter().map(|s| s.key.clone()).collect();
-        self.thumbs.follow(&keys);
-    }
-
-    pub(crate) fn new_slide(&mut self, layout: &str) {
-        if !self.commit_drafts() {
-            return;
-        }
-        self.end_edit();
-        self.run("shot.new", serde_json::json!({ "base": "$empty", "layout": layout }));
-        self.thumbs_follow();
-    }
-
-    fn seed_thumbs_now(&mut self, ctx: &egui::Context) {
-        let Some((uid, count)) = self.seed_thumbs.take() else { return };
-        let Some(d) = self.session.document(uid) else { return };
-        let stored = self.session.thumbnails(d.uid);
-        let base = lythos_engine::thumbs::base_hash(d);
-        for (i, fp, jpg) in stored {
-            if i < count && fp == lythos_engine::thumbs::fingerprint_with(base, d, i) {
-                self.thumbs.seed(ctx, i, fp, jpg);
-            }
-        }
-    }
-
-    fn open_thumb_page(&mut self) {
-        let Some((uid, _)) = self.live else { return };
-        let Some(d) = self.session.document(uid) else { return };
-        let size = StageSize { scale: lythos_engine::thumbs::RENDER_SCALE, ..crate::app::stage_size(d) };
-        match self.stage.open(uid, d.archive(), PageRole::Thumb, size) {
-            Ok(page) => {
-                self.thumbs.page = Some(page);
-                self.thumbs.page_ready = false;
-                // A new page must not take the keyboard from the one being edited.
-                if self.editing.is_some()
-                    && let Some((_, live)) = self.live
-                {
-                    self.stage.input(live, StageInput::Focus(true));
-                }
-            }
-            Err(e) => self.errors.push(e),
-        }
-    }
-
-    fn show_stored_thumbs(&mut self, ctx: &egui::Context) {
-        let Some(d) = self.session.active() else { return };
-        let uid = d.uid;
-        if self.thumbs.doc == Some(uid) {
-            return;
-        }
-        let stored = self.session.thumbnails(d.uid);
-        let Some(count) = stored.iter().map(|(i, _, _)| i + 1).max() else { return };
-        self.thumbs.start(count, 0);
-        self.thumbs.doc = Some(uid);
-        for (i, fp, jpg) in stored {
-            self.thumbs.seed(ctx, i, fp, jpg);
-        }
-        self.thumbs.hold();
-    }
-
-    fn advance_thumbs(&mut self, ctx: &egui::Context) {
-        self.show_stored_thumbs(ctx);
-        self.seed_thumbs_now(ctx);
-        if let Some(delay) = self.thumbs.delay(std::time::Instant::now()) {
-            ctx.request_repaint_after(delay);
-            return;
-        }
-        if self.thumbs.page.is_none() {
-            // Close the thumbnail page when idle to free its renderer.
-            if self.live.is_some() && !self.thumbs.images.is_empty() && self.thumbs.wants_page() {
-                self.open_thumb_page();
-            }
-            return;
-        }
-        let Some(d) = self.session.active() else { return };
-        let info = |i: usize| (d.live.shots.get(i).map_or(7.0, |s| s.poster), lythos_engine::thumbs::fingerprint(d, i));
-        if self.thumbs.advance(ctx, self.stage.as_mut(), &info) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(30));
-        } else if let Some(page) = self.thumbs.page.take() {
-            self.stage.close(page);
-            self.thumbs.page_ready = false;
-        }
-    }
-
-    /// All requests drained together describe the same committed archive.
-    fn publish_stage(&mut self) -> bool {
-        match self.session.synced_doc() {
-            Ok(d) => {
-                self.stage.update(d.uid, d.archive());
-                true
-            }
-            Err(e) => {
-                self.toast = Some(Toast::error(format!("Cannot reload the stage. {e}")));
-                false
-            }
-        }
-    }
-
-    fn block_changed(&mut self, slide: usize, block: Option<usize>) {
-        let Some(d) = self.session.active() else { return };
-        self.thumbs.mark_stale(d.live.shots.iter().enumerate().filter_map(|(i, s)| (s.card == slide).then_some(i)));
-
-        // The live page already shows the draft. Redrawing it would move the caret.
-        let editing = self.editing.as_ref().is_some_and(|e| e.slide == slide && Some(e.block) == block);
-        let msg = d.slide(slide).filter(|_| d.has_runtime()).and_then(|card| match block {
-            Some(i) => card.blocks.get(i).map(|data| StageCommand::SetBlock { slide, block: i, data }),
-            None => Some(StageCommand::SetCard { slide, data: card }),
-        });
-        if let Some(msg) = msg {
-            if !editing && let Some((_, page)) = self.live {
-                self.stage.send(page, &msg);
-            }
-            if let Some(page) = self.thumbs.page {
-                self.stage.send(page, &msg);
-            }
-        } else if !editing {
-            self.reload_pages();
-        }
-    }
-
-    fn stage_changed(&mut self) {
-        let Some(d) = self.session.active() else { return };
-        let msg = StageCommand::SetStage { stage: d.stage() };
-        for page in self.live.iter().map(|(_, page)| *page).chain(self.thumbs.page) {
-            self.stage.send(page, &msg);
-        }
-        // A deck-wide setting such as the palette can change every thumbnail.
-        let base = lythos_engine::thumbs::base_hash(d);
-        let mut stale = vec![d.live.cur];
-        stale.extend(
-            (0..d.live.shots.len())
-                .filter(|&i| self.thumbs.fingerprint_of(i).is_some_and(|f| f != lythos_engine::thumbs::fingerprint_with(base, d, i))),
-        );
-        self.thumbs.mark_stale(stale);
-    }
-
-    fn reload_pages(&mut self) {
-        self.scene.cancel_frame();
-        let Some(d) = self.session.active() else { return };
-        let size = stage_size(d);
-        let now = std::time::Instant::now();
-        self.scene.rebuilding = Some(now);
-        self.reloading_since = Some(now);
-        self.auto_hold();
-        if let Some((_, page)) = self.live {
-            self.stage.resize(page, size);
-            self.stage.reload(page);
-        }
-        if let Some(page) = self.thumbs.page {
-            self.stage.resize(page, StageSize { scale: lythos_engine::thumbs::RENDER_SCALE, ..size });
-            self.stage.reload(page);
-        }
-        self.thumbs.page_ready = false;
-    }
-
-    fn forward_requests(&mut self) {
-        let Some((_, page)) = self.live else {
-            let _ = self.session.take_requests();
-            return;
-        };
-        let requests = self.session.take_requests();
-        if !requests.is_empty() {
-            self.page_busy();
-        }
-        let mut published = false;
-        let mut reloaded = false;
-        for r in requests {
-            if matches!(r, Request::Reload | Request::Stage | Request::Block { .. } | Request::Card { .. }) {
-                if reloaded || (!published && !self.publish_stage()) {
-                    continue;
-                }
-                published = true;
-            }
-            match r {
-                Request::Block { slide, block } => self.block_changed(slide, Some(block)),
-                Request::Card { slide } => self.block_changed(slide, None),
-                Request::Reload => {
-                    self.reload_pages();
-                    reloaded = true;
-                }
-                Request::Stage => self.stage_changed(),
-                Request::Goto { .. } | Request::Time { .. } | Request::Key(_) => {
-                    // A page drops movement messages while reloading.
-                    if self.reloading_since.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(20)) {
-                        self.queued_moves.push(r);
-                    } else {
-                        self.send_move(page, r);
-                    }
-                }
-            }
-        }
-        if self.reloading_since.is_none()
-            && let Some((slide, block, point)) = self.edit_when_drawn.take()
-        {
-            self.begin_edit(slide, block, point);
-        }
-    }
-
-    fn press_named_key(&mut self, name: &str) {
-        let key = match name {
-            "Right" => StageKey::Right,
-            "Left" => StageKey::Left,
-            "Home" => StageKey::Home,
-            "End" => StageKey::End,
-            "Space" => StageKey::Space,
-            "Enter" => StageKey::Enter,
-            "PageDown" => StageKey::PageDown,
-            "PageUp" => StageKey::PageUp,
-            _ => return,
-        };
-        self.press_stage_key(key);
-    }
-
-    fn send_move(&mut self, page: PageId, r: Request) {
-        match r {
-            Request::Goto { shot, travel } => self.stage.send(page, &StageCommand::Goto { shot, travel, time: Some(0.) }),
-            Request::Time { t } => self.stage.send(page, &StageCommand::Time(t)),
-            Request::Key(name) => self.press_named_key(name),
-            _ => {}
-        }
-    }
-
-    fn sync_stage(&mut self) {
-        let active = self.session.active().map(|d| d.uid);
-        if self.live.map(|(uid, _)| uid) == active {
-            return;
-        }
-        if let Some((uid, page)) = self.live.take() {
-            self.keep_thumbnails(uid);
-            self.switch_code(uid, active);
-            self.stage.close(page);
-            self.tex = None;
-        }
-        if let Some(page) = self.thumbs.page.take() {
-            self.stage.close(page);
-        }
-        let gap = self.thumbs.gap;
-        self.thumbs = Thumbs::default();
-        self.thumbs.gap = gap;
-        self.hover = None;
-        self.editing = None;
-        self.forget_half_done_work();
-        let Some(d) = self.session.active() else { return };
-        let uid = d.uid;
-        let size = stage_size(d);
-        match self.stage.open(uid, d.archive(), PageRole::Live, size) {
-            Ok(page) => self.live = Some((uid, page)),
-            Err(e) => {
-                self.errors.push(e.clone());
-                self.toast = Some(Toast::error(format!("The stage could not start: {e}")));
-            }
-        }
-    }
-
-    /// Pending gestures and edits belong to the outgoing deck.
-    fn forget_half_done_work(&mut self) {
-        self.eq = Default::default();
-        self.scene.reset_for_deck();
-        self.drag = None;
-        self.after_edit = None;
-        self.restore_to = None;
-        self.reloading_since = None;
-        self.queued_moves.clear();
-        self.saves.deferred = None;
-        self.big_picture = None;
-        self.no_webgl = false;
-        self.page_fonts.clear();
-        self.ui.pane_hidden = true;
-        self.ui.picks.clear();
-        self.ui.pick_anchor = None;
-        self.ui.pane_focus = false;
-        self.ui.section_edit = None;
-        self.seed_thumbs = None;
-        self.edit_when_drawn = None;
-        self.press_replay = None;
-        self.edit_press = false;
-        self.press_prev = None;
-        self.last_click = None;
-    }
-
-    fn keep_thumbnails(&mut self, uid: u64) {
-        if self.thumbs.doc != Some(uid) || self.thumbs.done() == 0 {
-            return;
-        }
-        self.stash_thumbs();
-    }
-
-    pub fn shutdown_stage(&mut self) {
-        if let Some((_, page)) = self.live.take() {
-            self.stage.close(page);
-        }
-        if let Some(page) = self.thumbs.page.take() {
-            self.stage.close(page);
-        }
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(400);
-        while std::time::Instant::now() < until {
-            self.stage.pump();
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-
-    /// The displayed live frame as owned BGRA pixels, for automation and the self-test.
-    pub fn capture_stage(&self) -> Option<(u32, u32, Vec<u8>)> {
-        let (_, page) = self.live?;
-        let mut out = None;
-        self.stage.with_frame(page, &mut |f| out = Some((f.w, f.h, f.bgra.to_vec())));
-        out
-    }
-
-    pub fn press_stage_key(&mut self, key: StageKey) {
-        self.page_busy();
-        if let Some((_, page)) = self.live {
-            self.stage.input(page, StageInput::Key { key, down: true, mods: KeyMods::default() });
-            self.stage.input(page, StageInput::Key { key, down: false, mods: KeyMods::default() });
-        }
+        self.renderer.send(&StageCommand::Exec { cmd: "colour", value: Some(value) });
     }
 
     pub(crate) fn has_unsaved_draft(&self) -> bool {
-        self.editing.as_ref().is_some_and(|e| e.dirty) || self.eq.has_draft()
-    }
-
-    pub fn window_title(&self) -> String {
-        match self.session.active() {
-            Some(d) if d.is_dirty() || self.has_unsaved_draft() => format!("{} — Edited", d.title()),
-            Some(d) => d.title(),
-            None => crate::flavor::app_name().to_owned(),
-        }
-    }
-
-    pub fn open_path(&mut self, p: &std::path::Path) {
-        let lower = p.to_string_lossy().to_ascii_lowercase();
-        if [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|e| lower.ends_with(e)) && self.session.active().is_some() {
-            self.insert_picture_path(p);
-        } else {
-            self.run("file.open", json!({ "path": p }));
-        }
-    }
-
-    pub fn open_recent(&mut self, path: &str) -> bool {
-        if let Some(d) = self.session.documents().iter().position(|d| d.path.as_deref() == Some(path)) {
-            if !self.commit_drafts() {
-                return false;
-            }
-            self.session.set_active(d);
-            return true;
-        }
-        if self.run("file.open", json!({ "path": path })).is_some() {
-            return true;
-        }
-        if !std::path::Path::new(path).exists() {
-            self.session.recent.remove(path);
-        }
-        false
-    }
-
-    pub fn run_command(&mut self, id: &str) {
-        match id {
-            "file.save" => {
-                self.request_save(false);
-            }
-            "file.save_as" => {
-                self.request_save(true);
-            }
-            "file.open" => self.open_with_picker(),
-            "insert.equation" => self.insert_equation(),
-            _ => {
-                self.run(id, json!({}));
-            }
-        }
-    }
-
-    pub fn add_font_file(&mut self) {
-        let Some(pick) = self.services.pick_font.as_mut() else { return };
-        if let Some(p) = pick() {
-            self.run("font.add", json!({ "from": p }));
-        }
-    }
-
-    pub fn open_with_picker(&mut self) {
-        let Some(pick) = self.services.pick_open.as_mut() else { return };
-        if let Some(p) = pick() {
-            self.run("file.open", json!({ "path": p }));
-        }
-    }
-
-    pub fn global_shortcuts(&mut self, ctx: &egui::Context) {
-        use egui::{Key, Modifiers as M};
-        if self.dialog.is_some() || self.save_error.is_some() {
-            return;
-        }
-        if self.palette.is_some() {
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.palette = None;
-            }
-            return;
-        }
-        let pressed = |ctx: &egui::Context, m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        // Saving waits for focused pane fields to commit on blur.
-        if let Some((as_new, frames)) = self.saves.deferred.take() {
-            if frames == 0 {
-                self.request_save(as_new);
-            } else {
-                self.saves.deferred = Some((as_new, frames - 1));
-                ctx.request_repaint();
-            }
-        }
-        if pressed(ctx, M::COMMAND, Key::Slash) {
-            self.palette = if self.palette.is_some() { None } else { Some(String::new()) };
-        }
-        let want = if pressed(ctx, M::COMMAND | M::SHIFT, Key::S) {
-            Some(true)
-        } else if pressed(ctx, M::COMMAND, Key::S) {
-            Some(false)
-        } else {
-            None
-        };
-        if let Some(as_new) = want {
-            if let Some(id) = ctx.memory(|m| m.focused()) {
-                // LaTeX commits through the typesetter, independently of focus.
-                if id != crate::equation::latex_source_id() {
-                    ctx.memory_mut(|m| m.surrender_focus(id));
-                }
-                self.saves.deferred = Some((as_new, 2));
-                ctx.request_repaint();
-            } else {
-                self.request_save(as_new);
-            }
-        } else if pressed(ctx, M::COMMAND, Key::N) {
-            self.run("file.new", json!({ "template": "blank" }));
-        } else if pressed(ctx, M::COMMAND, Key::O) {
-            self.open_with_picker();
-        }
-        // Undo and redo belong to the text being typed while there is some; the page keeps its own.
-        let typing = self.editing.is_some() || ctx.egui_wants_keyboard_input();
-        let selected = self.session.active().is_none_or(|d| !d.selection.targets.is_empty());
-        if !typing && !selected && !self.presenting() && !self.scene.camera && !self.list_has_keys(ctx) {
-            if pressed(ctx, M::NONE, Key::ArrowRight) || pressed(ctx, M::NONE, Key::ArrowDown) {
-                self.step_slide(1);
-            } else if pressed(ctx, M::NONE, Key::ArrowLeft) || pressed(ctx, M::NONE, Key::ArrowUp) {
-                self.step_slide(-1);
-            }
-        }
-        if !typing {
-            if pressed(ctx, M::COMMAND | M::SHIFT, Key::Z) || pressed(ctx, M::COMMAND, Key::Y) {
-                self.run_typed(lythos_engine::Command::Action(lythos_engine::Action::Redo));
-            } else if pressed(ctx, M::COMMAND, Key::Z) {
-                self.run_typed(lythos_engine::Command::Action(lythos_engine::Action::Undo));
-            }
-        }
+        self.edit.has_unsaved_draft() || self.eq.has_draft() || self.ui.code.is_dirty()
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, rs: Option<&RenderState>) {
@@ -1383,52 +319,35 @@ impl LythosApp {
                 _ => crate::theme::Brightness::Light,
             };
         }
-        let tokens = if self.ui.brightness == crate::theme::Brightness::Dark { crate::theme::Tokens::dark() } else { crate::theme::Tokens::light() };
+        let tokens = crate::theme::Tokens::for_brightness(self.ui.brightness);
         crate::theme::apply(&ctx, &tokens);
         self.present_keys(&ctx);
         self.global_shortcuts(&ctx);
         if let Some(rs) = rs {
-            self.upload_stage(rs);
+            self.renderer.upload_frame(rs);
             self.snap_hold(rs);
         }
         // The immediate viewport draws now. Bind this tick's selected texture
         // first, since the previous one may already contain a later paint.
         self.audience_window(&ctx);
-        if let Some(text) = self.pending_clip.take() {
-            ctx.copy_text(text);
-        }
         crate::chrome::draw(self, ui);
         crate::toast::show(&mut self.toast, &ctx);
         self.dialogs(&ctx);
-    }
-
-    fn upload_stage(&mut self, rs: &RenderState) {
-        let Some((_, page)) = self.live else { return };
-        if let Some(shared) = self.stage.gpu_frame(page) {
-            StageTexture::adopt(&mut self.tex, rs, shared);
-            return;
+        if let Some(text) = self.edit.pending_clip.take() {
+            ctx.copy_text(text);
         }
-        let dirty = self.stage.take_dirty(page);
-        let tex = &mut self.tex;
-        self.stage.with_frame(page, &mut |f| {
-            let fresh = StageTexture::ensure(tex, rs, f.w, f.h);
-            let Some(t) = tex.as_mut() else { return };
-            let rect = if fresh { Some([0, 0, f.w, f.h]) } else { dirty };
-            if let Some(rect) = rect {
-                t.write(rs, f.bgra, rect);
-                t.generation = f.generation;
-            }
-        });
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.recovery_dialog(ctx);
         self.command_search(ctx);
-        if let Some(big) = self.big_picture.clone() {
+        if let Some(big) = self.docs.big_picture.clone() {
             let mut choice = None;
-            egui::Window::new("Large picture").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(
-                ctx,
-                |ui| {
+            egui::Window::new("Large picture")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
                     ui.set_max_width(420.0);
                     ui.label(format!("{} is {}.", big.name, big.describe()));
                     ui.add_space(8.0);
@@ -1443,35 +362,38 @@ impl LythosApp {
                             choice = Some("cancel");
                         }
                     });
-                },
-            );
+                });
             match choice {
                 Some("shrink") => {
-                    self.big_picture = None;
+                    self.docs.big_picture = None;
                     match crate::picture::downscale(&big.bytes) {
                         Some(jpg) => {
                             let stem = big.name.rsplit_once('.').map_or(big.name.as_str(), |(a, _)| a).to_owned();
                             self.run("insert.picture", json!({ "base64": lythos_engine::cmd::base64_encode(&jpg), "name": format!("{stem}.jpg") }));
                         }
                         None => {
-                            self.toast = Some(Toast::error("This kind of picture cannot be shrunk here. Insert it as it is, or shrink it first."))
+                            self.toast = Some(Toast::error(
+                                "This kind of picture cannot be shrunk here. Insert it as it is, or shrink it first.",
+                            ))
                         }
                     }
                 }
                 Some("asis") => {
-                    self.big_picture = None;
+                    self.docs.big_picture = None;
                     self.run("insert.picture", json!({ "base64": lythos_engine::cmd::base64_encode(&big.bytes), "name": big.name, "as_is": true }));
                 }
-                Some(_) => self.big_picture = None,
+                Some(_) => self.docs.big_picture = None,
                 None => {}
             }
         }
-        if let Some(msg) = self.save_error.clone() {
-            let changed_on_disk = self.saves.conflict.is_some_and(|uid| self.session.active().is_some_and(|d| d.uid == uid));
+        if let Some(msg) = self.docs.save_error.clone() {
+            let changed_on_disk = self.docs.is_conflict_for(&self.session);
             let mut then = 0;
-            egui::Window::new("Could not save").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(
-                ctx,
-                |ui| {
+            egui::Window::new("Could not save")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
                     ui.set_max_width(420.0);
                     ui.label(msg);
                     ui.add_space(8.0);
@@ -1485,518 +407,28 @@ impl LythosApp {
                             }
                         }
                         if ui.button(if changed_on_disk { "Cancel" } else { "OK" }).clicked() {
-                            self.save_error = None;
+                            self.docs.save_error = None;
                         }
                     });
-                },
-            );
+                });
             match then {
                 1 => {
-                    self.save_error = None;
+                    self.docs.save_error = None;
                     self.request_save(true);
                 }
                 2 => {
-                    self.save_error = None;
-                    self.schedule_save(false, true);
+                    self.docs.save_error = None;
+                    self.confirm_overwrite();
                 }
                 _ => {}
             }
         }
-        if self.dialog != Some(Dialog::Quit) {
-            return;
-        }
-        let name = self.session.documents().iter().find(|d| d.is_dirty()).map(|d| d.title()).unwrap_or_default();
-        let mut choice = None;
-        egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(
-            ctx,
-            |ui| {
-                ui.label(format!("{name} has changes that are not saved."));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
-                        choice = Some("save");
-                    }
-                    if ui.button("Don't save").clicked() {
-                        choice = Some("discard");
-                    }
-                    if ui.button("Cancel").clicked() {
-                        choice = Some("cancel");
-                    }
-                });
-            },
-        );
-        match choice {
-            Some("save") => self.save_before_quit(),
-            Some("discard") => {
-                self.session.discard_recovery();
-                self.quit_confirmed = true;
-                self.dialog = None;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            Some("cancel") => self.dialog = None,
-            _ => {}
-        }
+        self.unsaved_dialog(ctx);
     }
 
-    pub(crate) fn forward_input(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, size: StageSize) {
-        let Some((uid, page)) = self.live else { return };
-        if self.edits_locked() {
-            self.play_input(ui, rect, response, size, page);
-            return;
-        }
-        if self.editing.is_some() {
-            self.edit_input(ui, rect, size);
-            return;
-        }
-        let to_stage = |p: egui::Pos2| -> (f64, f64) {
-            (f64::from((p.x - rect.min.x) / rect.width() * size.w as f32), f64::from((p.y - rect.min.y) / rect.height() * size.h as f32))
-        };
-        let rects = self.session.document(uid).map(|d| d.live.rects.clone()).unwrap_or_default();
-        let selected = self.session.active().is_some_and(|d| !d.selection.targets.is_empty());
-
-        if self.scene_input(ui, rect, response, size) {
-            return;
-        }
-        if self.double_press_edit(ui, rect, response, &to_stage, &rects) {
-            return;
-        }
-        let dims = size.dimensions();
-        let handle_radius = f64::from(7.0 / (rect.width() / size.w as f32));
-        if self.drag_input(ui, response, &to_stage, dims, handle_radius) {
-            return;
-        }
-        if let (Some((r, handles)), Some(p)) = (self.selection_handles(), response.hover_pos()) {
-            let (x, y) = to_stage(p);
-            if let Some(h) = crate::gesture::hit_handle(r, handles, x, y, handle_radius) {
-                use crate::gesture::Handle as H;
-                ui.ctx().set_cursor_icon(match h {
-                    H::Left | H::Right => egui::CursorIcon::ResizeHorizontal,
-                    H::TopLeft | H::BottomRight => egui::CursorIcon::ResizeNwSe,
-                    _ => egui::CursorIcon::ResizeNeSw,
-                });
-            }
-        }
-
-        self.hover = None;
-        if let Some(p) = response.hover_pos() {
-            let (x, y) = to_stage(p);
-            self.hover = Some(bridge::hit_test(&rects, x, y));
-            let (xi, yi) = (x.round() as i32, y.round() as i32);
-            if self.pointer != Some((xi, yi)) {
-                self.pointer = Some((xi, yi));
-                self.stage.input(page, StageInput::PointerMove { x: xi, y: yi, left_down: false });
-            }
-            if matches!(self.hover, Some(Hit::Element(_) | Hit::Control(_))) {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-        } else if self.pointer.take().is_some() {
-            self.stage.input(page, StageInput::PointerLeave);
-        }
-
-        // The second press already opened the equation. The new dock may
-        // have moved the stage under the pointer before the button came up.
-        if self.eq.swallow_click && !ui.input(|i| i.pointer.primary_down()) {
-            self.eq.swallow_click = false;
-            return;
-        }
-        if response.double_clicked()
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            let (x, y) = to_stage(p);
-            if let Hit::Element(lythos_engine::Target::Block { slide, block }) = bridge::hit_test(&rects, x, y) {
-                self.begin_edit(slide, block, Some((x.round() as i32, y.round() as i32)));
-                return;
-            }
-        }
-        if response.clicked() && self.eq.latex.is_some() {
-            self.close_latex();
-        }
-        if response.clicked()
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            let (x, y) = to_stage(p);
-            match bridge::hit_test(&rects, x, y) {
-                // Ignore the deck’s navigation buttons while editing.
-                Hit::Control(_) => {}
-                Hit::Element(t) => {
-                    let additive = ui.input(|i| i.modifiers.shift);
-                    let mut targets =
-                        if additive { self.session.active().map(|d| d.selection.targets.clone()).unwrap_or_default() } else { Vec::new() };
-                    if let Some(i) = targets.iter().position(|e| *e == t) {
-                        targets.remove(i);
-                    } else {
-                        targets.push(t);
-                    }
-                    self.run_typed(lythos_engine::Command::Select(targets));
-                }
-                Hit::Scene if selected => {
-                    self.run_typed(lythos_engine::Command::Action(lythos_engine::Action::Deselect));
-                }
-                Hit::Scene => {}
-            }
-        }
-        if response.hovered() {
-            let d = ui.input(|i| i.smooth_scroll_delta);
-            if d != egui::Vec2::ZERO
-                && let Some(p) = response.hover_pos()
-            {
-                let (x, y) = to_stage(p);
-                self.stage.input(page, StageInput::Wheel { x: x.round() as i32, y: y.round() as i32, dx: d.x as i32, dy: d.y as i32 });
-            }
-        }
-        if crate::framework::widget_has_keyboard(ui.ctx()) {
-            return;
-        }
-        if self.present.hold {
-            return;
-        }
-        self.stage_shortcuts(ui, selected);
-        self.stage_keys(ui, page, selected, dims);
+    pub fn edits_locked(&self) -> bool {
+        self.present.show.as_ref().is_some_and(|s| s.fullscreen)
     }
-}
-
-impl LythosApp {
-    /// Start on the second press so the user can drag to extend the selection.
-    fn double_press_edit(
-        &mut self,
-        ui: &egui::Ui,
-        rect: egui::Rect,
-        response: &egui::Response,
-        to_stage: &dyn Fn(egui::Pos2) -> (f64, f64),
-        rects: &lythos_engine::Rects,
-    ) -> bool {
-        if self.drag.is_some() || !response.hovered() || !ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary)) {
-            return false;
-        }
-        let Some(p) = ui.input(|i| i.pointer.press_origin()).filter(|p| rect.contains(*p)) else { return false };
-        let (x, y) = to_stage(p);
-        let now = std::time::Instant::now();
-        let prev = self.press_prev.replace((now, x as f32, y as f32));
-        let double =
-            prev.is_some_and(|(t, px, py)| now.duration_since(t).as_millis() < 450 && (px - x as f32).abs() < 6.0 && (py - y as f32).abs() < 6.0);
-        if !double {
-            return false;
-        }
-        let Hit::Element(lythos_engine::Target::Block { slide, block }) = bridge::hit_test(rects, x, y) else { return false };
-        self.press_prev = None;
-        let (xi, yi) = (x.round() as i32, y.round() as i32);
-        self.begin_edit(slide, block, Some((xi, yi)));
-        if self.editing.is_some() {
-            self.press_replay = Some(PressReplay { x: xi, y: yi, since: now });
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
-        } else {
-            // An equation opens its panel instead; the release must not count as a click that closes it.
-            self.eq.swallow_click = self.eq.latex.is_some();
-        }
-        true
-    }
-
-    fn drag_input(
-        &mut self,
-        ui: &egui::Ui,
-        response: &egui::Response,
-        to_stage: &dyn Fn(egui::Pos2) -> (f64, f64),
-        dims: StageDimensions,
-        handle_radius: f64,
-    ) -> bool {
-        if self.drag.is_none()
-            && response.drag_started()
-            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-        {
-            self.begin_drag(to_stage(origin), handle_radius);
-        }
-        if self.drag.is_none() {
-            return false;
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.cancel_drag();
-            return true;
-        }
-        if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
-            let m = ui.input(|i| i.modifiers);
-            self.update_drag(to_stage(p), dims, m.shift, m.command || m.ctrl);
-        }
-        if response.drag_stopped() {
-            self.finish_drag(dims);
-        }
-        self.hover = None;
-        true
-    }
-
-    fn stage_shortcuts(&mut self, ui: &egui::Ui, selected: bool) {
-        let events: Vec<egui::Event> = ui.input(|i| i.events.clone());
-        let mut pasted_picture = false;
-        for ev in &events {
-            match ev {
-                egui::Event::Copy => self.copy_selection(ui.ctx(), false),
-                egui::Event::Cut => self.copy_selection(ui.ctx(), true),
-                egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if modifiers.command => pasted_picture = self.paste_picture(),
-                egui::Event::Paste(t) if !pasted_picture => self.paste_text(t),
-                egui::Event::Key { key: egui::Key::D, pressed: true, modifiers, .. } if modifiers.command && selected => {
-                    self.run_typed(lythos_engine::Command::Action(lythos_engine::Action::Duplicate));
-                }
-                egui::Event::Key { key: egui::Key::A, pressed: true, modifiers, .. } if modifiers.command => {
-                    self.run_typed(lythos_engine::Command::Action(lythos_engine::Action::SelectAll));
-                }
-                _ => {}
-            }
-        }
-    }
-
-    pub fn step_slide(&mut self, delta: i32) {
-        let Some(d) = self.session.active() else { return };
-        let hidden = |key: &str| d.stage().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(key)).and_then(|o| o.hidden).unwrap_or(false);
-        let Some(here) = d.live.shots.get(d.live.cur).map(|s| s.card) else { return };
-        let target = if delta > 0 {
-            d.live.shots.iter().position(|s| s.card > here && !hidden(&s.key))
-        } else {
-            let card = d.live.shots.iter().filter(|s| s.card < here && !hidden(&s.key)).map(|s| s.card).max();
-            card.and_then(|c| d.live.shots.iter().position(|s| s.card == c && !hidden(&s.key)))
-        };
-        if let Some(shot) = target {
-            self.run_typed(lythos_engine::Command::GoTo(lythos_engine::cmd::nav::GoTo {
-                shot: lythos_engine::cmd::nav::ShotRef::Index(lythos_engine::ShotIndex::new(shot)),
-                travel: true,
-            }));
-        }
-    }
-
-    fn stage_keys(&mut self, ui: &egui::Ui, page: PageId, selected: bool, dims: StageDimensions) {
-        let keys: Vec<(egui::Key, bool)> = ui.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::Key { key, pressed, repeat: false, .. } => Some((*key, *pressed)),
-                    _ => None,
-                })
-                .collect()
-        });
-        if !keys.is_empty() {
-            self.page_busy();
-        }
-        for (key, pressed) in keys {
-            let Some(k) = stage_key(key) else { continue };
-            if selected
-                && pressed
-                && matches!(k, StageKey::Enter)
-                && let Some(t) = self.selected_block()
-            {
-                self.begin_edit(t.slide, t.block, None);
-                return;
-            }
-            if selected {
-                match k {
-                    StageKey::Escape => {
-                        if pressed {
-                            self.run_typed(lythos_engine::Command::Action(lythos_engine::Action::Deselect));
-                        }
-                        continue;
-                    }
-                    StageKey::Right | StageKey::Left | StageKey::Up | StageKey::Down => {
-                        if pressed {
-                            let shift = ui.input(|i| i.modifiers.shift);
-                            let (dx, dy) = match k {
-                                StageKey::Right => (1, 0),
-                                StageKey::Left => (-1, 0),
-                                StageKey::Up => (0, -1),
-                                _ => (0, 1),
-                            };
-                            self.nudge(dx, dy, shift, dims);
-                        }
-                        continue;
-                    }
-                    StageKey::Backspace | StageKey::Delete => {
-                        if pressed {
-                            self.run_typed(lythos_engine::Command::Action(lythos_engine::Action::Delete));
-                        }
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
-            self.stage.input(page, StageInput::Key { key: k, down: pressed, mods: KeyMods::default() });
-        }
-    }
-
-    fn edit_clicks(&mut self, x: f32, y: f32, pressed: bool) -> u8 {
-        if !pressed {
-            return self.last_click.map_or(1, |c| c.count);
-        }
-        self.commit_burst();
-        let now = std::time::Instant::now();
-        let count = match self.last_click {
-            Some(c) if now.duration_since(c.at).as_millis() < 450 && (c.x - x).abs() < 6.0 && (c.y - y).abs() < 6.0 => c.count % 3 + 1,
-            _ => 1,
-        };
-        self.last_click = Some(LastClick { at: now, x, y, count });
-        count
-    }
-
-    fn edit_input(&mut self, ui: &egui::Ui, rect: egui::Rect, size: StageSize) {
-        let Some((uid, page)) = self.live else { return };
-        let Some(ed) = self.editing.clone() else { return };
-        if ed.is_ending() || self.eq.popover.is_some() {
-            return;
-        }
-        let to_stage =
-            |p: egui::Pos2| -> (f32, f32) { ((p.x - rect.min.x) / rect.width() * size.w as f32, (p.y - rect.min.y) / rect.height() * size.h as f32) };
-        let block_rect = self.session.document(uid).and_then(|d| d.live.rects.blocks.iter().find(|b| b.index == ed.block).map(|b| b.rect));
-        if let Some(b) = block_rect {
-            let sx = rect.width() / size.w as f32;
-            let sy = rect.height() / size.h as f32;
-            let at = egui::pos2(rect.min.x + b.x as f32 * sx, rect.min.y + b.y as f32 * sy);
-            let r = egui::Rect::from_min_size(at, egui::vec2(b.w as f32 * sx, b.h as f32 * sy));
-            // Viewport commands wake the window, so they go out only when something changed.
-            if self.ime_rect != Some(r) {
-                if self.ime_rect.is_none() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::IMEAllowed(true));
-                }
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::IMERect(r));
-                self.ime_rect = Some(r);
-            }
-        }
-        if let Some(r) = self.press_replay {
-            if r.since.elapsed() < std::time::Duration::from_millis(60) {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(20));
-                return;
-            }
-            self.press_replay = None;
-            self.last_click = Some(LastClick { at: std::time::Instant::now(), x: r.x as f32, y: r.y as f32, count: 2 });
-            self.stage.input(page, StageInput::PointerButton { x: r.x, y: r.y, down: true, clicks: 2 });
-            if ui.input(|i| i.pointer.primary_down()) {
-                self.edit_press = true;
-            } else {
-                self.stage.input(page, StageInput::PointerButton { x: r.x, y: r.y, down: false, clicks: 2 });
-            }
-        }
-        let events: Vec<egui::Event> = ui.input(|i| i.events.clone());
-        for ev in events {
-            match ev {
-                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } if rect.contains(pos) || self.edit_press => {
-                    let (x, y) = to_stage(pos);
-                    let inside = block_rect.is_some_and(|r| r.contains(f64::from(x), f64::from(y)));
-                    self.edit_press = pressed && inside;
-                    if pressed && !inside {
-                        let hit = self.session.document(uid).map(|d| bridge::hit_test(&d.live.rects, f64::from(x), f64::from(y)));
-                        self.after_edit = match hit {
-                            Some(Hit::Element(t)) => Some(t),
-                            _ => None,
-                        };
-                        self.end_edit();
-                        return;
-                    }
-                    let clicks = self.edit_clicks(x, y, pressed);
-                    self.stage.input(page, StageInput::PointerButton { x: x.round() as i32, y: y.round() as i32, down: pressed, clicks });
-                }
-                egui::Event::PointerMoved(pos) if rect.contains(pos) || self.edit_press => {
-                    let (x, y) = to_stage(pos);
-                    let left_down = ui.input(|i| i.pointer.primary_down());
-                    self.stage.input(page, StageInput::PointerMove { x: x.round() as i32, y: y.round() as i32, left_down });
-                }
-                egui::Event::Text(t) => self.stage.input(page, StageInput::Text(t)),
-                egui::Event::Ime(egui::ImeEvent::Commit(t)) => self.stage.input(page, StageInput::ImeCommit(t)),
-                egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => self.stage.input(page, StageInput::Preedit(text)),
-                egui::Event::Copy => self.stage.send(page, &StageCommand::EditCopy),
-                egui::Event::Cut => self.stage.send(page, &StageCommand::EditCut),
-                egui::Event::Paste(t) => self.stage.send(page, &StageCommand::EditInsert { text: &t }),
-                egui::Event::Key { key, pressed, repeat, modifiers, .. } => {
-                    if key == egui::Key::Escape {
-                        if pressed {
-                            self.end_edit();
-                            return;
-                        }
-                        continue;
-                    }
-                    let cmd = modifiers.command;
-                    if cmd && pressed && !repeat {
-                        let exec = match key {
-                            egui::Key::B => Some("bold"),
-                            egui::Key::I => Some("italic"),
-                            egui::Key::U => Some("underline"),
-                            _ => None,
-                        };
-                        if key == egui::Key::M {
-                            self.open_inline_popover();
-                            continue;
-                        }
-                        if let Some(c) = exec {
-                            self.edit_exec(c);
-                            continue;
-                        }
-                        if key == egui::Key::A {
-                            self.stage.send(page, &StageCommand::EditSelectAll);
-                            continue;
-                        }
-                        if key == egui::Key::Z {
-                            self.edit_history(modifiers.shift);
-                            return;
-                        }
-                    }
-                    if cmd
-                        && !matches!(
-                            key,
-                            egui::Key::ArrowLeft
-                                | egui::Key::ArrowRight
-                                | egui::Key::ArrowUp
-                                | egui::Key::ArrowDown
-                                | egui::Key::Backspace
-                                | egui::Key::Delete
-                        )
-                    {
-                        continue;
-                    }
-                    if key == egui::Key::Tab {
-                        if pressed {
-                            // A box moves between its own texts first; the page answers when it is past the last.
-                            if ed.kind == Kind::Html {
-                                self.stage.send(page, &StageCommand::EditTab { forward: !modifiers.shift });
-                            } else {
-                                self.edit_neighbour(!modifiers.shift);
-                                return;
-                            }
-                        }
-                        continue;
-                    }
-                    if let Some(k) = stage_key(key) {
-                        // Space and letters arrive as text; the rest of the keys are editing keys.
-                        if matches!(k, StageKey::Space | StageKey::F) {
-                            continue;
-                        }
-                        let mods = KeyMods { shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt, command: modifiers.command };
-                        self.stage.input(page, StageInput::Key { key: k, down: pressed, mods });
-                    }
-                }
-                _ => {}
-            }
-        }
-        let dragging = ui.input(|i| i.pointer.primary_down());
-        if dragging && let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
-            let (x, y) = to_stage(p);
-            self.stage.input(page, StageInput::PointerMove { x: x.round() as i32, y: y.round() as i32, left_down: true });
-        }
-    }
-}
-
-fn stage_key(key: egui::Key) -> Option<StageKey> {
-    use egui::Key as K;
-    Some(match key {
-        K::ArrowRight => StageKey::Right,
-        K::ArrowLeft => StageKey::Left,
-        K::Space => StageKey::Space,
-        K::Enter => StageKey::Enter,
-        K::F => StageKey::F,
-        K::Home => StageKey::Home,
-        K::End => StageKey::End,
-        K::Escape => StageKey::Escape,
-        K::PageDown => StageKey::PageDown,
-        K::PageUp => StageKey::PageUp,
-        K::Backspace => StageKey::Backspace,
-        K::Delete => StageKey::Delete,
-        K::ArrowUp => StageKey::Up,
-        K::ArrowDown => StageKey::Down,
-        K::Tab => StageKey::Tab,
-        _ => return None,
-    })
 }
 
 pub(crate) fn height_over_width(d: Option<&lythos_engine::DocState>) -> f32 {
@@ -2007,124 +439,4 @@ pub(crate) fn height_over_width(d: Option<&lythos_engine::DocState>) -> f32 {
 pub fn stage_size(d: &lythos_engine::DocState) -> StageSize {
     let size = d.stage_dimensions();
     StageSize { w: size.w as u32, h: size.h as u32, ..StageSize::default() }
-}
-
-impl LythosApp {
-    pub fn enable_recovery(&mut self) {
-        self.session.recovery = lythos_engine::recovery::Recovery::with_default_dir();
-        if let Some(dir) = self.session.recovery.dir.clone() {
-            self.recovery_offer = lythos_engine::recovery::list(&dir);
-        }
-    }
-
-    fn recovery_dialog(&mut self, ctx: &egui::Context) {
-        let Some(entry) = self.recovery_offer.first().cloned() else { return };
-        let (mut recover, mut discard) = (false, false);
-        egui::Window::new("Recover unsaved changes")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                ui.label(format!("Lythos closed with unsaved changes to “{}”.", entry.title));
-                if let Some(o) = &entry.original {
-                    ui.label(egui::RichText::new(format!("It was saved at {o}; saving the recovered deck writes there.")).weak());
-                }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    recover = ui.button("Recover").clicked();
-                    discard = ui.button("Discard").clicked();
-                });
-            });
-        if recover {
-            let file = entry.file.clone();
-            if self.run("file.recover", json!({ "file": file, "original": entry.original })).is_some() {
-                self.recovery_offer.remove(0);
-            }
-        } else if discard {
-            lythos_engine::recovery::discard(&entry);
-            self.recovery_offer.remove(0);
-        }
-    }
-}
-
-fn allowed_while_locked(id: &str) -> bool {
-    id.starts_with("nav.") || id.starts_with("time.") || id.starts_with("inspect.") || id == "select.clear" || id == "archive.list"
-}
-
-impl LythosApp {
-    pub fn edits_locked(&self) -> bool {
-        self.present.show.as_ref().is_some_and(|s| s.fullscreen)
-    }
-
-    fn play_input(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, size: StageSize, page: PageId) {
-        let to_stage = |p: egui::Pos2| -> (i32, i32) {
-            (((p.x - rect.min.x) / rect.width() * size.w as f32).round() as i32, ((p.y - rect.min.y) / rect.height() * size.h as f32).round() as i32)
-        };
-        if let Some(p) = response.hover_pos() {
-            let (x, y) = to_stage(p);
-            if self.pointer != Some((x, y)) {
-                self.pointer = Some((x, y));
-                self.stage.input(page, StageInput::PointerMove { x, y, left_down: false });
-            }
-        } else if self.pointer.take().is_some() {
-            self.stage.input(page, StageInput::PointerLeave);
-        }
-        if response.clicked()
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            let (x, y) = to_stage(p);
-            self.stage.input(page, StageInput::Focus(true));
-            self.stage.input(page, StageInput::PointerButton { x, y, down: true, clicks: 1 });
-            self.stage.input(page, StageInput::PointerButton { x, y, down: false, clicks: 1 });
-        }
-        if response.hovered() {
-            let d = ui.input(|i| i.smooth_scroll_delta);
-            if d != egui::Vec2::ZERO
-                && let Some(p) = response.hover_pos()
-            {
-                let (x, y) = to_stage(p);
-                self.stage.input(page, StageInput::Wheel { x, y, dx: d.x as i32, dy: d.y as i32 });
-            }
-        }
-        if self.present.hold {
-            return;
-        }
-        let dims = size.dimensions();
-        self.stage_keys(ui, page, false, dims);
-    }
-}
-
-impl LythosApp {
-    /// Where the pointer is while files are dragged in. The window system sends no moves during a
-    /// drag, so the host is asked.
-    pub(crate) fn file_pointer(&mut self, ctx: &egui::Context) -> Option<egui::Pos2> {
-        let global = self.services.cursor.as_mut().and_then(|f| f());
-        let inner = ctx.input(|i| i.viewport().inner_rect);
-        match (global, inner) {
-            (Some((x, y)), Some(inner)) => {
-                let zoom = ctx.zoom_factor();
-                Some(egui::pos2(x / zoom - inner.min.x, y / zoom - inner.min.y))
-            }
-            _ => ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos())),
-        }
-    }
-
-    fn open_dropped(&mut self, ctx: &egui::Context) {
-        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        // Files dropped on the chat panel go to the chat, whatever they are.
-        let on_chat =
-            self.ui.chat_open && !dropped.is_empty() && self.chat.panel_rect.is_some_and(|r| self.file_pointer(ctx).is_some_and(|p| r.contains(p)));
-        if on_chat && !dropped.is_empty() {
-            self.chat_attach(dropped);
-            return;
-        }
-        for p in dropped {
-            let lower = p.to_string_lossy().to_ascii_lowercase();
-            if [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|e| lower.ends_with(e)) && self.session.active().is_some() {
-                self.insert_picture_path(&p);
-            } else if p.is_dir() || lower.ends_with(".lys") || lower.ends_with(".zip") || lower.ends_with(".html") || lower.ends_with(".htm") {
-                self.run("file.open", json!({ "path": p }));
-            }
-        }
-    }
 }

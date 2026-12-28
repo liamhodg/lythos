@@ -63,22 +63,28 @@ pub fn show(app: &mut LythosApp, ui: &mut Ui) {
         .exact_size(210.0)
         .frame(egui::Frame::new().fill(t.chrome).inner_margin(egui::Margin::symmetric(10, 14)))
         .show(ui, |ui| rail(app, ui, &t));
-    egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas).inner_margin(egui::Margin::symmetric(26, 22))).show(ui, |ui| {
-        if app.session.active().is_none() && matches!(app.ui.backstage_page, Page::Info | Page::Export) {
-            ui.label(RichText::new("No deck is open. Choose Open on the left.").font(theme::font(13.0)).color(t.text_dim));
-            return;
-        }
-        crate::shell::pane_visuals(ui, &t);
-        match app.ui.backstage_page {
-            Page::Info => info_page(app, ui, &t),
-            Page::New => new_page(app, ui, &t),
-            Page::Import => import_page(app, ui, &t),
-            Page::Recent => recent_page(app, ui, &t),
-            Page::Export => export_page(app, ui, &t),
-            Page::Settings => settings_page(app, ui, &t),
-            Page::About => about_page(ui, &t),
-        }
-    });
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(t.canvas).inner_margin(egui::Margin::symmetric(26, 22)))
+        .show(ui, |ui| {
+            if app.session.active().is_none() && matches!(app.ui.backstage_page, Page::Info | Page::Export) {
+                ui.label(
+                    RichText::new("No deck is open. Choose Open on the left.")
+                        .font(theme::font(13.0))
+                        .color(t.text_dim),
+                );
+                return;
+            }
+            crate::shell::pane_visuals(ui, &t);
+            match app.ui.backstage_page {
+                Page::Info => info_page(app, ui, &t),
+                Page::New => new_page(app, ui, &t),
+                Page::Import => import_page(app, ui, &t),
+                Page::Recent => recent_page(app, ui, &t),
+                Page::Export => export_page(app, ui, &t),
+                Page::Settings => settings_page(app, ui, &t),
+                Page::About => about_page(ui, &t),
+            }
+        });
 }
 
 fn rail_item(ui: &mut Ui, t: &Tokens, label: &str, selected: bool) -> bool {
@@ -101,7 +107,9 @@ fn rail_item(ui: &mut Ui, t: &Tokens, label: &str, selected: bool) -> bool {
 }
 
 fn rail(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
-    let back = ui.add(egui::Button::new(RichText::new("←  Back to deck").font(theme::font(13.0)).color(t.text)).frame(false));
+    let back = ui.add(
+        egui::Button::new(RichText::new("←  Back to deck").font(theme::font(13.0)).color(t.text)).frame(false),
+    );
     if back.clicked() {
         app.ui.backstage = false;
     }
@@ -114,14 +122,14 @@ fn rail(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
         app.ui.backstage_page = Page::New;
     }
     if rail_item(ui, t, "Open", false) {
-        app.open_with_picker();
+        app.run_command("file.open");
         app.ui.backstage = false;
     }
     if rail_item(ui, t, "Save", false) {
-        app.request_save(false);
+        app.run_command("file.save");
     }
     if rail_item(ui, t, "Save As", false) {
-        app.request_save(true);
+        app.run_command("file.save_as");
     }
     if rail_item(ui, t, "Import", page == Page::Import) {
         app.ui.backstage_page = Page::Import;
@@ -167,43 +175,56 @@ pub(crate) fn human_size(n: u64) -> String {
 }
 
 fn info_page(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
-    let Some(deck) = app.run_typed(lythos_engine::Command::Action(lythos_engine::Action::InspectDeck)) else { return };
-    let members =
-        app.run_typed(lythos_engine::Command::Action(lythos_engine::Action::ListMembers)).and_then(|v| v.as_array().cloned()).unwrap_or_default();
-    let (path, imported, level, shots) = app.session.active().map(|d| (d.path.clone(), d.imported, d.level, d.live.shots.len())).unwrap_or((
-        None,
-        false,
-        lythos_model::Level::PlayOnly,
-        0,
-    ));
-    ui.label(RichText::new(format!("{}.lys", deck["title"].as_str().unwrap_or(""))).font(theme::bold(22.0)).color(t.text));
-    let place = path.unwrap_or_else(|| "not saved yet".into());
-    let kind = if imported { "imported deck" } else { "Lythos deck · tar, uncompressed" };
+    use lythos_engine::cmd::inspect::{role, state_name};
+    let d = match app.session.synced_doc() {
+        Ok(doc) => doc,
+        Err(err) => {
+            ui.colored_label(t.text, err.to_string());
+            return;
+        }
+    };
+    let archive = d.archive();
+    ui.label(RichText::new(format!("{}.lys", d.title())).font(theme::bold(22.0)).color(t.text));
+    let place = d.path.as_deref().unwrap_or("not saved yet");
+    let kind = if d.imported { "imported deck" } else { "Lythos deck · tar, uncompressed" };
     ui.label(RichText::new(format!("{place}  ·  {kind}")).font(theme::font(11.0)).color(t.text_dim));
     ui.add_space(10.0);
     let w = ((ui.available_width() - 3.0 * 8.0) / 4.0).max(120.0);
     ui.horizontal(|ui| {
-        let mb = deck["bytes"].as_f64().unwrap_or(0.0) / 1_048_576.0;
-        stat_card(ui, t, w, "Held in memory", &format!("{} files · {mb:.1} MB", deck["files"]), "Nothing is unpacked to disk");
-        let (edit, note) = match level {
+        let mb = archive.total_bytes() as f64 / 1_048_576.0;
+        stat_card(
+            ui,
+            t,
+            w,
+            "Held in memory",
+            &format!("{} files · {mb:.1} MB", archive.len()),
+            "Nothing is unpacked to disk",
+        );
+        let (edit, note) = match d.level {
             lythos_model::Level::PlayOnly => ("Play only", "No card text or engine hooks found"),
             lythos_model::Level::Text => ("Text only", "Loader found, no engine hooks"),
             _ => ("Text and scene", "Loader and engine hooks found"),
         };
         stat_card(ui, t, w, "Editing", edit, note);
-        let slides = deck["slides"]
-            .as_u64()
-            .map_or_else(|| "no card text".into(), |n| if shots > 0 { format!("{shots} shots · {n} slides") } else { format!("{n} slides") });
-        let size = app.session.active().map_or((1600, 900), |d| {
-            let s = crate::app::stage_size(d);
-            (s.w, s.h)
-        });
-        stat_card(ui, t, w, "Contents", &slides, &format!("Stage {} × {}", size.0, size.1));
+        let shots = d.live.shots.len();
+        let slides = d.text().map_or_else(
+            || "no card text".into(),
+            |text| {
+                let n = text.slides.len();
+                if shots > 0 { format!("{shots} shots · {n} slides") } else { format!("{n} slides") }
+            },
+        );
+        let size = crate::app::stage_size(d);
+        stat_card(ui, t, w, "Contents", &slides, &format!("Stage {} × {}", size.w, size.h));
         stat_card(ui, t, w, "Network", "Blocked", "This deck cannot reach the internet");
     });
-    if let Some(e) = deck["textError"].as_str() {
+    if let Some(e) = d.text_error() {
         ui.add_space(6.0);
-        ui.label(RichText::new(format!("text.json could not be read: {e}")).color(Color32::from_rgb(0xB3, 0x30, 0x1A)).font(theme::font(12.0)));
+        ui.label(
+            RichText::new(format!("text.json could not be read: {e}"))
+                .color(Color32::from_rgb(0xB3, 0x30, 0x1A))
+                .font(theme::font(12.0)),
+        );
     }
     ui.add_space(12.0);
     let mut action: Option<(String, &'static str)> = None;
@@ -215,43 +236,56 @@ fn info_page(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
         .show(ui, |ui| {
             let inner = ui.available_width();
             ui.set_width(inner);
-            egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 330.0).max(160.0)).auto_shrink([false, true]).show(
-                ui,
-                |ui| {
+            egui::ScrollArea::vertical()
+                .max_height((ui.ctx().content_rect().height() - 330.0).max(160.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
                     ui.set_max_width(inner);
-                    egui::Grid::new("members").num_columns(5).spacing([20.0, 9.0]).min_col_width(60.0).striped(false).show(ui, |ui| {
-                        for h in ["Member", "What it is", "Size", "State", ""] {
-                            ui.label(RichText::new(h).font(theme::bold(11.5)).color(t.text));
-                        }
-                        ui.end_row();
-                        for m in &members {
-                            let p = m["path"].as_str().unwrap_or("");
-                            ui.label(RichText::new(p).monospace().size(11.5));
-                            ui.label(RichText::new(m["role"].as_str().unwrap_or("")).font(theme::font(11.5)).color(t.text_dim));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(human_size(m["size"].as_u64().unwrap_or(0))).font(theme::font(11.5)).color(t.text));
-                            });
-                            let state = m["state"].as_str().unwrap_or("");
-                            let colour = if state.starts_with("Added") {
-                                Color32::from_rgb(0x2E, 0x6F, 0xD8)
-                            } else if state.starts_with("Modified") {
-                                Color32::from_rgb(0x9C, 0x4A, 0x07)
-                            } else {
-                                t.text_dim
-                            };
-                            ui.label(RichText::new(state).font(theme::font(11.5)).color(colour));
-                            ui.horizontal(|ui| {
-                                for (label, what) in [("Replace", "replace"), ("Extract", "extract")] {
-                                    if ui.add(egui::Button::new(RichText::new(label).font(theme::font(11.5))).frame(false)).clicked() {
-                                        action = Some((p.to_owned(), what));
-                                    }
-                                }
-                            });
+                    egui::Grid::new("members")
+                        .num_columns(5)
+                        .spacing([20.0, 9.0])
+                        .min_col_width(60.0)
+                        .striped(false)
+                        .show(ui, |ui| {
+                            for h in ["Member", "What it is", "Size", "State", ""] {
+                                ui.label(RichText::new(h).font(theme::bold(11.5)).color(t.text));
+                            }
                             ui.end_row();
-                        }
-                    });
-                },
-            );
+                            for (p, entry) in archive.iter() {
+                                ui.label(RichText::new(p).monospace().size(11.5));
+                                ui.label(RichText::new(role(p)).font(theme::font(11.5)).color(t.text_dim));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(human_size(entry.bytes.len() as u64))
+                                            .font(theme::font(11.5))
+                                            .color(t.text),
+                                    );
+                                });
+                                let colour = match entry.origin {
+                                    lythos_archive::Origin::Added => Color32::from_rgb(0x2E, 0x6F, 0xD8),
+                                    lythos_archive::Origin::Modified => Color32::from_rgb(0x9C, 0x4A, 0x07),
+                                    lythos_archive::Origin::Original => t.text_dim,
+                                };
+                                ui.label(
+                                    RichText::new(state_name(entry.origin)).font(theme::font(11.5)).color(colour),
+                                );
+                                ui.horizontal(|ui| {
+                                    for (label, what) in [("Replace", "replace"), ("Extract", "extract")] {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(RichText::new(label).font(theme::font(11.5)))
+                                                    .frame(false),
+                                            )
+                                            .clicked()
+                                        {
+                                            action = Some((p.to_owned(), what));
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                });
         });
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -272,22 +306,28 @@ fn info_page(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
 
 fn problems_section(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     let Some(d) = app.session.active() else { return };
-    let skipped: Vec<(String, String)> = d.report.skipped.iter().map(|k| (k.path.clone(), format!("{:?}", k.reason))).collect();
+    let skipped: Vec<(String, String)> =
+        d.report.skipped.iter().map(|k| (k.path.clone(), format!("{:?}", k.reason))).collect();
     let (shots, labels) = lythos_engine::cmd::scene::problems(d);
-    if skipped.is_empty() && shots.is_empty() && labels.is_empty() && app.dropped_messages == 0 {
+    if skipped.is_empty() && shots.is_empty() && labels.is_empty() && app.renderer.dropped_messages == 0 {
         return;
     }
     ui.add_space(10.0);
     ui.label(RichText::new("Problems").font(theme::bold(13.0)).color(t.text));
     for (p, why) in &skipped {
-        ui.label(RichText::new(format!("{p}  ·  skipped: {why}. Not written on save.")).font(theme::font(11.5)).color(t.text_dim).strikethrough());
+        ui.label(
+            RichText::new(format!("{p}  ·  skipped: {why}. Not written on save."))
+                .font(theme::font(11.5))
+                .color(t.text_dim)
+                .strikethrough(),
+        );
     }
-    if app.dropped_messages > 0 {
+    if app.renderer.dropped_messages > 0 {
         ui.label(
             RichText::new(format!(
                 "The page sent {} message{} that Lythos ignored (unknown, malformed or too large).",
-                app.dropped_messages,
-                if app.dropped_messages == 1 { "" } else { "s" }
+                app.renderer.dropped_messages,
+                if app.renderer.dropped_messages == 1 { "" } else { "s" }
             ))
             .font(theme::font(11.5))
             .color(t.text_dim),
@@ -305,8 +345,10 @@ fn problems_section(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
                 .font(theme::font(11.5))
                 .color(t.text_dim),
             );
-            if ui.button("Remove").clicked() {
-                app.run("stage.prune", json!({ "shots": shots, "labels": labels }));
+            if ui.button("Remove").clicked()
+                && let Ok(prune) = lythos_engine::cmd::scene::StagePrune::new(shots, labels)
+            {
+                app.run_typed(prune);
             }
         });
     }
@@ -314,16 +356,14 @@ fn problems_section(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
 
 fn member_action(app: &mut LythosApp, member: &str, what: &str) {
     if what == "replace" {
-        let Some(pick) = app.services.pick_open.as_mut() else { return };
+        let Some(pick) = app.services.pick_open.as_mut() else {
+            return;
+        };
         if let Some(p) = pick() {
             app.run("archive.replace", json!({ "member": member, "from": p }));
         }
     } else {
-        let name = member.rsplit('/').next().unwrap_or(member).to_owned();
-        let Some(pick) = app.services.pick_save.as_mut() else { return };
-        if let Some(p) = pick(&name) {
-            app.run("archive.extract", json!({ "member": member, "to": p }));
-        }
+        crate::chrome::extract_member(app, member);
     }
 }
 
@@ -407,7 +447,9 @@ fn export_options(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
                     o.resolution = i;
                 }
                 if kind == 0 {
-                    if let Some(i) = option_row(ui, t, "Image quality", &["JPEG 80", "JPEG 90", "95", "Lossless"], o.quality) {
+                    if let Some(i) =
+                        option_row(ui, t, "Image quality", &["JPEG 80", "JPEG 90", "95", "Lossless"], o.quality)
+                    {
                         o.quality = i;
                     }
                     if let Some(v) = toggle_row(ui, t, "Selectable text layer", o.text_layer) {
@@ -429,13 +471,17 @@ fn export_options(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
         app.ui.export = o;
         ui.add_space(8.0);
         let (w, h) = resolution(app.ui.export.resolution);
-        let mb = (shots as f64) * f64::from(w) * f64::from(h) * 0.12 / 1_048_576.0 * [0.8, 1.0, 1.4, 4.0][app.ui.export.quality.min(3)];
+        let mb = (shots as f64) * f64::from(w) * f64::from(h) * 0.12 / 1_048_576.0
+            * [0.8, 1.0, 1.4, 4.0][app.ui.export.quality.min(3)];
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(
-                    RichText::new(format!("{shots} {} · about {mb:.0} MB", if kind == 0 { "pages" } else { "images" }))
-                        .font(theme::bold(12.0))
-                        .color(t.text),
+                    RichText::new(format!(
+                        "{shots} {} · about {mb:.0} MB",
+                        if kind == 0 { "pages" } else { "images" }
+                    ))
+                    .font(theme::bold(12.0))
+                    .color(t.text),
                 );
                 ui.label(
                     RichText::new(format!("{w} × {h} px · roughly {} seconds", (shots as f64 * 0.65).round()))
@@ -471,7 +517,9 @@ fn export_options(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     } else {
         if kind == 2 {
             title_row(app, ui, t);
-            ui.label("Hidden slides are skipped during playback. Their contents remain embedded in the HTML file.");
+            ui.label(
+                "Hidden slides are skipped during playback. Their contents remain embedded in the HTML file.",
+            );
         }
         ui.add_space(4.0);
         let label = match kind {
@@ -508,8 +556,11 @@ fn title_row(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     }
     if r.lost_focus() {
         app.ui.page_title = None;
-        if !text.trim().is_empty() && text != current {
-            app.run("deck.title", json!({ "title": text }));
+        if !text.trim().is_empty()
+            && text != current
+            && let Ok(title) = lythos_engine::cmd::file::DeckTitle::new(&text)
+        {
+            app.run_typed(title);
         }
     }
     ui.add_space(6.0);
@@ -530,14 +581,7 @@ fn export_preview(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
         for i in 0..shots.min(9) {
             ui.vertical(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-                match app.thumbs.images.get(i).and_then(Option::as_ref) {
-                    Some(tex) => {
-                        ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                    }
-                    None => {
-                        ui.painter().rect_filled(r, 2.0, t.card);
-                    }
-                }
+                app.thumbs.paint(ui, t, i, r, 2.0, None);
                 ui.label(RichText::new(format!("{unit} {}", i + 1)).font(theme::font(10.5)).color(t.text_dim));
             });
             if i % 3 == 2 {
@@ -546,7 +590,11 @@ fn export_preview(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
         }
     });
     if shots > 9 {
-        ui.label(RichText::new(format!("{} more {}s", shots - 9, unit.to_lowercase())).font(theme::font(11.0)).color(t.text_dim));
+        ui.label(
+            RichText::new(format!("{} more {}s", shots - 9, unit.to_lowercase()))
+                .font(theme::font(11.0))
+                .color(t.text_dim),
+        );
     }
 }
 
@@ -560,15 +608,20 @@ fn settings_page(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
         .inner_margin(egui::Margin::symmetric(12, 4))
         .show(ui, |ui| {
             ui.set_width(520.0);
-            let dark = app.ui.brightness == theme::Brightness::Dark;
-            if let Some(i) = option_row(ui, t, "Theme", &["Light", "Dark"], usize::from(dark)) {
-                app.ui.brightness = if i == 1 { theme::Brightness::Dark } else { theme::Brightness::Light };
+            if let Some(i) = option_row(ui, t, "Theme", &crate::state::UiState::THEMES, app.ui.theme_mode) {
+                app.ui.set_theme(i);
             }
             let mut o = app.present.opts.clone();
             if let Some(v) = toggle_row(ui, t, "Hold audience window while typing", o.hold_while_typing) {
                 o.hold_while_typing = v;
             }
-            if let Some(i) = option_row(ui, t, "Audience display", &["This display", "Display to the right"], usize::from(o.audience_display)) {
+            if let Some(i) = option_row(
+                ui,
+                t,
+                "Audience display",
+                &["This display", "Display to the right"],
+                usize::from(o.audience_display),
+            ) {
                 o.audience_display = i as u8;
             }
             app.present.opts = o;
@@ -606,7 +659,9 @@ fn recent_page(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         for item in &items {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().min(640.0), 52.0), Sense::click());
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open {}", item.title)));
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open {}", item.title))
+            });
             ui.painter().rect(
                 r,
                 CornerRadius::same(6),
@@ -614,9 +669,27 @@ fn recent_page(app: &mut LythosApp, ui: &mut Ui, t: &Tokens) {
                 Stroke::new(1.0, t.card_border),
                 egui::StrokeKind::Inside,
             );
-            ui.painter().text(pos2(r.min.x + 14.0, r.min.y + 17.0), egui::Align2::LEFT_CENTER, &item.title, theme::bold(13.0), t.text);
-            ui.painter().text(pos2(r.min.x + 14.0, r.min.y + 36.0), egui::Align2::LEFT_CENTER, &item.path, theme::font(11.0), t.text_dim);
-            ui.painter().text(pos2(r.max.x - 14.0, r.min.y + 17.0), egui::Align2::RIGHT_CENTER, ago(item.at, now), theme::font(11.5), t.text_dim);
+            ui.painter().text(
+                pos2(r.min.x + 14.0, r.min.y + 17.0),
+                egui::Align2::LEFT_CENTER,
+                &item.title,
+                theme::bold(13.0),
+                t.text,
+            );
+            ui.painter().text(
+                pos2(r.min.x + 14.0, r.min.y + 36.0),
+                egui::Align2::LEFT_CENTER,
+                &item.path,
+                theme::font(11.0),
+                t.text_dim,
+            );
+            ui.painter().text(
+                pos2(r.max.x - 14.0, r.min.y + 17.0),
+                egui::Align2::RIGHT_CENTER,
+                ago(item.at, now),
+                theme::font(11.5),
+                t.text_dim,
+            );
             if resp.clicked() {
                 open = Some(item.path.clone());
             }
@@ -642,10 +715,19 @@ fn template_tiles(ui: &mut Ui, t: &Tokens) -> Option<&'static str> {
             ui.painter().rect_stroke(
                 art,
                 CornerRadius::same(4),
-                Stroke::new(if resp.hovered() { 2.0 } else { 1.0 }, if resp.hovered() { t.accent } else { t.card_border }),
+                Stroke::new(
+                    if resp.hovered() { 2.0 } else { 1.0 },
+                    if resp.hovered() { t.accent } else { t.card_border },
+                ),
                 egui::StrokeKind::Outside,
             );
-            ui.painter().text(pos2(r.min.x, r.max.y - 9.0), egui::Align2::LEFT_CENTER, theme.name, theme::bold(12.5), t.text);
+            ui.painter().text(
+                pos2(r.min.x, r.max.y - 9.0),
+                egui::Align2::LEFT_CENTER,
+                theme.name,
+                theme::bold(12.5),
+                t.text,
+            );
             if resp.clicked() {
                 template = Some(theme.id);
             }
@@ -713,7 +795,11 @@ fn theme_art(p: &egui::Painter, r: Rect, theme: &lythos_web::Theme) {
 
 fn about_page(ui: &mut Ui, t: &Tokens) {
     ui.label(RichText::new("Lythos").font(theme::bold(24.0)).color(t.text));
-    ui.label(RichText::new(format!("Version {}", lythos_chrome::flavor::version())).font(theme::font(12.0)).color(t.text_dim));
+    ui.label(
+        RichText::new(format!("Version {}", lythos_chrome::flavor::version()))
+            .font(theme::font(12.0))
+            .color(t.text_dim),
+    );
     ui.add_space(10.0);
     for line in [
         "A native editor for 3D camera decks. One .lys file, edited live on a running page.",

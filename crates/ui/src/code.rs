@@ -4,7 +4,7 @@ use egui::{
     Color32, FontId, RichText,
     text::{CCursor, CCursorRange, LayoutJob, TextFormat},
 };
-use lythos_engine::{Command, cmd::file::ArchiveOperation};
+use lythos_engine::cmd::file::ArchiveOperation;
 use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,7 +46,7 @@ const KEYWORDS: &[&str] = &[
 impl LythosApp {
     /// Stash an unfinished draft with its own deck. A closed deck releases its buffer.
     pub(crate) fn switch_code(&mut self, previous: u64, active: Option<u64>) {
-        let drafts = &mut self.code_drafts;
+        let drafts = &mut self.docs.code_drafts;
         drafts.retain(|&uid, _| self.session.document(uid).is_some());
         if self.session.document(previous).is_some() && !self.ui.code.member.is_empty() {
             drafts.insert(previous, std::mem::take(&mut self.ui.code));
@@ -72,7 +72,9 @@ pub fn tokenize(text: &str, lang: Lang) -> Vec<(Range<usize>, Kind)> {
         let tok: Option<(usize, Kind)> = if lang == Lang::Html {
             if text[i..].starts_with("<!--") {
                 Some((find_from(i, "-->"), Kind::Comment))
-            } else if c == b'<' && b.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic() || *n == b'/' || *n == b'!') {
+            } else if c == b'<'
+                && b.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic() || *n == b'/' || *n == b'!')
+            {
                 Some((find_from(i, ">"), Kind::Tag))
             } else {
                 None
@@ -178,7 +180,11 @@ fn job(text: &str, lang: Lang, matches: &[Range<usize>], tk: &Tokens) -> LayoutJ
     let font = FontId::monospace(12.5);
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
-    let hl = if tk.dark { Color32::from_rgba_unmultiplied(0xE0, 0xB0, 0x30, 120) } else { Color32::from_rgba_unmultiplied(0xFF, 0xD2, 0x4A, 170) };
+    let hl = if tk.dark {
+        Color32::from_rgba_unmultiplied(0xE0, 0xB0, 0x30, 120)
+    } else {
+        Color32::from_rgba_unmultiplied(0xFF, 0xD2, 0x4A, 170)
+    };
     let mut mi = 0;
     // Colouring a very large file would be felt on every keystroke, so it is left plain.
     let toks = if text.len() > LARGE_SCRIPT { vec![(0..text.len(), Kind::Plain)] } else { tokenize(text, lang) };
@@ -196,7 +202,12 @@ fn job(text: &str, lang: Lang, matches: &[Range<usize>], tk: &Tokens) -> LayoutJ
             job.append(
                 &text[at..end],
                 0.0,
-                TextFormat { font_id: font.clone(), color: colour(k, tk.dark, tk.text), background: bg, ..Default::default() },
+                TextFormat {
+                    font_id: font.clone(),
+                    color: colour(k, tk.dark, tk.text),
+                    background: bg,
+                    ..Default::default()
+                },
             );
             at = end;
         }
@@ -239,7 +250,9 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
             d.archive()
                 .iter()
                 .filter(|(k, e)| {
-                    (k.ends_with(".js") || k.ends_with(".css") || *k == "index.html") && !k.contains("lib/three") && e.bytes.len() < 400_000
+                    (k.ends_with(".js") || k.ends_with(".css") || *k == "index.html")
+                        && !k.contains("lib/three")
+                        && e.bytes.len() < 400_000
                 })
                 .map(|(k, _)| k.to_owned())
                 .collect()
@@ -256,17 +269,28 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     });
     ui.add_space(6.0);
     let mut pick: Option<String> = None;
-    let shown = if app.ui.code.member.is_empty() { "Choose a file".to_owned() } else { app.ui.code.member.clone() };
-    let combo = egui::ComboBox::from_id_salt("code-member").width(ui.available_width()).selected_text(shown).show_ui(ui, |ui| {
-        for m in &members {
-            if ui.selectable_label(*m == app.ui.code.member, m).clicked() {
-                pick = Some(m.clone());
+    let shown =
+        if app.ui.code.member.is_empty() { "Choose a file".to_owned() } else { app.ui.code.member.clone() };
+    let combo = egui::ComboBox::from_id_salt("code-member")
+        .width(ui.available_width())
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for m in &members {
+                if ui.selectable_label(*m == app.ui.code.member, m).clicked() {
+                    pick = Some(m.clone());
+                }
             }
-        }
-    });
+        });
     combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "File"));
-    if let Some(m) = pick {
-        let text = app.session.active().and_then(|d| d.archive().get(&m)).map(|e| String::from_utf8_lossy(&e.bytes).into_owned()).unwrap_or_default();
+    if pick.is_some() && app.ui.code.is_dirty() {
+        app.toast = Some(crate::toast::Toast::info("Apply or revert the current file before switching files."));
+    } else if let Some(m) = pick {
+        let text = app
+            .session
+            .active()
+            .and_then(|d| d.archive().get(&m))
+            .map(|e| String::from_utf8_lossy(&e.bytes).into_owned())
+            .unwrap_or_default();
         app.ui.code.member = m;
         app.ui.code.loaded = text.clone();
         app.ui.code.buf = text;
@@ -275,7 +299,7 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     if app.ui.code.member.is_empty() {
         return;
     }
-    let dirty = app.ui.code.buf != app.ui.code.loaded;
+    let dirty = app.ui.code.is_dirty();
     ui.horizontal(|ui| {
         if ui.add_enabled(dirty && !app.edits_locked(), egui::Button::new("Apply")).clicked()
             && app.commit_drafts()
@@ -283,10 +307,12 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
         {
             let member = app.ui.code.member.clone();
             if d.archive().get(&member).is_none_or(|e| e.bytes.as_ref() != app.ui.code.loaded.as_bytes()) {
-                app.toast = Some(crate::toast::Toast::error("This file has changed since you opened it. Copy your edits before reloading it."));
+                app.toast = Some(crate::toast::Toast::error(
+                    "This file has changed since you opened it. Copy your edits before reloading it.",
+                ));
             } else {
                 let op = ArchiveOperation::Replace { member, bytes: app.ui.code.buf.as_bytes().to_vec() };
-                match app.session.execute_typed(d.context(), Command::Archive(op)) {
+                match app.session.execute_archive(d.context(), op) {
                     Ok(_) => app.ui.code.loaded.clone_from(&app.ui.code.buf),
                     Err(e) => app.toast = Some(crate::toast::Toast::error(e.to_string())),
                 }
@@ -298,7 +324,8 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
     });
     ui.add_space(4.0);
 
-    let editor_id = egui::Id::unique("lythos-code-editor").with((app.session.active().map(|d| d.uid), &app.ui.code.member));
+    let editor_id =
+        egui::Id::unique("lythos-code-editor").with((app.session.active().map(|d| d.uid), &app.ui.code.member));
     let lang = lang_of(&app.ui.code.member);
     let ms = drawn(ui, &app.ui.code.buf, &app.ui.code_find, app.ui.code_case, lang, tk).matches.clone();
     let go_next = std::cell::Cell::new(false);
@@ -310,7 +337,12 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
         ui,
         |ui| {
             let lid = ui.label(small("Find")).id;
-            let r = ui.add(egui::TextEdit::singleline(&mut app.ui.code_find).desired_width(ui.available_width().max(40.0))).labelled_by(lid);
+            let r = ui
+                .add(
+                    egui::TextEdit::singleline(&mut app.ui.code_find)
+                        .desired_width(ui.available_width().max(40.0)),
+                )
+                .labelled_by(lid);
             if r.changed() {
                 app.ui.code.pos = 0;
             }
@@ -329,7 +361,10 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
         ui,
         |ui| {
             let lid = ui.label(small("Replace")).id;
-            ui.add(egui::TextEdit::singleline(&mut app.ui.code_repl).desired_width(ui.available_width().max(40.0))).labelled_by(lid);
+            ui.add(
+                egui::TextEdit::singleline(&mut app.ui.code_repl).desired_width(ui.available_width().max(40.0)),
+            )
+            .labelled_by(lid);
         },
         |ui| {
             if ui.add_enabled(!ms.is_empty(), egui::Button::new("Replace all")).clicked() {
@@ -352,7 +387,10 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
         app.ui.code.pos = m.start + app.ui.code_repl.len();
         go_next = true;
     }
-    if go_next && let Some(m) = next_match(&find_all(&app.ui.code.buf, &app.ui.code_find, app.ui.code_case), app.ui.code.pos) {
+    if go_next
+        && let Some(m) =
+            next_match(&find_all(&app.ui.code.buf, &app.ui.code_find, app.ui.code_case), app.ui.code.pos)
+    {
         let (a, b) = (char_index(&app.ui.code.buf, m.start), char_index(&app.ui.code.buf, m.end));
         app.ui.code.pos = m.end;
         let ctx = ui.ctx().clone();
@@ -372,7 +410,11 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
         } else {
             let mut j = LayoutJob::default();
             j.wrap.max_width = f32::INFINITY;
-            j.append(text.as_str(), 0.0, TextFormat { font_id: FontId::monospace(12.5), color: plain, ..Default::default() });
+            j.append(
+                text.as_str(),
+                0.0,
+                TextFormat { font_id: FontId::monospace(12.5), color: plain, ..Default::default() },
+            );
             j
         };
         ui.fonts_mut(|f| f.layout_job(job))
@@ -387,10 +429,17 @@ pub fn panel(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
             let idle = large
                 && !ui.memory(|m| m.has_focus(editor_id))
                 && !ui.rect_contains_pointer(ui.clip_rect())
-                && !ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::AccessKitActionRequest(_) | egui::Event::Ime(_))));
+                && !ui.input(|i| {
+                    i.events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::AccessKitActionRequest(_) | egui::Event::Ime(_)))
+                });
             if idle {
                 let galley = layouter(ui, buf, f32::INFINITY);
-                let size = galley.size().max(egui::vec2(ui.available_width(), 40. * ui.text_style_height(&egui::TextStyle::Monospace)));
+                let size = galley.size().max(egui::vec2(
+                    ui.available_width(),
+                    40. * ui.text_style_height(&egui::TextStyle::Monospace),
+                ));
                 let (_, rect) = ui.allocate_space(size);
                 let r = ui.interact(rect, editor_id, egui::Sense::click_and_drag());
                 ui.painter().galley(rect.min, galley, plain);
@@ -425,9 +474,11 @@ mod tests {
 
     #[test]
     fn tokens_cover_the_text_exactly() {
-        for (t, l) in
-            [("const a = 'x'; // hi\nlet é = 12;", Lang::Js), ("a{color:#fff;/*c*/}", Lang::Css), ("<p class=\"a\">héllo</p><!-- c -->", Lang::Html)]
-        {
+        for (t, l) in [
+            ("const a = 'x'; // hi\nlet é = 12;", Lang::Js),
+            ("a{color:#fff;/*c*/}", Lang::Css),
+            ("<p class=\"a\">héllo</p><!-- c -->", Lang::Html),
+        ] {
             let toks = tokenize(t, l);
             let joined: String = toks.iter().map(|(r, _)| &t[r.clone()]).collect();
             assert_eq!(joined, t);

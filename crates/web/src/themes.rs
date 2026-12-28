@@ -128,6 +128,7 @@ impl Theme {
 
     pub(crate) fn studio(&self) -> String {
         let [background, floor] = self.studio;
-        include_str!("../template/studio.js").replace("background: 0xf1eadb,", &format!("background: 0x{background:06x},\n  floor: 0x{floor:06x},"))
+        include_str!("../template/studio.js")
+            .replace("background: 0xf1eadb,", &format!("background: 0x{background:06x},\n  floor: 0x{floor:06x},"))
     }
 }

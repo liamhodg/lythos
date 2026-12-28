@@ -26,7 +26,8 @@ fn main() -> std::process::ExitCode {
     }
     // Custom cache folder lets parallel runs (such as self-tests) live beside an open app.
     lythos_platform::finder::install_early();
-    let cache = std::env::var_os("LYTHOS_CACHE").map_or_else(|| std::env::temp_dir().join("lythos-chromium"), std::path::PathBuf::from);
+    let cache = std::env::var_os("LYTHOS_CACHE")
+        .map_or_else(|| std::env::temp_dir().join("lythos-chromium"), std::path::PathBuf::from);
     let runtime = match lythos_stage::boot(cache) {
         Boot::Subprocess(code) => return std::process::ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Boot::Failed(why) => {
@@ -64,15 +65,25 @@ fn main() -> std::process::ExitCode {
                 None => ctx.request_repaint_after(Duration::from_millis(12)),
             });
             let services = Services {
-                pick_picture: Some(Box::new(|| rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp"]).pick_file())),
+                pick_picture: Some(Box::new(|| {
+                    rfd::FileDialog::new()
+                        .add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp"])
+                        .pick_file()
+                })),
                 clipboard_image: Some(Box::new(clipboard_png)),
                 cursor: Some(Box::new(cursor_position)),
-                pick_open: Some(Box::new(|| rfd::FileDialog::new().add_filter("Lythos deck", &["lys"]).pick_file())),
-                pick_font: Some(Box::new(|| rfd::FileDialog::new().add_filter("Fonts", &["woff2", "woff", "ttf", "otf"]).pick_file())),
+                pick_open: Some(Box::new(|| {
+                    rfd::FileDialog::new().add_filter("Lythos deck", &["lys"]).pick_file()
+                })),
+                pick_font: Some(Box::new(|| {
+                    rfd::FileDialog::new().add_filter("Fonts", &["woff2", "woff", "ttf", "otf"]).pick_file()
+                })),
                 pick_save: Some(Box::new(|name| rfd::FileDialog::new().set_file_name(name).save_file())),
                 pick_attachments: Some(Box::new(|| rfd::FileDialog::new().pick_files().unwrap_or_default())),
                 pick_folder: Some(Box::new(|| rfd::FileDialog::new().pick_folder())),
-                pick_import: Some(Box::new(|| rfd::FileDialog::new().add_filter("Slide deck", &["pdf", "pptx"]).pick_file())),
+                pick_import: Some(Box::new(|| {
+                    rfd::FileDialog::new().add_filter("Slide deck", &["pdf", "pptx"]).pick_file()
+                })),
                 render_pdf: Some(lythos_platform::pdf::render_pages),
             };
             let mut stage = CefStage::new();
@@ -111,8 +122,11 @@ fn main() -> std::process::ExitCode {
 }
 
 fn app_icon() -> egui::IconData {
-    let decoder = png::Decoder::new(std::io::Cursor::new(&include_bytes!("../../../assets/icon/lythos-512.png")[..]));
-    let Ok(mut reader) = decoder.read_info() else { return egui::IconData::default() };
+    let decoder =
+        png::Decoder::new(std::io::Cursor::new(&include_bytes!("../../../assets/icon/lythos-512.png")[..]));
+    let Ok(mut reader) = decoder.read_info() else {
+        return egui::IconData::default();
+    };
     let mut buf = vec![0; reader.output_buffer_size()];
     match reader.next_frame(&mut buf) {
         Ok(info) if info.color_type == png::ColorType::Rgba && info.bit_depth == png::BitDepth::Eight => {

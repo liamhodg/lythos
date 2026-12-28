@@ -3,7 +3,7 @@
 ## Targets and budgets
 
 - **Latency targets:** under 5 ms per Rust edit, 10 ms per undo or redo, 16.7 ms per 60 Hz frame, 150 ms for a repeat save and 500 ms to open the reference fixture before rendering.
-- **Deterministic retention budgets:** at most three raw export frames in flight, 512 MiB cap on compressed PDF images, 64 KiB diagnostic journal (512 records + last rejection), and up to ~22 MiB extra BGRA texture at 3200 × 1800 for two-frame buffered macOS GPU playback.
+- **Deterministic retention budgets:** at most three raw export frames in flight, 512 MiB cap on compressed PDF images, and up to ~22 MiB extra BGRA texture at 3200 × 1800 for two-frame buffered macOS GPU playback.
 - **Regression bar:** investigate repeatable p95 regressions above 10% on the same machine, fixture, profile, transport and resolution.
 
 ## Engine benchmark

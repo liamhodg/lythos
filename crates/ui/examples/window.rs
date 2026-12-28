@@ -57,7 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     if std::env::var_os("DARK").is_some() {
-        app.ui.brightness = lythos_chrome::theme::Brightness::Dark;
+        app.ui.set_theme(1);
     }
     let mut h = egui_kittest::Harness::builder()
         .with_size(vec2(1500.0, 950.0))

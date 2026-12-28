@@ -84,7 +84,9 @@ fn find(id: &str) -> Option<Does> {
     fn look(entries: &[Entry], rest: &str) -> Option<Does> {
         entries.iter().find_map(|entry| match entry {
             Entry::Item(label, _, does) if *label == rest => Some(*does),
-            Entry::Menu(label, children) => rest.strip_prefix(label).and_then(|r| r.strip_prefix('/')).and_then(|r| look(children, r)),
+            Entry::Menu(label, children) => {
+                rest.strip_prefix(label).and_then(|r| r.strip_prefix('/')).and_then(|r| look(children, r))
+            }
             _ => None,
         })
     }

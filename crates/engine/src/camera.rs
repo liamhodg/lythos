@@ -1,6 +1,20 @@
 //! Three.js coordinates are right-handed, with +Y up and +Z toward the viewer.
 
+use lythos_model::CamKey;
+
 pub type Vec3 = [f64; 3];
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+pub struct Sphere {
+    pub c: Vec3,
+    pub r: f64,
+}
+
+impl Sphere {
+    pub(crate) fn valid(&self) -> bool {
+        self.r >= 0.0 && self.r.is_finite() && self.c.iter().all(|v| v.is_finite())
+    }
+}
 
 fn sub(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -51,7 +65,14 @@ pub struct FramingOptions {
 
 impl Default for FramingOptions {
     fn default() -> Self {
-        Self { fov_deg: DEFAULT_FOV, aspect: 16.0 / 9.0, shift: 0.2, margin: 1.1, dir: DEFAULT_FRAME_DIR, push: 0.12 }
+        Self {
+            fov_deg: DEFAULT_FOV,
+            aspect: 16.0 / 9.0,
+            shift: 0.2,
+            margin: 1.1,
+            dir: DEFAULT_FRAME_DIR,
+            push: 0.12,
+        }
     }
 }
 
@@ -69,7 +90,7 @@ pub struct Framing {
 
 /// Fit two camera keys to world-space `(centre, radius)` spheres projected along `opts.dir`.
 /// Returns `None` for empty input, invalid geometry or a non-finite result.
-pub fn fit_camera(spheres: &[(Vec3, f64)], opts: FramingOptions) -> Option<Framing> {
+pub fn fit_camera(spheres: &[Sphere], opts: FramingOptions) -> Option<Framing> {
     if spheres.is_empty()
         || !(opts.fov_deg.is_finite() && opts.fov_deg > 0.0 && opts.fov_deg < 180.0)
         || !(opts.aspect.is_finite() && opts.aspect > 0.0)
@@ -80,8 +101,8 @@ pub fn fit_camera(spheres: &[(Vec3, f64)], opts: FramingOptions) -> Option<Frami
         return None;
     }
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for (c, r) in spheres {
-        if !r.is_finite() || *r < 0.0 || c.iter().any(|v| !v.is_finite()) {
+    for sphere @ Sphere { c, r } in spheres {
+        if !sphere.valid() {
             return None;
         }
         for i in 0..3 {
@@ -100,7 +121,7 @@ pub fn fit_camera(spheres: &[(Vec3, f64)], opts: FramingOptions) -> Option<Frami
     let right = if rlen > 1e-6 { scale(rx_raw, 1.0 / rlen) } else { [1.0, 0.0, 0.0] };
     let up_ax = cross(d, right);
     let (mut across, mut up, mut front, mut radius) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-    for (c, r) in spheres {
+    for Sphere { c, r } in spheres {
         let rel = sub(*c, target);
         across = across.max(dot(rel, right).abs() + *r);
         up = up.max(dot(rel, up_ax).abs() + *r);
@@ -181,7 +202,7 @@ impl Cam {
         Cam { pos, target: self.target }
     }
 
-    pub fn frame(&self, spheres: &[(Vec3, f64)], fov: f64) -> Option<Cam> {
+    pub fn frame(&self, spheres: &[Sphere], fov: f64) -> Option<Cam> {
         let (c, r) = union(spheres)?;
         let dir = norm(sub(self.target, self.pos));
         let back = r / (fov.to_radians() / 2.0).sin() * 1.1;
@@ -189,10 +210,9 @@ impl Cam {
     }
 }
 
-pub fn union(spheres: &[(Vec3, f64)]) -> Option<(Vec3, f64)> {
-    let mut it = spheres.iter().filter(|(c, r)| c.iter().all(|v| v.is_finite()) && r.is_finite());
-    let (mut c, mut r) = *it.next()?;
-    for (c2, r2) in it {
+fn union(spheres: &[Sphere]) -> Option<(Vec3, f64)> {
+    let (&Sphere { mut c, mut r }, rest) = spheres.split_first()?;
+    for Sphere { c: c2, r: r2 } in rest {
         let d = len(sub(*c2, c));
         if d + r2 <= r {
             continue;
@@ -210,21 +230,13 @@ pub fn union(spheres: &[(Vec3, f64)]) -> Option<(Vec3, f64)> {
     Some((c, r))
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Key {
-    pub t: f64,
-    pub pos: Vec3,
-    pub target: Vec3,
-    pub linear: bool,
-}
-
 fn smooth(x: f64) -> f64 {
     x * x * (3.0 - 2.0 * x)
 }
 
 /// What keys say at shot time `t`: the first key holds before it, keys interpolate with the ease
 /// of the later key between, and after the last key the position drifts.
-pub fn eval(keys: &[Key], drift: Vec3, t: f64) -> Option<Cam> {
+pub fn eval(keys: &[CamKey], drift: Vec3, t: f64) -> Option<Cam> {
     let first = keys.first()?;
     let last = keys.last()?;
     if t <= first.t {
@@ -236,16 +248,18 @@ pub fn eval(keys: &[Key], drift: Vec3, t: f64) -> Option<Cam> {
     let i = keys.iter().position(|k| k.t >= t)?;
     let (a, b) = (&keys[i - 1], &keys[i]);
     let mut x = (t - a.t) / (b.t - a.t);
-    if !b.linear {
+    if b.ease.as_deref() != Some("linear") {
         x = smooth(x);
     }
     let mix = |p: Vec3, q: Vec3| add(p, scale(sub(q, p), x));
     Some(Cam { pos: mix(a.pos, b.pos), target: mix(a.target, b.target) })
 }
 
-/// Which key an edit changes: within 0.05 s of the playhead, else the nearest.
-pub fn key_at(keys: &[Key], playhead: f64) -> Option<usize> {
-    keys.iter().enumerate().min_by(|(_, a), (_, b)| (a.t - playhead).abs().total_cmp(&(b.t - playhead).abs())).map(|(i, _)| i)
+pub fn nearest_key(keys: &[CamKey], playhead: f64) -> Option<usize> {
+    keys.iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| (a.t - playhead).abs().total_cmp(&(b.t - playhead).abs()))
+        .map(|(i, _)| i)
 }
 
 #[cfg(test)]
@@ -293,7 +307,9 @@ mod tests {
     #[test]
     fn frame_subject_centres_the_union_and_backs_away() {
         let c = cam();
-        let f = c.frame(&[([-10.0, 0.0, 0.0], 5.0), ([10.0, 0.0, 0.0], 5.0)], 38.0).expect("framed");
+        let f = c
+            .frame(&[Sphere { c: [-10.0, 0.0, 0.0], r: 5.0 }, Sphere { c: [10.0, 0.0, 0.0], r: 5.0 }], 38.0)
+            .expect("framed");
         assert_eq!(f.target, [0.0, 0.0, 0.0]);
         let r = 15.0;
         let want = r / (19f64.to_radians()).sin() * 1.1;
@@ -304,55 +320,69 @@ mod tests {
     #[test]
     fn keys_interpolate_hold_and_drift() {
         let keys = vec![
-            Key { t: 0.0, pos: [0.0, 0.0, 0.0], target: [0.0; 3], linear: false },
-            Key { t: 2.0, pos: [10.0, 0.0, 0.0], target: [0.0; 3], linear: true },
+            CamKey::default(),
+            CamKey { t: 2.0, pos: [10.0, 0.0, 0.0], ease: Some("linear".into()), ..Default::default() },
         ];
         assert_eq!(eval(&keys, [1.0, 0.0, 0.0], -1.0).map(|c| c.pos[0]), Some(0.0));
         assert_eq!(eval(&keys, [1.0, 0.0, 0.0], 1.0).map(|c| c.pos[0]), Some(5.0), "linear into the later key");
         assert_eq!(eval(&keys, [1.0, 0.0, 0.0], 4.0).map(|c| c.pos[0]), Some(12.0), "drift after the last key");
-        let smooth_keys = vec![keys[0].clone(), Key { linear: false, ..keys[1].clone() }];
+        let smooth_keys = vec![keys[0].clone(), CamKey { ease: None, ..keys[1].clone() }];
         assert!((eval(&smooth_keys, [0.0; 3], 0.5).map(|c| c.pos[0]).unwrap_or(0.0) - 1.5625).abs() < 1e-9);
-        assert_eq!(key_at(&keys, 1.9), Some(1));
-        assert_eq!(key_at(&keys, 0.04), Some(0));
+        assert_eq!(nearest_key(&keys, 1.9), Some(1));
+        assert_eq!(nearest_key(&keys, 0.04), Some(0));
     }
 
     #[test]
     fn a_wide_plate_is_framed_to_fit_beside_the_card() {
         let opts = FramingOptions { margin: 1.15, dir: [0.0, 0.0, 1.0], ..FramingOptions::default() };
-        let f = fit_camera(&[([904.0, 11.0, -1.4], 24.0)], opts).expect("framed");
+        let f = fit_camera(&[Sphere { c: [904.0, 11.0, -1.4], r: 24.0 }], opts).expect("framed");
         assert_eq!(f.target[0], 904.0);
         assert!(f.start[2] > f.end[2] && f.end[2] > 0.0, "the push-in comes closer: {f:?}");
         assert!(f.radius > 20.0);
 
-        let top = fit_camera(&[([-10.0, 0.0, 0.0], 2.0), ([10.0, 0.0, 0.0], 2.0)], FramingOptions { dir: [0.0, 1.0, 0.0], push: 0.0, ..opts })
-            .expect("top-down multi-sphere framing");
+        let top = fit_camera(
+            &[Sphere { c: [-10.0, 0.0, 0.0], r: 2.0 }, Sphere { c: [10.0, 0.0, 0.0], r: 2.0 }],
+            FramingOptions { dir: [0.0, 1.0, 0.0], push: 0.0, ..opts },
+        )
+        .expect("top-down multi-sphere framing");
         assert_eq!(top.target, [0.0, 0.0, 0.0]);
         assert_eq!(top.start, top.end);
         assert!(top.start[1] > 0.0 && top.radius >= 12.0 - 1e-9);
 
         assert!(fit_camera(&[], opts).is_none());
-        assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { dir: [0.0; 3], ..opts }).is_none());
-        assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { dir: [f64::NAN, 0.0, 1.0], ..opts }).is_none());
-        assert!(fit_camera(&[([f64::NAN, 0.0, 0.0], 1.0)], opts).is_none());
-        assert!(fit_camera(&[([0.0; 3], -1.0)], opts).is_none());
-        assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { fov_deg: 0.0, ..opts }).is_none());
-        assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { fov_deg: 180.0, ..opts }).is_none());
-        assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { aspect: 0.0, ..opts }).is_none());
-        assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { margin: 0.0, ..opts }).is_none());
-        assert!(fit_camera(&[([0.0; 3], 1.0)], FramingOptions { push: 1.0, ..opts }).is_none());
-        assert!(fit_camera(&[([f64::MAX, 0.0, 0.0], f64::MAX)], opts).is_none());
+        assert!(fit_camera(&[Sphere { c: [0.0; 3], r: 1.0 }], FramingOptions { dir: [0.0; 3], ..opts }).is_none());
+        assert!(
+            fit_camera(&[Sphere { c: [0.0; 3], r: 1.0 }], FramingOptions { dir: [f64::NAN, 0.0, 1.0], ..opts })
+                .is_none()
+        );
+        assert!(fit_camera(&[Sphere { c: [f64::NAN, 0.0, 0.0], r: 1.0 }], opts).is_none());
+        assert!(fit_camera(&[Sphere { c: [0.0; 3], r: -1.0 }], opts).is_none());
+        assert!(fit_camera(&[Sphere { c: [0.0; 3], r: 1.0 }], FramingOptions { fov_deg: 0.0, ..opts }).is_none());
+        assert!(
+            fit_camera(&[Sphere { c: [0.0; 3], r: 1.0 }], FramingOptions { fov_deg: 180.0, ..opts }).is_none()
+        );
+        assert!(fit_camera(&[Sphere { c: [0.0; 3], r: 1.0 }], FramingOptions { aspect: 0.0, ..opts }).is_none());
+        assert!(fit_camera(&[Sphere { c: [0.0; 3], r: 1.0 }], FramingOptions { margin: 0.0, ..opts }).is_none());
+        assert!(fit_camera(&[Sphere { c: [0.0; 3], r: 1.0 }], FramingOptions { push: 1.0, ..opts }).is_none());
+        assert!(fit_camera(&[Sphere { c: [f64::MAX, 0.0, 0.0], r: f64::MAX }], opts).is_none());
     }
 }
 
 #[cfg(test)]
 mod projection_tests {
-    use super::{FramingOptions, fit_camera};
+    use super::{FramingOptions, Sphere, fit_camera};
 
     #[test]
     fn matching_lens_fits_the_subject_and_push_deliberately_moves_closer() {
         for fov in [20.0, 38.0] {
-            let opts = FramingOptions { fov_deg: fov, shift: 0.0, dir: [0.0, 0.0, 1.0], push: 0.12, ..Default::default() };
-            let fit = fit_camera(&[([0.0; 3], 1.0)], opts).unwrap();
+            let opts = FramingOptions {
+                fov_deg: fov,
+                shift: 0.0,
+                dir: [0.0, 0.0, 1.0],
+                push: 0.12,
+                ..Default::default()
+            };
+            let fit = fit_camera(&[Sphere { c: [0.0; 3], r: 1.0 }], opts).unwrap();
             let project = |z: f64, lens: f64| 1.0 / (z * (lens.to_radians() / 2.0).tan());
             let start = project(fit.start[2], fov);
             assert!((start - 0.9 / 1.1).abs() < 1e-9);

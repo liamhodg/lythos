@@ -62,7 +62,9 @@ fn export(args: &[String]) -> Result<String, String> {
         return Err(USAGE.into());
     };
     let mut s = open(deck)?;
-    let r = s.execute(cmd, &json!({ "to": out, "confirmed": args.iter().any(|a| a == "--yes") })).map_err(|e| e.to_string())?;
+    let r = s
+        .execute(cmd, &json!({ "to": out, "confirmed": args.iter().any(|a| a == "--yes") }))
+        .map_err(|e| e.to_string())?;
     Ok(format!("wrote {}", r["to"].as_str().unwrap_or(out)))
 }
 

@@ -34,7 +34,7 @@ impl LythosApp {
             Some("Export it as a PDF from PowerPoint or Keynote, then import the PDF.")
         } else if extension != "pdf" {
             Some("Only a PDF of a slide deck can be imported.")
-        } else if self.importing.is_some() || self.chat.is_running() {
+        } else if self.docs.importing.is_some() || self.chat.is_running() {
             Some("Wait for the reply to finish, then import.")
         } else if self.edits_locked() {
             Some("Leave the slide show before importing.")
@@ -68,11 +68,11 @@ impl LythosApp {
         });
         self.toast = Some(Toast::info(format!("Reading {name}…")));
         self.ui.backstage = false;
-        self.importing = Some(Importing { name, source, workspace, template, rx });
+        self.docs.importing = Some(Importing { name, source, workspace, template, rx });
     }
 
     pub(crate) fn import_pump(&mut self, ctx: &egui::Context) {
-        let Some(job) = &self.importing else { return };
+        let Some(job) = &self.docs.importing else { return };
         let outcome = match job.rx.try_recv() {
             Ok(r) => r,
             Err(TryRecvError::Empty) => {
@@ -81,7 +81,7 @@ impl LythosApp {
             }
             Err(TryRecvError::Disconnected) => Err("The pages could not be drawn.".to_owned()),
         };
-        let Some(job) = self.importing.take() else { return };
+        let Some(job) = self.docs.importing.take() else { return };
         let pages = match outcome {
             Ok(p) => p,
             Err(why) => {
@@ -92,7 +92,9 @@ impl LythosApp {
         if self.run("file.new", json!({ "template": job.template })).is_none() {
             return;
         }
-        let Some(uid) = self.session.active().map(|d| d.uid) else { return };
+        let Some(uid) = self.session.active().map(|d| d.uid) else {
+            return;
+        };
         self.chat.reset_for(uid);
         let text = request(&job.name, &job.source, &pages);
         self.chat.workspace = Some(job.workspace);
@@ -106,7 +108,8 @@ impl LythosApp {
 
 fn request(name: &str, source: &Path, pages: &[PathBuf]) -> String {
     let folder = pages.first().and_then(|p| p.parent()).unwrap_or(source);
-    let last = pages.last().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let last =
+        pages.last().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     PROMPT
         .replace("{PAGE_COUNT}", &pages.len().to_string())
         .replace("{SOURCE}", &source.display().to_string())
@@ -119,7 +122,9 @@ fn request(name: &str, source: &Path, pages: &[PathBuf]) -> String {
 /// The part `[x0, y0, x1, y1]` of a PNG, and a short tag saying where it was.
 pub(crate) fn crop(bytes: &[u8], area: &Value) -> Result<(Vec<u8>, String), String> {
     let n: Vec<f64> = area.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-    let [x0, y0, x1, y1] = n[..] else { return Err("`box` is [x0, y0, x1, y1] in pixels.".into()) };
+    let [x0, y0, x1, y1] = n[..] else {
+        return Err("`box` is [x0, y0, x1, y1] in pixels.".into());
+    };
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|_| "Only a PNG can be cut with `box`.".to_owned())?;
@@ -142,10 +147,7 @@ pub(crate) fn crop(bytes: &[u8], area: &Value) -> Result<(Vec<u8>, String), Stri
         part.extend_from_slice(&pixels[at + x0 as usize * step..at + x1 as usize * step]);
     }
     let mut out = Vec::new();
-    let mut encoder = png::Encoder::new(&mut out, x1 - x0, y1 - y0);
-    encoder.set_color(info.color_type);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header().and_then(|mut w| w.write_image_data(&part)).map_err(|e| e.to_string())?;
+    crate::picture::write_png(&mut out, x1 - x0, y1 - y0, info.color_type, &part).map_err(|e| e.to_string())?;
     Ok((out, format!("{x0}-{y0}")))
 }
 

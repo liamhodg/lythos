@@ -3,6 +3,7 @@ use lythos_model::Kind;
 use serde_json::{Value, json};
 
 use crate::app::LythosApp;
+use crate::pane::{draft_px, draft_text, row};
 use crate::theme::{self, Tokens};
 
 pub(crate) fn text_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &crate::app::SelectedBlock) {
@@ -12,15 +13,8 @@ pub(crate) fn text_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &
     let family = block.style_value("fontFamily").unwrap_or_default();
     let line_h = block.style_value("lineHeight").unwrap_or_default();
     let colour = block.style_value("color").unwrap_or_default();
-    let source = match t.kind {
-        Kind::Tag => &block.tag,
-        Kind::Title => &block.title,
-        Kind::Text => &block.text,
-        Kind::Html => &block.html,
-        _ => return,
-    };
-    let content = crate::equation::to_source(source.as_deref().unwrap_or_default());
-    let mut typed: Option<String> = None;
+    let Some((_, source)) = block.editable_text() else { return };
+    let content = crate::equation::to_source(source);
     let hand_written = [block.title.as_deref(), block.text.as_deref(), block.html.as_deref()]
         .into_iter()
         .flatten()
@@ -36,42 +30,44 @@ pub(crate) fn text_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &
     };
     let target = json!({ "slide": t.slide, "block": t.block });
     let mut run: Vec<(&'static str, Value)> = Vec::new();
-    let editable_kind = app.editing.is_none();
+    let editable_kind = !app.edit.is_active();
 
     ui.label(RichText::new("Block").font(theme::bold(12.0)).color(tk.text));
-    crate::pane::row(ui, tk, "Kind", |ui, lid| {
+    row(ui, tk, "Kind", |ui, lid| {
         let combo = egui::ComboBox::from_id_salt("kind").selected_text(kind_name(t.kind)).show_ui(ui, |ui| {
             for (k, name) in [("tag", "Tag"), ("title", "Title"), ("text", "Paragraph"), ("html", "HTML")] {
-                if ui.selectable_label(kind_name(t.kind) == name, name).clicked() && kind_name(t.kind) != name && editable_kind {
+                if ui.selectable_label(kind_name(t.kind) == name, name).clicked()
+                    && kind_name(t.kind) != name
+                    && editable_kind
+                {
                     run.push(("block.kind", json!({ "target": target, "kind": k })));
                 }
             }
         });
         combo.response.labelled_by(lid);
     });
+    let field_id = |name| egui::Id::unique(name).with((d.uid, t.slide, t.block));
     let content_label = ui.label(RichText::new("Content").font(theme::font(12.0)).color(tk.text_dim));
-    let id = egui::Id::unique("fmt-content").with((t.slide, t.block, content.len()));
-    let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| content.clone());
-    let r = ui
-        .add_enabled(editable_kind, egui::TextEdit::multiline(&mut text).desired_rows(3).desired_width(f32::INFINITY))
-        .labelled_by(content_label.id);
-    ui.data_mut(|d| d.insert_temp(id, text.clone()));
-    if r.lost_focus() && text != content {
-        typed = Some(text);
-        ui.data_mut(|d| d.remove_temp::<String>(id));
-    }
+    let id = field_id("fmt-content");
+    let typed = draft_text(ui, id, &content, |ui, text| {
+        ui.add_enabled(editable_kind, egui::TextEdit::multiline(text).desired_rows(3).desired_width(f32::INFINITY))
+            .labelled_by(content_label.id)
+    });
     let convert = hand_written
-        && ui.button("Convert equations to LaTeX").on_hover_text("Turns every hand-written equation in the deck into a LaTeX one").clicked();
+        && ui
+            .button("Convert equations to LaTeX")
+            .on_hover_text("Turns every hand-written equation in the deck into a LaTeX one")
+            .clicked();
     ui.add_space(6.0);
     ui.label(RichText::new("Font").font(theme::bold(12.0)).color(tk.text));
     // While the block is edited in place the page owns it: the fields wait for the edit to end.
-    let inline = matches!(t.kind, Kind::Title | Kind::Text | Kind::Tag) && app.editing.is_none();
-    crate::pane::row(ui, tk, "Family", |ui, lid| {
-        let id = egui::Id::unique("fmt-family").with((t.slide, t.block));
+    let inline = matches!(t.kind, Kind::Title | Kind::Text | Kind::Tag) && !app.edit.is_active();
+    row(ui, tk, "Family", |ui, lid| {
+        let id = field_id("fmt-family");
         let shown = if family.is_empty() { "Deck font" } else { first_family(family) };
         ui.add_enabled_ui(inline, |ui| {
             let combo = egui::ComboBox::from_id_salt(id).width(150.0).selected_text(shown).show_ui(ui, |ui| {
-                for f in family_choices(&app.page_fonts) {
+                for f in family_choices(&app.renderer.page_fonts) {
                     if ui.selectable_label(false, &f).clicked() {
                         run.push(("format.font", json!({ "target": target, "family": css_family(&f) })));
                     }
@@ -79,50 +75,56 @@ pub(crate) fn text_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &
             });
             combo.response.labelled_by(lid);
         });
-        if font_missing(family, &app.page_fonts) {
+        if font_missing(family, &app.renderer.page_fonts) {
             ui.label(RichText::new("⚠").color(egui::Color32::from_rgb(0xC0, 0x80, 0x00)))
                 .on_hover_text(format!("{shown} is not in this deck, so the page uses a fallback."));
         }
     });
-    crate::pane::row(ui, tk, "Size", |ui, lid| {
-        let id = egui::Id::unique("fmt-size").with((t.slide, t.block));
-        let mut v = ui.data_mut(|d| d.get_temp::<f64>(id)).unwrap_or_else(|| px.unwrap_or(0.0));
-        let r =
-            ui.add_enabled(editable_kind, egui::DragValue::new(&mut v).range(6.0..=400.0).suffix(" px").speed(0.5).max_decimals(1)).labelled_by(lid);
-        ui.data_mut(|d| d.insert_temp(id, v));
-        if (r.drag_stopped() || r.lost_focus()) && px.is_none_or(|p| (p - v).abs() > 0.05) && v >= 6.0 {
+    row(ui, tk, "Size", |ui, lid| {
+        if let Some(v) = draft_px(ui, field_id("fmt-size"), px, |ui, v| {
+            ui.add_enabled(
+                editable_kind,
+                egui::DragValue::new(v).range(6.0..=400.0).suffix(" px").speed(0.5).max_decimals(1),
+            )
+            .labelled_by(lid)
+        })
+        .filter(|v| *v >= 6.0)
+        {
             run.push(("format.size", json!({ "target": target, "px": v })));
-            ui.data_mut(|d| d.remove_temp::<f64>(id));
-        } else if !r.dragged() && !r.has_focus() {
-            ui.data_mut(|d| d.remove_temp::<f64>(id));
         }
     });
     if let Some(vw) = block.style_value("fontSize") {
-        ui.label(RichText::new(format!("Scales with window: {vw} of width")).font(theme::font(11.0)).color(tk.text_faint));
+        ui.label(
+            RichText::new(format!("Scales with window: {vw} of width"))
+                .font(theme::font(11.0))
+                .color(tk.text_faint),
+        );
     }
-    crate::pane::row(ui, tk, "Line height", |ui, lid| {
-        let id = egui::Id::unique("fmt-lh").with((t.slide, t.block));
-        let mut v = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| line_h.to_owned());
-        let r = ui.add_enabled(inline, egui::TextEdit::singleline(&mut v).hint_text("deck default").desired_width(80.0)).labelled_by(lid);
-        ui.data_mut(|d| d.insert_temp(id, v.clone()));
-        if r.lost_focus() && v != line_h {
+    row(ui, tk, "Line height", |ui, lid| {
+        if let Some(v) = draft_text(ui, field_id("fmt-lh"), line_h, |ui, v| {
+            ui.add_enabled(inline, egui::TextEdit::singleline(v).hint_text("deck default").desired_width(80.0))
+                .labelled_by(lid)
+        }) {
             match v.trim().parse::<f64>() {
                 Ok(n) => run.push(("format.line_height", json!({ "target": target, "value": n }))),
-                Err(_) if v.trim().is_empty() => run.push(("block.style", json!({ "target": target, "unset": ["lineHeight"] }))),
+                Err(_) if v.trim().is_empty() => {
+                    run.push(("block.style", json!({ "target": target, "unset": ["lineHeight"] })))
+                }
                 Err(_) => app.toast = Some(crate::toast::Toast::error("Line height is a number such as 1.12")),
             }
         }
     });
-    crate::pane::row(ui, tk, "Colour", |ui, lid| {
-        let id = egui::Id::unique("fmt-col").with((t.slide, t.block));
-        let mut v = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| colour.to_owned());
-        if let Some(c) = parse_hex(&v) {
-            let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
-            ui.painter().rect_filled(r, 3.0, c);
-        }
-        let r = ui.add_enabled(editable_kind, egui::TextEdit::singleline(&mut v).hint_text("#1D1A17").desired_width(90.0)).labelled_by(lid);
-        ui.data_mut(|d| d.insert_temp(id, v.clone()));
-        if r.lost_focus() && v != colour && !v.trim().is_empty() {
+    row(ui, tk, "Colour", |ui, lid| {
+        if let Some(v) = draft_text(ui, field_id("fmt-col"), colour, |ui, v| {
+            if let Some(c) = parse_hex(v) {
+                let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+                ui.painter().rect_filled(r, 3.0, c);
+            }
+            ui.add_enabled(editable_kind, egui::TextEdit::singleline(v).hint_text("#1D1A17").desired_width(90.0))
+                .labelled_by(lid)
+        })
+        .filter(|v| !v.trim().is_empty())
+        {
             run.push(("format.colour", json!({ "target": target, "value": v.trim() })));
         }
     });
@@ -144,7 +146,11 @@ fn parse_hex(s: &str) -> Option<Color32> {
 
 fn family_choices(page: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for f in page.iter().map(|f| f.trim().trim_matches(['"', '\'']).to_owned()).chain(["serif", "sans-serif", "monospace"].map(String::from)) {
+    for f in page
+        .iter()
+        .map(|f| f.trim().trim_matches(['"', '\'']).to_owned())
+        .chain(["serif", "sans-serif", "monospace"].map(String::from))
+    {
         if !f.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(&f)) {
             out.push(f);
         }
@@ -192,7 +198,11 @@ fn font_missing(family: &str, declared: &[String]) -> bool {
         "sf pro",
     ];
     let first = first_family(family).to_ascii_lowercase();
-    if first.is_empty() || first.starts_with("var(") || GENERIC.contains(&first.as_str()) || COMMON.contains(&first.as_str()) {
+    if first.is_empty()
+        || first.starts_with("var(")
+        || GENERIC.contains(&first.as_str())
+        || COMMON.contains(&first.as_str())
+    {
         return false;
     }
     !declared.iter().any(|d| d.trim_matches(['"', '\'']).eq_ignore_ascii_case(&first))

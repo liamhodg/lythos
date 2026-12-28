@@ -10,7 +10,9 @@ fn opened(dir: &std::path::Path) -> Session {
 }
 
 fn files(dir: &std::path::Path) -> usize {
-    std::fs::read_dir(dir).map(|r| r.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "lys")).count()).unwrap_or(0)
+    std::fs::read_dir(dir)
+        .map(|r| r.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "lys")).count())
+        .unwrap_or(0)
 }
 
 #[test]
@@ -30,6 +32,38 @@ fn a_copy_is_written_ten_seconds_after_the_last_edit_and_at_most_every_sixty() {
     assert_eq!(s.recovery_tick(t0 + Duration::from_secs(30)), 0, "spacing keeps it to once a minute");
     assert_eq!(s.recovery_tick(t0 + Duration::from_secs(75)), 1);
     assert_eq!(s.recovery_tick(t0 + Duration::from_secs(200)), 0);
+}
+
+#[test]
+fn continuous_editing_still_writes_a_recovery_copy_within_the_maximum_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = opened(dir.path());
+    let t0 = Instant::now();
+    let mut writes = 0usize;
+    let mut last_write_step = None;
+    // Edit every 5 seconds for three minutes: never reaches the 10-second quiet window.
+    for step in 0..=36 {
+        let now = t0 + Duration::from_secs(step * 5);
+        edit(&mut s, &format!("c{step}"));
+        let n = s.recovery_tick(now);
+        if n > 0 {
+            writes += n;
+            last_write_step = Some(step);
+        }
+    }
+    assert!(writes >= 2, "expected periodic recovery writes during continuous editing, got {writes}");
+    assert!(
+        last_write_step.is_some_and(|step| step >= 24),
+        "expected a second write after the first interval: {last_write_step:?}"
+    );
+    let latest = recovery::list(dir.path()).remove(0);
+    let recovered = recover(dir.path(), &latest);
+    let expected = format!("notes/c{}.txt", last_write_step.unwrap());
+    assert!(
+        recovered.doc().unwrap().archive().contains(&expected),
+        "latest recovery copy should contain {expected}"
+    );
+    assert!(!recovered.doc().unwrap().archive().contains("notes/c36.txt") || last_write_step == Some(36));
 }
 
 #[test]
@@ -54,7 +88,13 @@ fn a_killed_session_leaves_a_copy_that_opens_with_the_edit_and_a_clean_save_leav
     s.recovery_tick(t1);
     s.recovery_tick(t1 + Duration::from_secs(12));
     assert_eq!(files(dir.path()), 1);
-    s.execute("file.close", &json!({})).unwrap();
+    let context = s.doc().unwrap().context();
+    assert!(s.execute("file.close", &json!({})).is_err());
+    assert!(s.execute("file.close", &json!({"discard":"false"})).is_err());
+    assert!(s.execute_at(context, "file.close", &json!({})).is_err());
+    assert_eq!(files(dir.path()), 1);
+    assert_eq!(s.doc().unwrap().context(), context);
+    s.execute("file.close", &json!({"discard":true})).unwrap();
     assert_eq!(files(dir.path()), 0);
 }
 
@@ -80,7 +120,7 @@ fn closing_a_deck_leaves_the_copies_of_another_run_with_the_same_document_number
         copy_of(s, 0);
     }
     assert_eq!(files(dir.path()), 2, "neither copy overwrote the other");
-    second.execute("file.close", &json!({})).unwrap();
+    second.execute("file.close", &json!({"discard":true})).unwrap();
     assert_eq!(files(dir.path()), 1);
 }
 
@@ -101,7 +141,8 @@ fn a_recovered_deck_saves_over_its_original_unless_that_has_changed_since() {
         }
         let mut next = Session::new();
         next.recovery.dir = Some(dir.path().to_path_buf());
-        let report = next.execute("file.recover", &json!({ "file": entry.file, "original": entry.original })).unwrap();
+        let report =
+            next.execute("file.recover", &json!({ "file": entry.file, "original": entry.original })).unwrap();
         assert_eq!(next.doc().unwrap().title(), "talk");
         assert_eq!(report["title"], "talk");
         assert!(next.recent.items.iter().all(|item| std::path::Path::new(&item.path) != entry.file));
@@ -136,6 +177,61 @@ fn recover(dir: &std::path::Path, entry: &recovery::Entry) -> Session {
     s.recovery.dir = Some(dir.to_owned());
     s.execute("file.recover", &json!({"file":entry.file, "original":entry.original})).unwrap();
     s
+}
+
+#[test]
+fn divergent_recovery() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut first = opened(dir);
+    edit(&mut first, "seed");
+    let seed = copy_of(&mut first, 0);
+    drop(first);
+
+    // Both sessions recover the seed before either writes its own edits.
+    let mut a = recover(dir, &seed);
+    let mut b = recover(dir, &seed);
+    edit(&mut a, "only-a");
+    let branch_a = copy_of(&mut a, 0);
+    drop(a);
+    edit(&mut b, "only-b");
+    copy_of(&mut b, 0);
+    edit(&mut b, "only-b2");
+    copy_of(&mut b, 100);
+    drop(b);
+
+    let offers = recovery::list(dir);
+    assert!(offers.contains(&branch_a), "both branches should be offered at startup");
+    let branch_b = offers.iter().find(|e| e.file != branch_a.file).unwrap();
+    let mut next = recover(dir, branch_b);
+    assert!(next.doc().unwrap().archive().contains("notes/only-b2.txt"));
+    assert!(!next.doc().unwrap().archive().contains("notes/only-a.txt"));
+    next.execute("file.save_as", &json!({"path":dir.join("saved.lys")})).unwrap();
+    assert_eq!(recovery::list(dir), vec![branch_a.clone()]);
+    assert!(recover(dir, &branch_a).doc().unwrap().archive().contains("notes/only-a.txt"));
+}
+
+#[test]
+fn overlapping_recovery() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut s = opened(dir);
+    edit(&mut s, "seed");
+    let old = copy_of(&mut s, 0);
+    let deck = std::fs::read(&old.file).unwrap();
+    let note = std::fs::read(old.file.with_extension("json")).unwrap();
+    edit(&mut s, "new");
+    let latest = copy_of(&mut s, 100);
+    drop(s);
+
+    // Recreate a crash after publishing the replacement but before removing the old pair.
+    std::fs::write(&old.file, deck).unwrap();
+    std::fs::write(old.file.with_extension("json"), note).unwrap();
+    assert_eq!(recovery::list(dir), vec![latest.clone()]);
+    let mut next = recover(dir, &latest);
+    assert!(next.doc().unwrap().archive().contains("notes/new.txt"));
+    next.execute("file.save_as", &json!({"path":dir.join("saved.lys")})).unwrap();
+    assert!(recovery::list(dir).is_empty(), "old recovery resurfaced after save");
 }
 
 #[test]

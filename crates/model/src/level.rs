@@ -59,7 +59,13 @@ pub(crate) fn ordered_anchors(js: &str) -> Option<(usize, usize)> {
     pre.zip(post).filter(|(pre, post)| pre < post)
 }
 
-pub fn classify(has_index: bool, text_json: Option<&str>, app_js: Option<&str>, has_main_js: bool, has_package_json: bool) -> Level {
+pub fn classify(
+    has_index: bool,
+    text_json: Option<&str>,
+    app_js: Option<&str>,
+    has_main_js: bool,
+    has_package_json: bool,
+) -> Level {
     let has_cards = has_index && text_json.is_some_and(|t| DeckText::parse(t).is_ok());
     Level::from_members(has_cards, app_js, has_main_js, has_package_json)
 }
@@ -70,7 +76,8 @@ impl Level {
             return Level::PlayOnly;
         }
         // A framework deck loads its engine from modules and carries the hook marker itself.
-        let anchors = app_js.is_some_and(|js| js.contains(crate::patch::HOOK_MARK) || ordered_anchors(js).is_some());
+        let anchors =
+            app_js.is_some_and(|js| js.contains(crate::patch::HOOK_MARK) || ordered_anchors(js).is_some());
         if !anchors {
             return Level::Text;
         }

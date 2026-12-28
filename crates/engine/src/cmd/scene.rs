@@ -1,122 +1,119 @@
+mod camera;
 mod camera_edit;
-pub use camera_edit::{Authored, CameraEdit, CameraOp, Sample, Sphere};
+mod labels;
+mod shots;
 
-use indexmap::IndexMap;
-use lythos_model::{CamKey, CamOverride, DeckText, LabelOverride, Level, Patched, ShotOverride, Slide, StageData, Travel, patch_engine};
+pub use camera::DesignCamera;
+pub use camera_edit::{Authored, CameraEdit, CameraOp, Sample};
+pub(crate) use labels::{delete_labels, remove_labels};
+pub use shots::LAYOUTS;
+
+use camera::{CamPlan, plan_camera};
+use lythos_model::{Level, Patched, ShotOverride, StageData, Travel, patch_engine};
 use serde_json::{Value, json};
 
-use super::layout::adopt;
-use super::{CommandSpec, bad, cmd, has_doc};
-use crate::camera::{self, Cam, Key};
-use crate::{ClippedCard, DocState, EngineError, Request, Result, Session, ShotInfo, SlideClip, now_secs};
+use super::typed::TypedCommand;
+use super::{CommandSpec, Requires, bad, cmd, optional, required, schema, typed};
+use crate::{DocState, EngineError, Request, Result, Session, now_secs};
 
 pub fn specs() -> Vec<CommandSpec> {
+    let shot = |id, label, schema, run| cmd(id, label, &["Scene", "Shots"], schema, run).requires(Requires::Shots);
     vec![
-        cmd!("scene.speed", "Deck Speed", ["Scene", "Timing"], None, "{value: 0.25..3 | null}", has_doc, speed),
-        cmd!(
-            "shot.set",
-            "Shot Timing and Look",
-            ["Scene", "Timing"],
-            None,
-            "{key?, set?: {rate, tOff, tMax, still, poster, scrim, shift, shiftY, show, inset, travel}, unset?: [field]}",
-            has_doc,
-            shot_set
-        ),
-        cmd!(
-            "camera.edit",
-            "Edit Camera",
-            ["Scene", "Camera"],
-            None,
-            "{key?, op: orbit|pan|dolly|axis|frame|set|add_key|hold|delete_key|fov|shift, playhead?, authored?, dx?, dy?, delta?, axis?, spheres?, pos?, target?, fov?, index?, shift?, shiftY?}",
-            has_doc,
-            camera_edit
-        ),
-        cmd!(
+        typed::<SceneSpeed>("Deck Speed", &["Scene", "Timing"]),
+        cmd("shot.set", "Shot Timing and Look", &["Scene", "Timing"], shot_set_schema, shot_set),
+        typed::<CameraEdit>("Edit Camera", &["Scene", "Camera"]),
+        cmd(
             "camera.path",
             "Set Camera Path",
-            ["Scene", "Camera"],
-            None,
-            "{key?, keys: [{t, pos: [x, y, z], target: [x, y, z], ease?: smooth|linear}], fov?, shift?, shiftY?}",
-            has_doc,
-            camera_path
+            &["Scene", "Camera"],
+            camera::camera_path_schema,
+            camera::camera_path,
         ),
-        cmd!("camera.reset", "Reset to Authored", ["Scene", "Camera"], None, "{key?}", has_doc, camera_reset),
-        cmd!(
-            "label.set",
-            "3D Label",
-            ["Scene", "Labels"],
-            None,
-            "{id, set?: {dx, dy, hidden, delay, cls, text, big, local, on}, unset?: [field]}",
-            has_doc,
-            label_set
+        cmd(
+            "camera.reset",
+            "Reset to Authored",
+            &["Scene", "Camera"],
+            camera::camera_reset_schema,
+            camera::camera_reset,
         ),
-        cmd!("label.text", "3D Label Text", ["Scene", "Labels"], None, "{text, value}", has_doc, label_text),
-        cmd!(
-            "label.add",
-            "New 3D Label",
-            ["Scene", "Labels"],
-            None,
-            "{text?, group, local: [x, y, z], on?: [key], cls?, big?, delay?}",
-            has_doc,
-            label_add
+        cmd("label.set", "3D Label", &["Scene", "Labels"], labels::label_set_schema, labels::label_set),
+        cmd("label.text", "3D Label Text", &["Scene", "Labels"], labels::label_text_schema, labels::label_text),
+        cmd("label.add", "New 3D Label", &["Scene", "Labels"], labels::label_add_schema, labels::label_add)
+            .requires(Requires::Shots),
+        cmd(
+            "label.delete",
+            "Delete 3D Label",
+            &["Scene", "Labels"],
+            labels::label_delete_schema,
+            labels::label_delete,
         ),
-        cmd!("label.delete", "Delete 3D Label", ["Scene", "Labels"], None, "{id}", has_doc, label_delete),
-        cmd!(
-            "shot.new",
-            "New Shot",
-            ["Scene", "Shots"],
-            None,
-            "{base?: $empty | shot key, layout?: title|content|columns|section|centred|title-only|blank}",
-            has_doc,
-            shot_new
-        ),
-        cmd!("shot.continue", "Continue Card", ["Scene", "Shots"], None, "{}", has_doc, shot_continue),
-        cmd!("shot.duplicate", "Duplicate Shot", ["Scene", "Shots"], None, "{key? | keys?}", has_doc, shot_duplicate),
-        cmd!(noundo "shot.copy", "Copy Slides", ["Scene", "Shots"], None, "{key? | keys?} → {text}", has_doc, shot_copy),
-        cmd!("shot.cut", "Cut Slides", ["Scene", "Shots"], None, "{key? | keys?} → {text}", has_doc, shot_cut),
-        cmd!("shot.paste", "Paste Slides", ["Scene", "Shots"], None, "{text?: copied slides, after?: shot key}", has_doc, shot_paste),
-        cmd!("scene.remove_object", "Remove 3D Object", ["Scene"], None, "{name}", has_doc, remove_object),
-        cmd!("scene.restore_object", "Restore 3D Object", ["Scene"], None, "{name}", has_doc, restore_object),
-        cmd!("shot.hide", "Hide Shot", ["Scene", "Shots"], None, "{key? | keys?, hidden?: bool (default: toggle)}", has_doc, shot_hide),
-        cmd!("shot.join", "Join Previous Slide", ["Scene", "Shots"], None, "{key?}", has_doc, shot_join),
-        cmd!("shot.delete", "Delete Shot", ["Scene", "Shots"], None, "{key? | keys?}", has_doc, shot_delete),
-        cmd!(
-            "shot.move",
-            "Move Shot",
-            ["Scene", "Shots"],
-            None,
-            "{key? | keys?, to: card position among the slides staying put}",
-            has_doc,
-            shot_move
-        ),
-        cmd!("stage.prune", "Remove Unused Overrides", ["File", "Info"], None, "{shots?: [key], labels?: [id]}", has_doc, prune),
-        cmd!("design.camera", "Camera Movement", ["Design"], None, "{move: \"fly\" | \"cut\"}", has_doc, design_camera),
-        cmd!("design.var", "Card Palette", ["Design"], None, "{name, value | null}", has_doc, design_var),
+        shot("shot.new", "New Shot", shots::shot_new_schema, shots::shot_new),
+        shot("shot.continue", "Continue Card", schema::empty, shots::shot_continue),
+        shot("shot.duplicate", "Duplicate Shot", shots::shot_keys_schema, shots::shot_duplicate),
+        shot("shot.copy", "Copy Slides", shots::shot_keys_schema, shots::shot_copy).noundo(),
+        shot("shot.cut", "Cut Slides", shots::shot_keys_schema, shots::shot_cut),
+        shot("shot.paste", "Paste Slides", shots::shot_paste_schema, shots::shot_paste),
+        cmd("scene.remove_object", "Remove 3D Object", &["Scene"], shots::object_schema, shots::remove_object)
+            .requires(Requires::Shots),
+        cmd("scene.restore_object", "Restore 3D Object", &["Scene"], shots::object_schema, shots::restore_object),
+        shot("shot.hide", "Hide Shot", shots::shot_hide_schema, shots::shot_hide),
+        shot("shot.join", "Join Previous Slide", shots::shot_key_schema, shots::shot_join),
+        shot("shot.delete", "Delete Shot", shots::shot_keys_schema, shots::shot_delete),
+        shot("shot.move", "Move Shot", shots::shot_move_schema, shots::shot_move),
+        typed::<StagePrune>("Remove Unused Overrides", &["File", "Info"]),
+        typed::<DesignCamera>("Camera Movement", &["Design"]),
+        typed::<DesignVar>("Card Palette", &["Design"]),
     ]
 }
 
 fn current_key(d: &DocState) -> Result<String> {
-    d.live.shots.get(d.live.cur).map(|s| s.key.clone()).ok_or_else(|| EngineError::Other("the stage has not listed its shots yet".into()))
+    d.live
+        .current()
+        .map(|s| s.key.clone())
+        .ok_or_else(|| EngineError::Other("the stage has not listed its shots yet".into()))
 }
 
-fn key_of(d: &DocState, p: &Value) -> Result<String> {
-    match p.get("key").and_then(Value::as_str) {
-        Some(k) => Ok(k.to_owned()),
+fn key_of(d: &DocState, p: &Value, cmd: &str) -> Result<String> {
+    match optional(p, "key", cmd)? {
+        Some(k) => Ok(k),
         None => current_key(d),
     }
 }
 
-fn ensure_scene(d: &mut DocState) -> Result<bool> {
-    d.check_stage()?;
-    if d.level < Level::Scene {
-        return Err(EngineError::Other("This deck's engine does not expose its shots, so the Scene tab is off.".into()));
+/// Preserve the first known scene. A script can supply the original order
+/// only at playback, so give those decks an explicit blank title shot.
+pub(super) fn template_title(doc: &mut DocState) -> Result<()> {
+    ensure_scene(doc)?;
+    let stage = doc.stage_mut()?;
+    let shots = stage.shots.get_or_insert_default();
+    let first = match stage.order.take().and_then(|order| order.into_iter().next()) {
+        Some(key) => key,
+        None => {
+            let key = super::unique_id("lys-", 0, |key| shots.contains_key(key));
+            shots.insert(key.clone(), ShotOverride { base: Some("$empty".into()), ..Default::default() });
+            key
+        }
+    };
+    let title = shots.entry(first.clone()).or_default();
+    title.hidden = None;
+    title.same = Some(false);
+    stage.order = Some(vec![first]);
+    Ok(())
+}
+
+pub(crate) fn ensure_scene(doc: &mut DocState) -> Result<bool> {
+    doc.check_stage()?;
+    if doc.level < Level::Scene {
+        return Err(EngineError::Other(
+            "This deck's engine does not expose its shots, so the Scene tab is off.".into(),
+        ));
     }
-    let mut changed = d.ensure_runtime()?;
+    let mut changed = doc.ensure_runtime()?;
     let now = now_secs();
     for path in ["app.js", "src/main.js"] {
-        let Some(js) = d.member_str(path) else { continue };
-        if let Patched::Applied(new) = patch_engine(js) {
-            d.archive.set(path, new.into_bytes(), now)?;
+        let Some(source) = doc.member_str(path) else { continue };
+        if let Patched::Applied(patched) = patch_engine(source) {
+            doc.archive.set(path, patched.into_bytes(), now)?;
             changed = true;
         }
     }
@@ -125,13 +122,19 @@ fn ensure_scene(d: &mut DocState) -> Result<bool> {
 
 /// One undoable change to `stage.json`. A structural change (shots added, removed or reordered,
 /// labels created) reloads the page; any other is sent to it as `stage.set`.
-fn edit_stage(s: &mut Session, label: &str, structural: bool, f: impl FnOnce(&mut StageData) -> Result<()>) -> Result<()> {
-    let installed = s.edit(label, |d| {
-        let installed = ensure_scene(d)?;
-        f(d.stage_mut()?)?;
+fn edit_stage(
+    session: &mut Session,
+    label: &str,
+    structural: bool,
+    apply: impl FnOnce(&mut StageData) -> Result<()>,
+) -> Result<()> {
+    let installed = session.edit(label, |doc| {
+        let installed = ensure_scene(doc)?;
+        apply(doc.stage_mut()?)?;
         Ok(installed)
     })?;
-    s.push_request(if structural || installed { Request::Reload } else { Request::Stage });
+    let request = if structural || installed { Request::Reload } else { Request::Stage };
+    session.push_request(request);
     Ok(())
 }
 
@@ -147,1077 +150,243 @@ fn round3(n: f64) -> f64 {
     (n * 1000.0).round() / 1000.0
 }
 
-fn speed(s: &mut Session, p: &Value) -> Result<Value> {
-    let v = match p.get("value") {
-        Some(Value::Null) | None => None,
-        Some(v) => Some(num(v, "speed", 0.25, 3.0, "scene.speed")?).filter(|n| (n - 1.0).abs() > 1e-9),
-    };
-    edit_stage(s, "Deck speed", false, |st| {
-        st.speed = v;
-        Ok(())
-    })?;
-    Ok(Value::Null)
+#[derive(Clone, Copy, Debug)]
+pub struct SceneSpeed {
+    value: Option<f64>,
 }
 
-fn set_shot_field(o: &mut ShotOverride, name: &str, v: &Value) -> Result<()> {
-    const C: &str = "shot.set";
-    match name {
-        "rate" => o.rate = Some(num(v, "rate", 0.1, 10.0, C)?),
-        "tOff" => o.t_off = Some(num(v, "tOff", 0.0, 600.0, C)?),
-        "tMax" => o.t_max = Some(if v.is_null() { None } else { Some(num(v, "tMax", 0.0, 600.0, C)?) }),
-        "still" => o.still = Some(v.as_bool().ok_or_else(|| bad(C, "still is true or false"))?),
-        "poster" => o.poster = Some(num(v, "poster", 0.0, 600.0, C)?),
-        "scrim" => o.scrim = Some(num(v, "scrim", 0.0, 1.0, C)?),
-        "shift" => o.shift = Some(num(v, "shift", -0.5, 0.5, C)?),
-        "shiftY" => o.shift_y = Some(num(v, "shiftY", -0.5, 0.5, C)?),
-        "show" => {
-            let a = v.as_array().ok_or_else(|| bad(C, "show is a list of group names"))?;
-            o.show = Some(a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect());
-        }
-        "inset" => o.inset = Some(v.clone()).filter(|x| x.as_object().is_some_and(|m| !m.is_empty())),
-        "travel" => {
-            let t = Travel {
-                extra: o.travel.as_ref().map(|t| t.extra.clone()).unwrap_or_default(),
-                dur: v.get("dur").map(|x| num(x, "travel.dur", 0.1, 30.0, C)).transpose()?,
-                lift: v.get("lift").map(|x| num(x, "travel.lift", 0.0, 500.0, C)).transpose()?,
-            };
-            o.travel = Some(t).filter(|t| t.dur.is_some() || t.lift.is_some());
-        }
-        other => return Err(bad(C, format!("no shot field {other}"))),
+impl SceneSpeed {
+    pub fn new(value: Option<f64>) -> Result<Self> {
+        let value = match value {
+            None => None,
+            Some(n) if n.is_finite() && (0.25..=3.0).contains(&n) => {
+                Some(round3(n)).filter(|v| (v - 1.0).abs() > 1e-9)
+            }
+            Some(_) => return Err(bad("scene.speed", "speed is between 0.25 and 3")),
+        };
+        Ok(Self { value })
     }
-    Ok(())
 }
 
-fn unset_shot_field(o: &mut ShotOverride, name: &str) -> Result<()> {
+impl TypedCommand for SceneSpeed {
+    const ID: &'static str = "scene.speed";
+
+    fn decode(p: &Value) -> Result<Self> {
+        Self::new(required(p, "value", Self::ID)?)
+    }
+
+    fn schema() -> Value {
+        schema::obj(
+            json!({ "value": { "oneOf": [schema::range(0.25..=3.0), { "type": "null" }] } }),
+            &["value"],
+            json!([{ "value": 1.0 }]),
+        )
+    }
+
+    fn run(self, s: &mut Session) -> Result<Value> {
+        edit_stage(s, "Deck speed", false, |st| {
+            st.speed = self.value;
+            Ok(())
+        })?;
+        Ok(Value::Null)
+    }
+}
+
+fn shot_set_schema() -> Value {
+    let s = schema::obj(
+        json!({
+            "key": schema::str_(),
+            "set": { "type": "object" },
+            "unset": { "type": "array", "items": schema::str_() },
+            "strict": { "type": "boolean", "default": false }
+        }),
+        &[],
+        json!([{ "set": { "still": true } }]),
+    );
+    schema::with_all_of(s, json!([schema::non_empty_patch()]))
+}
+
+fn shot_field(o: &mut ShotOverride, name: &str, value: Option<&Value>) -> Result<()> {
+    const CMD: &str = "shot.set";
+    let number = |lo, hi| value.map(|v| num(v, name, lo, hi, CMD)).transpose();
     match name {
-        "rate" => o.rate = None,
-        "tOff" => o.t_off = None,
-        "tMax" => o.t_max = None,
-        "still" => o.still = None,
-        "poster" => o.poster = None,
-        "scrim" => o.scrim = None,
-        "shift" => o.shift = None,
-        "shiftY" => o.shift_y = None,
-        "show" => o.show = None,
-        "inset" => o.inset = None,
-        "travel" => o.travel = None,
-        "cam" => o.cam = None,
-        other => return Err(bad("shot.set", format!("no shot field {other}"))),
+        "rate" => o.rate = number(0.1, 10.0)?,
+        "tOff" => o.t_off = number(0.0, 600.0)?,
+        "tMax" if value == Some(&Value::Null) => o.t_max = Some(None),
+        "tMax" => o.t_max = number(0.0, 600.0)?.map(Some),
+        "still" => o.still = super::decode(value, name, CMD)?,
+        "poster" => o.poster = number(0.0, 600.0)?,
+        "scrim" => o.scrim = number(0.0, 1.0)?,
+        "shift" => o.shift = number(-0.5, 0.5)?,
+        "shiftY" => o.shift_y = number(-0.5, 0.5)?,
+        "show" => o.show = super::decode(value, name, CMD)?,
+        "cam" if value.is_none() => o.cam = None,
+        "inset" => {
+            o.inset = match value {
+                None | Some(Value::Null) => None,
+                Some(Value::Object(map)) => (!map.is_empty()).then(|| Value::Object(map.clone())),
+                _ => return Err(bad(CMD, "inset is an object or null")),
+            }
+        }
+        "travel" => {
+            o.travel = match value {
+                None | Some(Value::Null) => None,
+                Some(Value::Object(map)) => {
+                    let dur = map.get("dur").map(|v| num(v, "travel.dur", 0.1, 30.0, CMD)).transpose()?;
+                    let lift = map.get("lift").map(|v| num(v, "travel.lift", 0.0, 500.0, CMD)).transpose()?;
+                    let extra = o.travel.take().map(|t| t.extra).unwrap_or_default();
+                    (dur.is_some() || lift.is_some()).then_some(Travel { extra, dur, lift })
+                }
+                _ => return Err(bad(CMD, "travel is an object or null")),
+            }
+        }
+        _ => return Err(bad(CMD, format!("no shot field {name}"))),
     }
     Ok(())
 }
 
 fn shot_set(s: &mut Session, p: &Value) -> Result<Value> {
-    let key = key_of(s.doc()?, p)?;
+    let key = key_of(s.doc()?, p, "shot.set")?;
     let patch = super::SetUnset::decode(p, "shot.set")?;
     if patch.is_empty() {
         return Err(bad("shot.set", "give `set` or `unset`"));
     }
     edit_stage(s, "Shot settings", false, |st| {
         let o = st.shots.get_or_insert_with(Default::default).entry(key.clone()).or_default();
-        for (k, v) in &patch.set {
-            set_shot_field(o, k, v)?;
-        }
-        for k in &patch.unset {
-            unset_shot_field(o, k)?;
+        for (k, v) in patch.fields() {
+            shot_field(o, k, v)?;
         }
         Ok(())
     })?;
     Ok(json!({ "key": key }))
 }
 
-fn vec3(v: &Value, name: &str) -> Result<[f64; 3]> {
-    let a = v.as_array().filter(|a| a.len() == 3).ok_or_else(|| bad("camera.edit", format!("{name} is [x, y, z]")))?;
-    let mut out = [0.0; 3];
-    for (i, x) in a.iter().enumerate() {
-        out[i] = x.as_f64().filter(|n| n.is_finite()).ok_or_else(|| bad("camera.edit", format!("{name} holds numbers")))?;
-    }
-    Ok(out)
+#[derive(Clone, Debug)]
+pub struct DesignVar {
+    name: String,
+    value: Option<String>,
 }
 
-fn keys_from_authored(a: &Authored) -> Result<CamOverride> {
-    if a.samples.is_empty() {
-        return Err(bad("camera.edit", "authored.samples must contain a camera"));
-    }
-    let mut keys: Vec<CamKey> = a
-        .samples
-        .iter()
-        .map(|sm| CamKey { extra: Default::default(), t: round3(sm.t), pos: round_v(sm.pos), target: round_v(sm.target), ease: None })
-        .collect();
-    keys.sort_by(|x, y| x.t.total_cmp(&y.t));
-    keys.dedup_by(|b, a| (a.t - b.t).abs() < 0.05);
-    Ok(CamOverride { extra: Default::default(), mode: "keys".into(), keys: Some(keys), drift: a.drift.map(round_v), fov: None })
-}
-
-fn round_v(v: [f64; 3]) -> [f64; 3] {
-    [round3(v[0]), round3(v[1]), round3(v[2])]
-}
-
-fn cam_of(k: &CamKey) -> Cam {
-    Cam { pos: k.pos, target: k.target }
-}
-
-struct CamPlan {
-    key: String,
-    cam: CamOverride,
-    shift: (Option<f64>, Option<f64>),
-    index: usize,
-}
-
-fn plan_camera(d: &DocState, p: &CameraEdit) -> Result<CamPlan> {
-    d.check_stage()?;
-    let key = match &p.key {
-        Some(k) => k.clone(),
-        None => current_key(d)?,
-    };
-    if !p.playhead.is_finite() {
-        return Err(bad("camera.edit", "playhead must be finite"));
-    }
-    let playhead = p.playhead.max(0.0);
-    let op = &p.op;
-    let existing = d.stage.as_ref().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(&key)).cloned().unwrap_or_default();
-    let mut cam = match existing.cam.clone() {
-        Some(c) if c.mode == "keys" && c.keys.as_ref().is_some_and(|k| !k.is_empty()) => c,
-        _ => match &p.authored {
-            Some(a) => keys_from_authored(a)?,
-            None => return Err(bad("camera.edit", "the authored camera has to be sampled first: give `authored`")),
-        },
-    };
-    let fov = cam.fov.unwrap_or(camera::DEFAULT_FOV);
-    let interactive =
-        matches!(op, CameraOp::Orbit { .. } | CameraOp::Pan { .. } | CameraOp::Dolly { .. } | CameraOp::Axis { .. } | CameraOp::Frame { .. });
-    let mut index = 0;
-    let mut shift = (existing.shift, existing.shift_y);
-    {
-        let list = cam.keys.get_or_insert_with(Vec::new);
-        let keys_of = |list: &[CamKey]| -> Vec<Key> {
-            list.iter().map(|k| Key { t: k.t, pos: k.pos, target: k.target, linear: k.ease.as_deref() == Some("linear") }).collect()
-        };
-        let mut ks = keys_of(list);
-        // A drag starts from the camera the stage shows at the playhead, not from whichever key is
-        // nearest: with no key there, one is made from what is on screen first.
-        if interactive
-            && p.index.is_none()
-            && !camera::key_at(&ks, playhead).is_some_and(|i| (ks[i].t - playhead).abs() < 0.05)
-            && let Some(base) = camera::eval(&ks, cam.drift.unwrap_or([0.0; 3]), playhead)
-        {
-            list.push(CamKey { extra: Default::default(), t: round3(playhead), pos: round_v(base.pos), target: round_v(base.target), ease: None });
-            list.sort_by(|a, b| a.t.total_cmp(&b.t));
-            ks = keys_of(list);
+impl DesignVar {
+    pub fn new(name: &str, value: Option<String>) -> Result<Self> {
+        if !name.starts_with("--") || name.len() <= 2 {
+            return Err(bad("design.var", "`name` is a CSS variable such as --red"));
         }
-        if p.index.is_some_and(|i| i >= list.len()) {
-            return Err(bad("camera.edit", "index is outside the camera path"));
-        }
-        index = p.index.or_else(|| camera::key_at(&ks, playhead)).unwrap_or(index);
-        let cur = list.get(index).map(cam_of);
-        let new: Option<Cam> = match op {
-            CameraOp::Orbit { dx, dy } => cur.map(|c| c.orbit(*dx, *dy)),
-            CameraOp::Pan { dx, dy } => cur.map(|c| c.pan(*dx, *dy, fov)),
-            CameraOp::Dolly { delta } => cur.map(|c| c.dolly(*delta)),
-            CameraOp::Axis { axis } => cur.map(|c| c.along(axis.unwrap_or('z'))),
-            CameraOp::Frame { spheres } => {
-                shift = (Some(0.0), Some(0.0));
-                if spheres.iter().any(|s| s.r < 0.0 || !s.r.is_finite() || s.c.iter().any(|n| !n.is_finite())) {
-                    return Err(bad("camera.edit", "invalid framing sphere"));
-                }
-                let bounds: Vec<_> = spheres.iter().map(|s| (s.c, s.r)).collect();
-                cur.and_then(|c| c.frame(&bounds, fov))
-            }
-            CameraOp::Set { pos, target } => cur.map(|c| Cam { pos: pos.unwrap_or(c.pos), target: target.unwrap_or(c.target) }),
-            CameraOp::AddKey => {
-                let at = round3(playhead);
-                let base = camera::eval(&ks, cam.drift.unwrap_or([0.0; 3]), at).ok_or_else(|| bad("camera.edit", "no camera to copy"))?;
-                list.push(CamKey { extra: Default::default(), t: at, pos: round_v(base.pos), target: round_v(base.target), ease: None });
-                list.sort_by(|a, b| a.t.total_cmp(&b.t));
-                index = list.iter().position(|k| (k.t - at).abs() < 1e-9).unwrap_or(0);
-                None
-            }
-            CameraOp::Hold => {
-                let at = camera::eval(&ks, cam.drift.unwrap_or([0.0; 3]), playhead).ok_or_else(|| bad("camera.edit", "no camera to hold"))?;
-                list.clear();
-                list.push(CamKey { extra: Default::default(), t: 0.0, pos: round_v(at.pos), target: round_v(at.target), ease: None });
-                index = 0;
-                cam.drift = None;
-                None
-            }
-            CameraOp::DeleteKey => {
-                if list.len() <= 1 {
-                    return Err(bad("camera.edit", "a camera needs at least one key; use camera.reset to go back to the authored one"));
-                }
-                list.remove(index);
-                None
-            }
-            CameraOp::Fov { fov } => {
-                if !(10.0..=90.0).contains(fov) {
-                    return Err(bad("camera.edit", "fov must be between 10 and 90 degrees"));
-                }
-                cam.fov = Some(round3(*fov)).filter(|f| (f - camera::DEFAULT_FOV).abs() > 1e-9);
-                None
-            }
-            CameraOp::Shift { shift: x, shift_y: y } => {
-                for (input, output) in [(x, &mut shift.0), (y, &mut shift.1)] {
-                    if let Some(v) = input {
-                        if !(-0.5..=0.5).contains(v) {
-                            return Err(bad("camera.edit", "shift must be between -0.5 and 0.5"));
-                        }
-                        *output = Some(round3(*v));
-                    }
-                }
-                None
-            }
-        };
-        if let Some(n) = new {
-            if let Some(k) = list.get_mut(index) {
-                k.pos = round_v(n.pos);
-                k.target = round_v(n.target);
-            }
-        } else if interactive || matches!(op, CameraOp::Set { .. }) {
-            return Err(bad("camera.edit", "nothing to edit: the camera has no key there or no subject to frame"));
-        }
+        Ok(Self { name: name.to_owned(), value })
     }
-    // Where the last key is moved the camera stays put, rather than carrying on with the authored push-in.
-    if interactive && cam.keys.as_ref().is_some_and(|k| index + 1 == k.len()) {
-        cam.drift = None;
-    }
-    if cam.keys.iter().flatten().any(|k| !k.t.is_finite() || k.pos.iter().chain(&k.target).any(|v| !v.is_finite()))
-        || cam.drift.iter().flatten().any(|x| !x.is_finite())
-    {
-        return Err(bad("camera.edit", "camera values must be finite"));
-    }
-    Ok(CamPlan { key, cam, shift, index })
 }
 
-fn camera_edit(s: &mut Session, p: &Value) -> Result<Value> {
-    CameraEdit::decode(p)?.apply(s)
-}
+impl TypedCommand for DesignVar {
+    const ID: &'static str = "design.var";
 
-fn camera_path(s: &mut Session, p: &Value) -> Result<Value> {
-    let key = key_of(s.doc()?, p)?;
-    let list = p
-        .get("keys")
-        .and_then(Value::as_array)
-        .filter(|a| !a.is_empty() && a.len() <= 32)
-        .ok_or_else(|| bad("camera.path", "`keys` is a list of 1 to 32 keys"))?;
-    let mut keys: Vec<CamKey> = Vec::new();
-    for k in list {
-        let t = k
-            .get("t")
-            .and_then(Value::as_f64)
-            .filter(|t| t.is_finite() && *t >= 0.0)
-            .ok_or_else(|| bad("camera.path", "each key has a time `t` of 0 or more"))?;
-        let ease = match k.get("ease").and_then(Value::as_str) {
-            None | Some("smooth") => None,
-            Some("linear") => Some("linear".to_owned()),
-            Some(other) => return Err(bad("camera.path", format!("ease is smooth or linear, not {other}"))),
-        };
-        keys.push(CamKey {
-            extra: Default::default(),
-            t: round3(t),
-            pos: round_v(vec3(&k["pos"], "pos")?),
-            target: round_v(vec3(&k["target"], "target")?),
-            ease,
-        });
+    fn decode(p: &Value) -> Result<Self> {
+        Self::new(required(p, "name", Self::ID)?, required(p, "value", Self::ID)?)
     }
-    keys.sort_by(|a, b| a.t.total_cmp(&b.t));
-    if keys.windows(2).any(|w| (w[1].t - w[0].t).abs() < 0.05) {
-        return Err(bad("camera.path", "two keys are closer than 0.05 s"));
+
+    fn schema() -> Value {
+        schema::obj(
+            json!({ "name": { "type": "string", "minLength": 3, "pattern": "^--.+" }, "value": { "type": ["string", "null"] } }),
+            &["name", "value"],
+            json!([{ "name": "--accent", "value": "#b3301a" }]),
+        )
     }
-    let existing = s.doc()?.stage.as_ref().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(&key)).cloned().unwrap_or_default();
-    let fov = match p.get("fov") {
-        Some(v) => Some(num(v, "fov", 10.0, 90.0, "camera.path")?).filter(|f| (f - camera::DEFAULT_FOV).abs() > 1e-9),
-        None => existing.cam.as_ref().and_then(|c| c.fov),
-    };
-    let shift = match p.get("shift") {
-        Some(v) => Some(num(v, "shift", -0.5, 0.5, "camera.path")?),
-        None => existing.shift,
-    };
-    let shift_y = match p.get("shiftY") {
-        Some(v) => Some(num(v, "shiftY", -0.5, 0.5, "camera.path")?),
-        None => existing.shift_y,
-    };
-    let n = keys.len();
-    edit_stage(s, "Set camera", false, |st| {
-        let o = st.shots.get_or_insert_with(Default::default).entry(key.clone()).or_default();
-        o.cam =
-            Some(CamOverride { extra: o.cam.take().map(|c| c.extra).unwrap_or_default(), mode: "keys".into(), keys: Some(keys), drift: None, fov });
-        o.shift = shift;
-        o.shift_y = shift_y;
-        Ok(())
-    })?;
-    Ok(json!({ "key": key, "keys": n }))
-}
 
-fn camera_reset(s: &mut Session, p: &Value) -> Result<Value> {
-    let key = key_of(s.doc()?, p)?;
-    edit_stage(s, "Reset to Authored", false, |st| {
-        if let Some(o) = st.shots.as_mut().and_then(|m| m.get_mut(&key)) {
-            o.cam = None;
-            o.shift = None;
-            o.shift_y = None;
-        }
-        Ok(())
-    })?;
-    Ok(json!({ "key": key }))
-}
-
-fn label_set(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = p.get("id").and_then(Value::as_str).ok_or_else(|| bad("label.set", "`id` is required"))?.to_owned();
-    let super::SetUnset { set, unset } = super::SetUnset::decode(p, "label.set")?;
-    let added = id.starts_with("lys-");
-    edit_stage(s, "3D label", added, |st| {
-        if added {
-            let rec = st
-                .add_labels
-                .get_or_insert_with(Vec::new)
-                .iter_mut()
-                .find(|l| l["id"] == id.as_str())
-                .ok_or_else(|| bad("label.set", format!("no label {id}")))?;
-            for (k, v) in &set {
-                if matches!(k.as_str(), "text" | "cls" | "big" | "delay" | "local" | "on" | "group") {
-                    rec[k] = v.clone();
+    fn run(self, s: &mut Session) -> Result<Value> {
+        edit_stage(s, "Card palette", false, |st| {
+            let vars = st.vars.get_or_insert_with(Default::default);
+            match &self.value {
+                Some(v) => {
+                    vars.insert(self.name.clone(), v.clone());
+                }
+                None => {
+                    vars.shift_remove(&self.name);
                 }
             }
-            for k in &unset {
-                if let Some(m) = rec.as_object_mut() {
-                    m.shift_remove(k);
-                }
-            }
-            return Ok(());
-        }
-        let o: &mut LabelOverride = st.labels.get_or_insert_with(Default::default).entry(id.clone()).or_default();
-        for (k, v) in &set {
-            match k.as_str() {
-                "dx" => o.dx = Some(round3(num(v, "dx", -4000.0, 4000.0, "label.set")?)),
-                "dy" => o.dy = Some(round3(num(v, "dy", -4000.0, 4000.0, "label.set")?)),
-                "hidden" => o.hidden = Some(v.as_bool().unwrap_or(false)),
-                "delay" => o.delay = Some(num(v, "delay", 0.0, 600.0, "label.set")?),
-                "cls" => o.cls = v.as_str().map(str::to_owned),
-                other => return Err(bad("label.set", format!("no label field {other}"))),
-            }
-        }
-        for k in &unset {
-            match k.as_str() {
-                "dx" => o.dx = None,
-                "dy" => o.dy = None,
-                "hidden" => o.hidden = None,
-                "delay" => o.delay = None,
-                "cls" => o.cls = None,
-                _ => {}
-            }
-        }
-        if *o == LabelOverride::default() {
-            st.labels.as_mut().map(|m| m.shift_remove(&id));
-        }
-        Ok(())
-    })?;
-    Ok(json!({ "id": id }))
-}
-
-fn dropped_placeholder(original: &str, value: &str) -> Option<String> {
-    let mut rest = original;
-    while let Some(a) = rest.find('{') {
-        let tail = &rest[a..];
-        let b = tail.find('}')?;
-        let tok = &tail[..=b];
-        if tok[1..tok.len() - 1].chars().all(|c| c.is_ascii_digit()) && tok.len() > 2 && !value.contains(tok) {
-            return Some(tok.to_owned());
-        }
-        rest = &tail[b + 1..];
-    }
-    None
-}
-
-fn label_text(s: &mut Session, p: &Value) -> Result<Value> {
-    let original = p.get("text").and_then(Value::as_str).ok_or_else(|| bad("label.text", "`text` is the label's original string"))?.to_owned();
-    let value = p.get("value").and_then(Value::as_str).ok_or_else(|| bad("label.text", "`value` is required"))?.to_owned();
-    if let Some(tok) = dropped_placeholder(&original, &value) {
-        return Err(bad("label.text", format!("the text has to keep {tok}")));
-    }
-    s.edit("3D label text", |d| {
-        let t = d.text_mut()?;
-        if value == original {
-            t.labels.shift_remove(&original);
-        } else {
-            t.labels.insert(original.clone(), value);
-        }
-        d.touch_text();
-        Ok(())
-    })?;
-    // The page reads the table once, when the deck loads.
-    s.push_request(Request::Reload);
-    Ok(Value::Null)
-}
-
-fn new_label_id(st: &StageData, seed: u64) -> String {
-    super::unique_id("lys-", seed, |id| st.add_labels.as_ref().is_some_and(|labels| labels.iter().any(|label| label["id"] == id)))
-}
-
-fn label_add(s: &mut Session, p: &Value) -> Result<Value> {
-    let group = p.get("group").and_then(Value::as_str).ok_or_else(|| bad("label.add", "`group` is required"))?.to_owned();
-    let local = vec3(p.get("local").unwrap_or(&Value::Null), "local")?;
-    let key = current_key(s.doc()?)?;
-    let on: Vec<String> = p
-        .get("on")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
-        .filter(|v: &Vec<String>| !v.is_empty())
-        .unwrap_or_else(|| vec![key]);
-    let text = p.get("text").and_then(Value::as_str).unwrap_or("Label").to_owned();
-    let mut rec = json!({ "id": "", "text": text, "group": group, "local": round_v(local), "on": on });
-    for k in ["cls", "big", "delay"] {
-        if let Some(v) = p.get(k) {
-            rec[k] = v.clone();
-        }
-    }
-    let mut id = String::new();
-    let seed = s.doc()?.uid ^ (s.doc()?.revision << 16);
-    edit_stage(s, "New 3D label", true, |st| {
-        id = new_label_id(st, seed);
-        rec["id"] = json!(id);
-        st.add_labels.get_or_insert_with(Vec::new).push(rec);
-        Ok(())
-    })?;
-    Ok(json!({ "id": id }))
-}
-
-fn label_delete(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = p.get("id").and_then(Value::as_str).ok_or_else(|| bad("label.delete", "`id` is required"))?.to_owned();
-    if !id.starts_with("lys-") {
-        return Err(bad("label.delete", "an authored label cannot be deleted; hide it in this shot instead"));
-    }
-    edit_stage(s, "Delete 3D label", true, |st| {
-        if let Some(l) = st.add_labels.as_mut() {
-            l.retain(|r| r["id"] != id.as_str());
-        }
-        Ok(())
-    })?;
-    Ok(Value::Null)
-}
-
-fn drop_labels(st: &mut StageData, ids: &[String]) {
-    for id in ids {
-        if id.starts_with("lys-") {
-            if let Some(l) = st.add_labels.as_mut() {
-                l.retain(|r| r["id"] != id.as_str());
-            }
-        } else {
-            st.labels.get_or_insert_with(Default::default).entry(id.clone()).or_default().hidden = Some(true);
-        }
+            Ok(())
+        })?;
+        Ok(Value::Null)
     }
 }
 
-/// Delete labels inside an edit that is already under way. A label made here is removed; one the
-/// deck was written with stays in its file and is hidden.
-pub(crate) fn remove_labels(d: &mut DocState, ids: &[String]) -> Result<()> {
-    ensure_scene(d)?;
-    drop_labels(d.stage_mut()?, ids);
-    Ok(())
-}
-
-pub(crate) fn delete_labels(s: &mut Session, ids: &[String]) -> Result<()> {
-    let added = ids.iter().any(|id| id.starts_with("lys-"));
-    edit_stage(s, "Delete 3D label", added, |st| {
-        drop_labels(st, ids);
-        Ok(())
-    })?;
-    s.doc_mut()?.selection.targets.clear();
-    Ok(())
-}
-
-fn groups(d: &DocState) -> Vec<Vec<usize>> {
-    let mut out: Vec<Vec<usize>> = Vec::new();
-    for (i, sh) in d.live.shots.iter().enumerate() {
-        match out.last_mut() {
-            Some(g) if sh.same => g.push(i),
-            _ => out.push(vec![i]),
-        }
-    }
-    out
-}
-
-/// Use the live order until the first structural edit. The caller writes the new order
-/// back before committing the transaction.
-fn take_order(d: &mut DocState) -> Result<Vec<String>> {
-    Ok(d.stage_mut()?.order.take().unwrap_or_else(|| d.live.shots.iter().map(|s| s.key.clone()).collect()))
-}
-
-fn insert_shot(d: &mut DocState, after: usize, base: &str, same: bool) -> Result<String> {
-    ensure_scene(d)?;
-    let mut order = take_order(d)?;
-    let key = super::unique_id("lys-", d.uid ^ (d.revision << 12), |k| order.iter().any(|o| o == k));
-    order.insert((after + 1).min(order.len()), key.clone());
-    let st = d.stage_mut()?;
-    st.order = Some(order);
-    let base = if base == "$empty" { base.to_owned() } else { root_base(st, base) };
-    let shot = ShotOverride { base: Some(base), same: Some(same), ..Default::default() };
-    st.shots.get_or_insert_default().insert(key.clone(), shot);
-    Ok(key)
-}
-
-fn root_base(st: &StageData, key: &str) -> String {
-    st.shots.as_ref().and_then(|m| m.get(key)).and_then(|o| o.base.clone()).unwrap_or_else(|| key.to_owned())
-}
-
-fn insert_slide(d: &mut DocState, at: usize, slide: Slide) -> Result<()> {
-    let t = d.text_mut()?;
-    t.slides.insert(at.min(t.slides.len()), slide);
-    d.touch_text();
-    Ok(())
-}
-
-fn empty_slide(layout: &str) -> Slide {
-    let mut s = Slide { layout: layout.to_owned(), ..Slide::default() };
-    s.blocks.push(lythos_model::Block { title: Some(String::new()), ..Default::default() });
-    s
-}
-
-pub const LAYOUTS: &[(&str, &str)] = &[
-    ("title", "Title slide"),
-    ("content", "Title and text"),
-    ("columns", "Two columns"),
-    ("section", "Section header"),
-    ("centred", "Centred text"),
-    ("title-only", "Title only"),
-    ("blank", "Blank"),
-];
-
-fn role(b: &lythos_model::Block) -> Option<&'static str> {
-    if b.tag.is_some() {
-        return Some("tag");
-    }
-    if b.title.is_some() {
-        return Some("title");
-    }
-    if b.text.is_some() {
-        return Some("text");
-    }
-    let html = b.html.as_deref()?.trim_start();
-    ["mega", "sub", "auth"].into_iter().find(|c| html.starts_with(&format!("<div class=\"{c}\"")))
-}
-
-/// The look most of the deck's blocks of this role were given (colour, font, size and so on), so a
-/// new one matches. A look only a few of them have is left off.
-fn usual_style(t: &DeckText, want: &str) -> Option<IndexMap<String, String>> {
-    const LOOK: [&str; 8] = ["color", "fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "lineHeight", "textAlign"];
-    let like: Vec<_> = t.slides.iter().flat_map(|s| &s.blocks).filter(|b| b.box_.is_none() && role(b) == Some(want)).collect();
-    let mut out = IndexMap::new();
-    for key in LOOK {
-        let mut count: IndexMap<&str, usize> = IndexMap::new();
-        for v in like.iter().filter_map(|b| b.style.as_ref()?.get(key)) {
-            *count.entry(v.as_str()).or_default() += 1;
-        }
-        if let Some((v, _)) = count.into_iter().find(|(_, n)| n * 2 > like.len()) {
-            out.insert(key.to_owned(), v.to_owned());
-        }
-    }
-    Some(out).filter(|o| !o.is_empty())
-}
-
-fn usual_top_left(t: &DeckText) -> String {
-    let mut count: IndexMap<&str, usize> = IndexMap::new();
-    for l in t.slides.iter().map(|s| s.layout.as_str()) {
-        let mut words = l.split_whitespace();
-        if words.next() == Some("lt") && words.all(|w| w != "cols") {
-            *count.entry(l).or_default() += 1;
-        }
-    }
-    count.into_iter().max_by_key(|(_, n)| *n).map_or_else(|| "lt".to_owned(), |(l, _)| l.to_owned())
-}
-
-fn laid_out(t: &DeckText, id: &str, tag: Option<String>) -> Option<Slide> {
-    use lythos_model::Block;
-    let dress = |mut b: Block| {
-        b.style = role(&b).and_then(|r| usual_style(t, r));
-        b
+pub fn problems(doc: &DocState) -> (Vec<String>, Vec<String>) {
+    let Some(stage) = doc.stage.as_ref() else {
+        return (vec![], vec![]);
     };
-    let title = || dress(Block { title: Some(String::new()), ..Default::default() });
-    let text = |cls: Option<&str>| dress(Block { text: Some(String::new()), cls: cls.map(str::to_owned), ..Default::default() });
-    let part = |cls: &str| dress(Block { html: Some(format!("<div class=\"{cls}\"></div>")), ..Default::default() });
-    let chip = |name: String| dress(Block { tag: Some(name), ..Default::default() });
-    let tag = tag.map(chip);
-    let top_left = usual_top_left(t);
-    let (layout, blocks): (&str, Vec<Block>) = match id {
-        "title" => ("ct", vec![part("mega"), part("sub"), part("auth")]),
-        "content" => (&top_left, tag.into_iter().chain([title(), text(None)]).collect()),
-        "columns" => ("lt cols", tag.into_iter().chain([title(), text(Some("lys-left")), text(Some("lys-right"))]).collect()),
-        "section" => ("ct", vec![chip(String::new()), part("mega"), part("sub")]),
-        "centred" => ("ct", tag.into_iter().chain([title(), text(None)]).collect()),
-        "title-only" => (&top_left, tag.into_iter().chain([title()]).collect()),
-        "blank" => ("lt", Vec::new()),
-        _ => return None,
-    };
-    Some(Slide { layout: layout.to_owned(), blocks, ..Slide::default() })
-}
-
-fn reload_at(s: &mut Session, shot: usize) -> Result<()> {
-    let d = s.doc_mut()?;
-    d.live.cur = shot;
-    d.selection.shot = shot;
-    d.selection.targets.clear();
-    s.push_request(Request::Reload);
-    s.push_request(Request::Goto { shot, travel: false });
-    Ok(())
-}
-
-fn shot_new(s: &mut Session, p: &Value) -> Result<Value> {
-    let base = p.get("base").and_then(Value::as_str).unwrap_or("$empty").to_owned();
-    let d = s.doc()?;
-    let groups = groups(d);
-    let cur = d.live.cur;
-    let gi = groups.iter().position(|g| g.contains(&cur)).ok_or_else(|| bad("shot.new", "the stage has not listed its shots yet"))?;
-    let after_shot = *groups[gi].last().unwrap_or(&cur);
-    let card = d.live.shots[cur].card;
-    let layout = if base == "$empty" {
-        "ct".to_owned()
-    } else {
-        let b = d.live.shots.iter().find(|x| x.key == base).ok_or_else(|| bad("shot.new", format!("no shot {base}")))?;
-        d.slide(b.card).map_or_else(|| "ct".to_owned(), |sl| sl.layout.clone())
-    };
-    let slide = match p.get("layout").and_then(Value::as_str) {
-        Some(id) => {
-            let t = d.text.as_ref().ok_or_else(|| bad("shot.new", "this deck has no card text"))?;
-            let tag = t
-                .slides
-                .get(card)
-                .and_then(|sl| sl.blocks.iter().find_map(|b| b.tag.clone().filter(|t| !t.replace("&nbsp;", " ").trim().is_empty())));
-            laid_out(t, id, tag).ok_or_else(|| bad("shot.new", format!("no layout {id}")))?
-        }
-        None => empty_slide(&layout),
-    };
-    let new_key = s.edit("New shot", |d| {
-        let key = insert_shot(d, after_shot, &base, false)?;
-        insert_slide(d, card + 1, slide)?;
-        Ok(key)
-    })?;
-    let d = s.doc_mut()?;
-    for sh in d.live.shots.iter_mut().filter(|sh| sh.card > card) {
-        sh.card += 1;
-    }
-    let shot = (after_shot + 1).min(d.live.shots.len());
-    d.live.shots.insert(shot, ShotInfo { key: new_key.clone(), card: card + 1, poster: 7.0, ..Default::default() });
-    reload_at(s, shot)?;
-    Ok(json!({ "key": new_key }))
-}
-
-fn shot_continue(s: &mut Session, _: &Value) -> Result<Value> {
-    let d = s.doc()?;
-    let cur = d.live.cur;
-    let key = current_key(d)?;
-    let new_key = s.edit("Continue card", |d| insert_shot(d, cur, &key, true))?;
-    s.push_request(Request::Reload);
-    Ok(json!({ "key": new_key }))
-}
-
-fn group_of(d: &DocState, p: &Value, cmd: &str) -> Result<(usize, Vec<usize>)> {
-    let key = key_of(d, p)?;
-    let shot = d.live.shots.iter().position(|x| x.key == key).ok_or_else(|| bad(cmd, format!("no shot {key}")))?;
-    let gs = groups(d);
-    let gi = gs.iter().position(|g| g.contains(&shot)).ok_or_else(|| bad(cmd, "no such card"))?;
-    Ok((gi, gs[gi].clone()))
-}
-
-fn picked(d: &DocState, p: &Value, cmd: &str) -> Result<Vec<usize>> {
-    let Some(keys) = p.get("keys").and_then(Value::as_array) else { return Ok(vec![group_of(d, p, cmd)?.0]) };
-    let mut out = Vec::new();
-    for k in keys {
-        out.push(group_of(d, &json!({ "key": k }), cmd)?.0);
-    }
-    out.sort_unstable();
-    out.dedup();
-    if out.is_empty() {
-        return Err(bad(cmd, "`keys` names no slide"));
-    }
-    Ok(out)
-}
-
-fn keys_of(d: &DocState, picks: &[usize]) -> Vec<String> {
-    let gs = groups(d);
-    picks.iter().filter_map(|&g| gs.get(g)).flatten().map(|&i| d.live.shots[i].key.clone()).collect()
-}
-
-fn collect_slides(s: &mut Session, p: &Value, cmd: &str) -> Result<SlideClip> {
-    let d = s.doc_mut()?;
-    d.sync_models()?;
-    let picks = picked(d, p, cmd)?;
-    let gs = groups(d);
-    let empty = StageData::default();
-    let st = d.stage.as_ref().unwrap_or(&empty);
-    let mut clip = SlideClip { deck: d.uid, ..Default::default() };
-    for g in picks {
-        let card = d.live.shots[gs[g][0]].card;
-        let slide = d.slide(card).cloned().ok_or_else(|| bad(cmd, "no such card"))?;
-        for img in slide.blocks.iter().filter_map(|b| b.img.as_ref()) {
-            if let Some(e) = d.archive.get(img)
-                && !clip.media.iter().any(|(p, _)| p == img)
-            {
-                clip.media.push((img.clone(), e.bytes.to_vec()));
-            }
-        }
-        let shots = gs[g]
-            .iter()
-            .map(|&i| {
-                let sh = &d.live.shots[i];
-                let mut o = st.shots.as_ref().and_then(|m| m.get(&sh.key)).cloned().unwrap_or_default();
-                o.base = Some(root_base(st, &sh.key));
-                o.same = Some(sh.same);
-                o
-            })
-            .collect();
-        clip.cards.push(ClippedCard { slide, shots });
-    }
-    Ok(clip)
-}
-
-fn insert_clip(s: &mut Session, clip: &SlideClip, after: usize, label: &str, cmd: &str) -> Result<Vec<String>> {
-    let d = s.doc()?;
-    let gs = groups(d);
-    let last = *gs.get(after).and_then(|g| g.last()).ok_or_else(|| bad(cmd, "the stage has not listed its shots yet"))?;
-    let after_key = d.live.shots[last].key.clone();
-    let card = d.live.shots[last].card;
-    // Another deck's scenes are not here: its slides arrive over an empty one.
-    let here = clip.deck == d.uid;
-    let empty = StageData::default();
-    let st = d.stage.as_ref().unwrap_or(&empty);
-    let known: Vec<String> = d.live.shots.iter().map(|x| root_base(st, &x.key)).collect();
-    let seed = d.uid ^ (d.revision << 12);
-    let mut made: Vec<(String, bool, usize)> = Vec::new();
-    s.edit(label, |dd| {
-        ensure_scene(dd)?;
-        let mut order = take_order(dd)?;
-        let st = dd.stage_mut()?;
-        let mut at = order.iter().position(|k| *k == after_key).map_or(order.len(), |i| i + 1);
-        for (c, clipped) in clip.cards.iter().enumerate() {
-            for (n, shot) in clipped.shots.iter().enumerate() {
-                let taken = |x: &str| order.iter().any(|o| o == x) || st.shots.as_ref().is_some_and(|m| m.contains_key(x));
-                let key = super::unique_id("lys-", seed.wrapping_add(made.len() as u64), taken);
-                let mut o = shot.clone();
-                if !here && o.base.as_ref().is_none_or(|b| !known.contains(b)) {
-                    o.base = Some("$empty".into());
-                }
-                let same = n > 0 && o.same.unwrap_or(true);
-                o.same = Some(same);
-                st.shots.get_or_insert_with(Default::default).insert(key.clone(), o);
-                order.insert(at, key.clone());
-                at += 1;
-                made.push((key, same, card + 1 + c));
-            }
-        }
-        st.order = Some(order);
-        for (c, clipped) in clip.cards.iter().enumerate() {
-            let mut slide = clipped.slide.clone();
-            let seed = dd.uid ^ (dd.revision << 20) ^ (c as u64) << 8;
-            for (n, b) in slide.blocks.iter_mut().enumerate() {
-                let had_id = b.id.is_some();
-                let mut fresh = adopt(dd, b.clone(), &clip.media, seed.wrapping_add(n as u64))?;
-                if !had_id {
-                    fresh.id = None;
-                }
-                *b = fresh;
-            }
-            insert_slide(dd, card + 1 + c, slide)?;
-        }
-        Ok(())
-    })?;
-    let d = s.doc_mut()?;
-    for sh in d.live.shots.iter_mut().filter(|sh| sh.card > card) {
-        sh.card += clip.cards.len();
-    }
-    let first = (last + 1).min(d.live.shots.len());
-    for (n, (key, same, card)) in made.iter().enumerate() {
-        d.live.shots.insert(first + n, ShotInfo { key: key.clone(), card: *card, same: *same, poster: 7.0, ..Default::default() });
-    }
-    reload_at(s, first)?;
-    Ok(made.into_iter().map(|m| m.0).collect())
-}
-
-fn shot_copy(s: &mut Session, p: &Value) -> Result<Value> {
-    let clip = collect_slides(s, p, "shot.copy")?;
-    let text = clip.to_text();
-    s.slide_clipboard = Some(clip);
-    Ok(json!({ "text": text }))
-}
-
-fn shot_cut(s: &mut Session, p: &Value) -> Result<Value> {
-    let clip = collect_slides(s, p, "shot.cut")?;
-    let text = clip.to_text();
-    // Deleting can be refused (a deck keeps one card): the clipboard changes only if it is not.
-    shot_delete(s, p)?;
-    s.slide_clipboard = Some(clip);
-    Ok(json!({ "text": text }))
-}
-
-fn shot_paste(s: &mut Session, p: &Value) -> Result<Value> {
-    let clip = match p.get("text").and_then(Value::as_str) {
-        Some(t) => SlideClip::from_text(t).ok_or_else(|| bad("shot.paste", "the text is not slides copied from Lythos"))?,
-        None => s.slide_clipboard.clone().ok_or_else(|| bad("shot.paste", "nothing to paste"))?,
-    };
-    if clip.cards.is_empty() {
-        return Err(bad("shot.paste", "nothing to paste"));
-    }
-    let d = s.doc()?;
-    let after = match p.get("after").and_then(Value::as_str) {
-        Some(k) => group_of(d, &json!({ "key": k }), "shot.paste")?.0,
-        None => group_of(d, &Value::Null, "shot.paste")?.0,
-    };
-    let keys = insert_clip(s, &clip, after, "Paste slides", "shot.paste")?;
-    Ok(json!({ "keys": keys }))
-}
-
-fn shot_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
-    let clip = collect_slides(s, p, "shot.duplicate")?;
-    let after = picked(s.doc()?, p, "shot.duplicate")?.last().copied().unwrap_or(0);
-    let keys = insert_clip(s, &clip, after, "Duplicate shot", "shot.duplicate")?;
-    Ok(json!({ "keys": keys }))
-}
-
-fn remove_object(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = super::str_of(p, "name", "scene.remove_object")?.to_owned();
-    if !s.doc()?.live.groups.contains(&name) {
-        return Err(bad("scene.remove_object", format!("the scene has no object named {name}")));
-    }
-    edit_stage(s, "Remove 3D object", false, |st| {
-        let r = st.removed.get_or_insert_with(Default::default);
-        if !r.contains(&name) {
-            r.push(name.clone());
-        }
-        Ok(())
-    })?;
-    Ok(json!({ "removed": name }))
-}
-
-fn restore_object(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = super::str_of(p, "name", "scene.restore_object")?.to_owned();
-    edit_stage(s, "Restore 3D object", false, |st| {
-        if let Some(r) = st.removed.as_mut() {
-            r.retain(|x| x != &name);
-            if r.is_empty() {
-                st.removed = None;
-            }
-        }
-        Ok(())
-    })?;
-    Ok(json!({ "restored": name }))
-}
-
-fn shot_hide(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.doc()?;
-    let keys = keys_of(d, &picked(d, p, "shot.hide")?);
-    let now_hidden = d.stage.as_ref().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(&keys[0])).and_then(|o| o.hidden).unwrap_or(false);
-    let hide = p.get("hidden").and_then(Value::as_bool).unwrap_or(!now_hidden);
-    edit_stage(s, if hide { "Hide shot" } else { "Show shot" }, false, |st| {
-        let m = st.shots.get_or_insert_with(Default::default);
-        for k in &keys {
-            let o = m.entry(k.clone()).or_default();
-            o.hidden = if hide { Some(true) } else { None };
-        }
-        Ok(())
-    })?;
-    Ok(json!({ "hidden": hide, "shots": keys }))
-}
-
-fn shot_join(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.doc()?;
-    let (gi, group) = group_of(d, p, "shot.join")?;
-    if gi == 0 {
-        return Err(bad("shot.join", "the first slide has nothing before it to join"));
-    }
-    let card = d.live.shots[group[0]].card;
-    let first = d.live.shots[group[0]].key.clone();
-    s.edit("Join slide", |dd| {
-        ensure_scene(dd)?;
-        dd.stage_mut()?.shots.get_or_insert_default().entry(first.clone()).or_default().same = Some(true);
-        let t = dd.text_mut()?;
-        if card < t.slides.len() {
-            t.slides.remove(card);
-        }
-        dd.touch_text();
-        Ok(())
-    })?;
-    s.push_request(Request::Reload);
-    Ok(json!({ "joined": first }))
-}
-
-fn shot_delete(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.doc()?;
-    let picks = picked(d, p, "shot.delete")?;
-    let gs = groups(d);
-    if picks.len() >= gs.len() {
-        return Err(bad("shot.delete", "a deck keeps at least one card"));
-    }
-    let mut cards: Vec<usize> = picks.iter().map(|&g| d.live.shots[gs[g][0]].card).collect();
-    cards.sort_unstable();
-    cards.dedup();
-    let keys = keys_of(d, &picks);
-    s.edit("Delete shot", |dd| {
-        ensure_scene(dd)?;
-        let mut order = take_order(dd)?;
-        let st = dd.stage_mut()?;
-        order.retain(|k| !keys.contains(k));
-        st.order = Some(order);
-        if let Some(m) = st.shots.as_mut() {
-            for k in &keys {
-                if m.get(k).is_some_and(|o| o.base.is_some()) {
-                    m.shift_remove(k);
-                }
-            }
-        }
-        let t = dd.text_mut()?;
-        for &card in cards.iter().rev() {
-            if card < t.slides.len() {
-                t.slides.remove(card);
-            }
-        }
-        dd.touch_text();
-        Ok(())
-    })?;
-    // What is listed follows at once, so that a paste straight after counts cards rightly.
-    let d = s.doc_mut()?;
-    let cur = d.live.shots.iter().take(d.live.cur).filter(|x| !keys.contains(&x.key)).count();
-    d.live.shots.retain(|x| !keys.contains(&x.key));
-    for sh in &mut d.live.shots {
-        sh.card -= cards.iter().filter(|&&c| c < sh.card).count();
-    }
-    let shot = cur.min(d.live.shots.len().saturating_sub(1));
-    reload_at(s, shot)?;
-    Ok(json!({ "deleted": keys }))
-}
-
-fn shot_move(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.doc()?;
-    let picks = picked(d, p, "shot.move")?;
-    let gs = groups(d);
-    let staying: Vec<usize> = (0..gs.len()).filter(|g| !picks.contains(g)).collect();
-    let to = p
-        .get("to")
-        .and_then(Value::as_u64)
-        .and_then(|n| usize::try_from(n).ok())
-        .filter(|n| *n <= staying.len())
-        .ok_or_else(|| bad("shot.move", "`to` is a card position that exists"))?;
-    if staying.iter().take(to).chain(&picks).chain(staying.iter().skip(to)).copied().eq(0..gs.len()) {
-        return Ok(Value::Null);
-    }
-    let card_of = |g: usize| d.live.shots[gs[g][0]].card;
-    let cards: Vec<usize> = picks.iter().map(|&g| card_of(g)).collect();
-    let all: Vec<String> = d.live.shots.iter().map(|x| x.key.clone()).collect();
-    let moved = keys_of(d, &picks);
-    let before = staying.get(to).map(|&g| (all[gs[g][0]].clone(), card_of(g)));
-    let end = staying.last().and_then(|&g| gs[g].last()).map(|&i| all[i].clone());
-    s.edit("Move shot", |dd| {
-        ensure_scene(dd)?;
-        let mut order = take_order(dd)?;
-        order.retain(|k| !moved.contains(k));
-        let st = dd.stage_mut()?;
-        let pos = match &before {
-            Some((key, _)) => order.iter().position(|k| k == key).unwrap_or(0),
-            None => end.as_ref().and_then(|e| order.iter().position(|k| k == e)).map_or(order.len(), |i| i + 1),
-        };
-        for (n, k) in moved.iter().enumerate() {
-            order.insert(pos + n, k.clone());
-        }
-        st.order = Some(order);
-        let t = dd.text_mut()?;
-        let mut taken = Vec::new();
-        for &card in cards.iter().rev() {
-            if card < t.slides.len() {
-                taken.insert(0, t.slides.remove(card));
-            }
-        }
-        let at = before.as_ref().map_or(t.slides.len(), |(_, c)| c - cards.iter().filter(|&&x| x < *c).count()).min(t.slides.len());
-        t.slides.splice(at..at, taken);
-        dd.touch_text();
-        Ok(())
-    })?;
-    // Update live shot order before commands can use stale card indices.
-    let d = s.doc_mut()?;
-    let order = d.stage.as_ref().and_then(|st| st.order.as_deref()).unwrap_or_default();
-    let mut cards: Vec<usize> = d.live.shots.iter().map(|x| x.card).collect();
-    cards.dedup();
-    d.live.shots.sort_by_key(|x| order.iter().position(|k| *k == x.key).unwrap_or(usize::MAX));
-    let mut n = 0;
-    for i in 0..d.live.shots.len() {
-        if i > 0 && !d.live.shots[i].same {
-            n += 1;
-        }
-        d.live.shots[i].card = cards.get(n).copied().unwrap_or(n);
-    }
-    let shot = d.live.shots.iter().position(|x| moved.first() == Some(&x.key)).unwrap_or(0);
-    reload_at(s, shot)?;
-    Ok(json!({ "moved": moved }))
-}
-
-fn design_camera(s: &mut Session, p: &Value) -> Result<Value> {
-    let cut = match p.get("move").and_then(Value::as_str) {
-        Some("cut") => true,
-        Some("fly") => false,
-        _ => return Err(bad("design.camera", "`move` is \"fly\" or \"cut\"")),
-    };
-    s.doc()?.check_stage()?;
-    if s.doc()?.stage.as_ref().is_some_and(|st| st.camera.as_deref() == Some("cut")) == cut {
-        return Ok(Value::Null);
-    }
-    s.edit("Camera movement", |d| {
-        ensure_scene(d)?;
-        d.refresh_runtime()?;
-        d.stage_mut()?.camera = cut.then(|| "cut".to_owned());
-        Ok(())
-    })?;
-    s.push_request(Request::Reload);
-    Ok(Value::Null)
-}
-
-fn design_var(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = p
-        .get("name")
-        .and_then(Value::as_str)
-        .filter(|n| n.starts_with("--") && n.len() > 2)
-        .ok_or_else(|| bad("design.var", "`name` is a CSS variable such as --red"))?
-        .to_owned();
-    let value = p.get("value").and_then(Value::as_str).map(str::to_owned);
-    edit_stage(s, "Card palette", false, |st| {
-        let vars = st.vars.get_or_insert_with(Default::default);
-        match &value {
-            Some(v) => {
-                vars.insert(name.clone(), v.clone());
-            }
-            None => {
-                vars.shift_remove(&name);
-            }
-        }
-        Ok(())
-    })?;
-    Ok(Value::Null)
-}
-
-pub fn problems(d: &DocState) -> (Vec<String>, Vec<String>) {
-    let Some(st) = d.stage.as_ref() else { return (vec![], vec![]) };
-    if d.live.shots.is_empty() {
+    if doc.live.shots.is_empty() {
         return (vec![], vec![]);
     }
-    let shots = st.shots.as_ref().map(|m| m.keys().filter(|k| !d.live.shots.iter().any(|s| &s.key == *k)).cloned().collect()).unwrap_or_default();
-    let labels = st.labels.as_ref().map(|m| m.keys().filter(|k| !d.live.labels.iter().any(|l| &l.id == *k)).cloned().collect()).unwrap_or_default();
-    (shots, labels)
+    let missing_shots = stage
+        .shots
+        .as_ref()
+        .map(|shots| {
+            shots.keys().filter(|key| !doc.live.shots.iter().any(|live| &live.key == *key)).cloned().collect()
+        })
+        .unwrap_or_default();
+    let missing_labels = stage
+        .labels
+        .as_ref()
+        .map(|labels| {
+            labels.keys().filter(|key| !doc.live.labels.iter().any(|live| &live.id == *key)).cloned().collect()
+        })
+        .unwrap_or_default();
+    (missing_shots, missing_labels)
 }
 
-fn prune(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = |k: &str| -> Vec<String> {
-        p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default()
-    };
-    let (shots, labels) = (list("shots"), list("labels"));
-    if shots.is_empty() && labels.is_empty() {
-        return Err(bad("stage.prune", "name `shots` or `labels` to remove"));
+#[derive(Clone, Debug)]
+pub struct StagePrune {
+    shots: Vec<String>,
+    labels: Vec<String>,
+}
+
+impl StagePrune {
+    pub fn new(shots: Vec<String>, labels: Vec<String>) -> Result<Self> {
+        if shots.is_empty() && labels.is_empty() {
+            return Err(bad("stage.prune", "name `shots` or `labels` to remove"));
+        }
+        Ok(Self { shots, labels })
     }
-    edit_stage(s, "Remove unused overrides", false, |st| {
-        if let Some(m) = st.shots.as_mut() {
-            for k in &shots {
-                m.shift_remove(k);
+}
+
+impl TypedCommand for StagePrune {
+    const ID: &'static str = "stage.prune";
+
+    fn decode(p: &Value) -> Result<Self> {
+        Self::new(
+            optional(p, "shots", Self::ID)?.unwrap_or_default(),
+            optional(p, "labels", Self::ID)?.unwrap_or_default(),
+        )
+    }
+
+    fn schema() -> Value {
+        let arr = json!({ "type": "array", "items": schema::str_() });
+        let s = schema::obj(
+            json!({ "shots": arr, "labels": arr }),
+            &[],
+            json!([{ "shots": ["removed-shot"] }, { "labels": ["removed-label"] }]),
+        );
+        schema::with_any_of(
+            s,
+            json!([
+                { "required": ["shots"], "properties": { "shots": { "minItems": 1 } } },
+                { "required": ["labels"], "properties": { "labels": { "minItems": 1 } } }
+            ]),
+        )
+    }
+
+    fn run(self, s: &mut Session) -> Result<Value> {
+        edit_stage(s, "Remove unused overrides", false, |st| {
+            if let Some(m) = st.shots.as_mut() {
+                for k in &self.shots {
+                    m.shift_remove(k);
+                }
             }
-        }
-        if let Some(m) = st.labels.as_mut() {
-            for k in &labels {
-                m.shift_remove(k);
+            if let Some(m) = st.labels.as_mut() {
+                for k in &self.labels {
+                    m.shift_remove(k);
+                }
             }
-        }
-        Ok(())
-    })?;
-    Ok(json!({ "removed": shots.len() + labels.len() }))
+            Ok(())
+        })?;
+        Ok(json!({ "removed": self.shots.len() + self.labels.len() }))
+    }
 }

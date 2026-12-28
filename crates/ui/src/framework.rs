@@ -30,9 +30,14 @@ fn ui_fonts() -> UiFonts<'static> {
 pub fn install(ctx: &egui::Context, forced_x11: bool) -> Result<(), String> {
     use craft_host::target::Backend;
     let backend = if forced_x11 { Backend::X11 } else { Backend::from_env() };
-    let spec =
-        craft_ui::InstallSpec::new(ShellInfo::default().backend(backend), Arc::new(craft_window::system::SystemWindows)).app_id("app.lythos.Lythos");
-    embed::install(ctx, spec, &ui_fonts()).map(drop).map_err(|error| format!("the UI runtime could not be installed: {error}"))
+    let spec = craft_ui::InstallSpec::new(
+        ShellInfo::default().backend(backend),
+        Arc::new(craft_window::system::SystemWindows),
+    )
+    .app_id("app.lythos.Lythos");
+    embed::install(ctx, spec, &ui_fonts())
+        .map(drop)
+        .map_err(|error| format!("the UI runtime could not be installed: {error}"))
 }
 
 pub(crate) fn host() -> Arc<Host> {
@@ -45,9 +50,14 @@ impl LythosApp {
     }
 
     fn frame_input(&mut self, _output: FrameOutput) -> FrameInput {
-        let mode = if self.ui.brightness == crate::theme::Brightness::Dark { craft_theme::Mode::Dark } else { craft_theme::Mode::Light };
+        let mode = if self.ui.brightness == crate::theme::Brightness::Dark {
+            craft_theme::Mode::Dark
+        } else {
+            craft_theme::Mode::Light
+        };
         // The slide show and the canvas read Ctrl/Cmd+wheel themselves, so a smooth Ctrl+wheel stays a wheel event.
-        let root = RootEnv::new().mode(mode).scale(Scale::new(self.ui.ui_scale.clamp(0.5, 3.0))).ctrl_wheel_pinch(false);
+        let root =
+            RootEnv::new().mode(mode).scale(Scale::new(self.ui.ui_scale.clamp(0.5, 3.0))).ctrl_wheel_pinch(false);
         FrameInput::new(root).host(Arc::clone(&self.framework_host))
     }
 
@@ -57,10 +67,10 @@ impl LythosApp {
                 return CloseDecision::Hold;
             }
             if self.session.saves_pending() {
-                self.saves.close_when_idle = true;
+                self.docs.close_when_idle = true;
                 return CloseDecision::Hold;
             }
-            if self.quit_confirmed || !self.session.documents().iter().any(|d| d.is_dirty()) {
+            if self.quit_confirmed || !self.has_unsaved_documents() {
                 return CloseDecision::Close;
             }
             if self.dialog != Some(Dialog::Quit) {

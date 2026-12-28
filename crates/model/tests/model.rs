@@ -4,7 +4,8 @@ use lythos_archive::Archive;
 use lythos_model::{Block, DeckText, Kind, Level, StageData, classify, find_anchor_lines};
 
 fn fixture() -> Archive {
-    let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/free-decompression-v3.lys")).unwrap();
+    let bytes =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/free-decompression-v3.lys")).unwrap();
     Archive::from_bytes(&bytes).unwrap().0
 }
 
@@ -19,7 +20,11 @@ fn text_json_round_trips_byte_for_byte() {
     assert_eq!(d.slides.len(), 30);
     // Serialised JSON ends with a trailing newline; the reference file has none. That one byte
     // is the only difference.
-    assert_eq!(d.to_json().unwrap(), format!("{}\n", src.trim_end_matches('\n')), "load then save must not change the reference file");
+    assert_eq!(
+        d.to_json().unwrap(),
+        format!("{}\n", src.trim_end_matches('\n')),
+        "load then save must not change the reference file"
+    );
 }
 
 #[test]
@@ -71,7 +76,13 @@ fn new_style_blocks_write_in_the_documented_key_order() {
     .unwrap();
     let out = serde_json::to_string(&b).unwrap();
     let pos = |k: &str| out.find(&format!("\"{k}\"")).unwrap();
-    assert!(pos("img") < pos("alt") && pos("alt") < pos("id") && pos("id") < pos("box") && pos("box") < pos("style") && pos("style") < pos("html"));
+    assert!(
+        pos("img") < pos("alt")
+            && pos("alt") < pos("id")
+            && pos("id") < pos("box")
+            && pos("box") < pos("style")
+            && pos("style") < pos("html")
+    );
 }
 
 #[test]
@@ -130,7 +141,9 @@ fn empty_overrides_prune_and_a_bare_stage_is_empty() {
     assert!(s.is_empty());
     s.prune();
     assert!(s.shots.is_none() && s.labels.is_none() && s.macros.is_none());
-    let shots = [("a".to_string(), lythos_model::ShotOverride { rate: Some(2.0), ..Default::default() })].into_iter().collect();
+    let shots = [("a".to_string(), lythos_model::ShotOverride { rate: Some(2.0), ..Default::default() })]
+        .into_iter()
+        .collect();
     let s = StageData { shots: Some(shots), ..Default::default() };
     assert!(!s.is_empty());
 }
@@ -141,7 +154,13 @@ fn reference_deck_is_level_two_and_both_anchors_are_found() {
     let app = text_of(&a, "app.js");
     let (pre, post) = find_anchor_lines(&app);
     assert!(pre.is_some() && post.is_some() && pre < post, "{pre:?} {post:?}");
-    let lvl = classify(true, Some(&text_of(&a, "text.json")), Some(&app), a.contains("src/main.js"), a.contains("package.json"));
+    let lvl = classify(
+        true,
+        Some(&text_of(&a, "text.json")),
+        Some(&app),
+        a.contains("src/main.js"),
+        a.contains("package.json"),
+    );
     assert_eq!(lvl, Level::Code);
     assert_eq!(classify(true, Some(&text_of(&a, "text.json")), Some(&app), false, false), Level::Scene);
 }
@@ -152,9 +171,24 @@ fn levels_degrade_cleanly() {
     assert_eq!(classify(true, None, None, false, false), Level::PlayOnly);
     assert_eq!(classify(true, Some("{not json"), None, false, false), Level::PlayOnly);
     assert_eq!(classify(true, Some(r#"{"slides":[]}"#), None, false, false), Level::Text);
-    assert_eq!(classify(true, Some(r#"{"slides":[]}"#), Some("var NSH = shots.length;\n"), false, false), Level::Text);
-    assert_eq!(classify(true, Some(r#"{"slides":[]}"#), Some("  const NSH = shots.length;\n let m0 = /shot-(\\d+)/;\n"), false, false), Level::Scene);
-    assert_eq!(classify(true, Some(r#"{"slides":[]}"#), Some("import('./main.js'); // lythos-hook\n"), false, false), Level::Scene);
+    assert_eq!(
+        classify(true, Some(r#"{"slides":[]}"#), Some("var NSH = shots.length;\n"), false, false),
+        Level::Text
+    );
+    assert_eq!(
+        classify(
+            true,
+            Some(r#"{"slides":[]}"#),
+            Some("  const NSH = shots.length;\n let m0 = /shot-(\\d+)/;\n"),
+            false,
+            false
+        ),
+        Level::Scene
+    );
+    assert_eq!(
+        classify(true, Some(r#"{"slides":[]}"#), Some("import('./main.js'); // lythos-hook\n"), false, false),
+        Level::Scene
+    );
 }
 
 #[test]
@@ -165,8 +199,7 @@ fn anchors_match_only_at_line_start_after_indent() {
 
 use lythos_model::{HOOK_MARK, Patched, patch_engine};
 
-const ENGINE: &str =
-    "(() => {\n  var shots = [];\n  var NSH = shots.length;\n  function go(i) {}\n  var m0 = /shot-(\\d+)/.exec(location.hash);\n  go(0);\n})();\n";
+const ENGINE: &str = "(() => {\n  var shots = [];\n  var NSH = shots.length;\n  function go(i) {}\n  var m0 = /shot-(\\d+)/.exec(location.hash);\n  go(0);\n})();\n";
 
 fn applied(js: &str) -> String {
     match patch_engine(js) {
@@ -224,7 +257,10 @@ fn the_loader_script_is_replaced_whole_and_nothing_else_moves() {
     assert!(out.contains(RUNTIME_TAG));
     assert!(!out.contains("fetch('text.json')"));
     assert!(out.contains("<script>var other = 1;</script>"), "another inline script is left alone");
-    assert_eq!(out.replace(RUNTIME_TAG, ""), PAGE.replace(&PAGE[PAGE.rfind("<script>\nfetch").unwrap()..PAGE.rfind("</script>").unwrap() + 9], ""));
+    assert_eq!(
+        out.replace(RUNTIME_TAG, ""),
+        PAGE.replace(&PAGE[PAGE.rfind("<script>\nfetch").unwrap()..PAGE.rfind("</script>").unwrap() + 9], "")
+    );
 }
 
 #[test]
@@ -234,10 +270,22 @@ fn applying_the_loader_patch_twice_equals_once() {
 }
 
 #[test]
+fn loader_detection_uses_script_sources_and_ignores_comments() {
+    assert_eq!(patch_loader("<SCRIPT defer SRC = './lythos.js?v=2'></SCRIPT>"), LoaderPatch::AlreadyApplied);
+    assert_eq!(patch_loader(&format!("<!-- {RUNTIME_TAG} -->")), LoaderPatch::NotRecognised);
+    let literal = r#"<script>const sample = '</script.foo><script src="lythos.js">';</script>"#;
+    assert_eq!(patch_loader(literal), LoaderPatch::NotRecognised);
+}
+
+#[test]
 fn an_unrecognised_loader_leaves_the_page_alone() {
     assert_eq!(patch_loader("<html><script>fetch('other.json')</script></html>"), LoaderPatch::NotRecognised);
     assert_eq!(patch_loader("<html><script src=\"x.js\"></script></html>"), LoaderPatch::NotRecognised);
-    assert_eq!(patch_loader("<html><script>fetch('text.json')</script></html>"), LoaderPatch::NotRecognised, "app.js is also required");
+    assert_eq!(
+        patch_loader("<html><script>fetch('text.json')</script></html>"),
+        LoaderPatch::NotRecognised,
+        "app.js is also required"
+    );
 }
 
 #[test]

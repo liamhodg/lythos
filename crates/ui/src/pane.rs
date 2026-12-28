@@ -1,4 +1,8 @@
 use egui::RichText;
+use lythos_engine::{
+    Rect,
+    cmd::layout::{POSITION_PERCENT, WIDTH_PERCENT},
+};
 use lythos_model::{BoxKind, Kind};
 use serde_json::{Value, json};
 
@@ -45,16 +49,53 @@ pub(crate) fn row(ui: &mut egui::Ui, tk: &Tokens, label: &str, body: impl FnOnce
     });
 }
 
-fn field(ui: &mut egui::Ui, salt: &'static str, t: &SelectedBlock, current: &str, hint: &str, width: f32, lid: egui::Id) -> Option<String> {
-    let id = egui::Id::unique(salt).with((t.slide, t.block));
-    let mut v = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.to_owned());
-    let r = ui.add(egui::TextEdit::singleline(&mut v).hint_text(hint).desired_width(width)).labelled_by(lid);
-    if r.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, v.clone()));
+/// Keep a draft only while editing. Unfocused fields follow undo and external changes.
+pub(crate) fn draft_text(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    current: &str,
+    edit: impl FnOnce(&mut egui::Ui, &mut String) -> egui::Response,
+) -> Option<String> {
+    let mut text = ui.data_mut(|d| d.remove_temp::<String>(id)).unwrap_or_else(|| current.to_owned());
+    let response = edit(ui, &mut text);
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+        None
     } else {
-        ui.data_mut(|d| d.remove_temp::<String>(id));
+        (response.lost_focus() && text != current).then_some(text)
     }
-    (r.lost_focus() && v != current).then_some(v)
+}
+
+fn field(
+    ui: &mut egui::Ui,
+    salt: &'static str,
+    t: &SelectedBlock,
+    current: &str,
+    hint: &str,
+    width: f32,
+    lid: egui::Id,
+) -> Option<String> {
+    let id = egui::Id::unique(salt).with((t.slide, t.block));
+    draft_text(ui, id, current, |ui, v| {
+        ui.add(egui::TextEdit::singleline(v).hint_text(hint).desired_width(width)).labelled_by(lid)
+    })
+}
+
+pub(crate) fn draft_px(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    current: Option<f64>,
+    edit: impl FnOnce(&mut egui::Ui, &mut f64) -> egui::Response,
+) -> Option<f64> {
+    let mut v = ui.data_mut(|d| d.remove_temp::<f64>(id)).unwrap_or_else(|| current.unwrap_or_default());
+    let r = edit(ui, &mut v);
+    if r.drag_stopped() || r.lost_focus() {
+        return current.is_none_or(|c| (c - v).abs() > 0.05).then_some(v);
+    }
+    if r.dragged() || r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, v));
+    }
+    None
 }
 
 fn px_field(
@@ -67,69 +108,72 @@ fn px_field(
     range: std::ops::RangeInclusive<f64>,
 ) -> Option<f64> {
     let id = egui::Id::unique(salt).with((t.slide, t.block));
-    let mut v = ui.data_mut(|d| d.get_temp::<f64>(id)).unwrap_or_else(|| current.unwrap_or(0.0));
-    let r = ui.add_enabled(enabled, egui::DragValue::new(&mut v).range(range).speed(1.0).max_decimals(1)).labelled_by(lid);
-    ui.data_mut(|d| d.insert_temp(id, v));
-    if (r.drag_stopped() || r.lost_focus()) && current.is_none_or(|c| (c - v).abs() > 0.05) {
-        ui.data_mut(|d| d.remove_temp::<f64>(id));
-        return Some(v);
-    }
-    if !r.dragged() && !r.has_focus() {
-        ui.data_mut(|d| d.remove_temp::<f64>(id));
-    }
-    None
+    draft_px(ui, id, current, |ui, v| {
+        ui.add_enabled(enabled, egui::DragValue::new(v).range(range).speed(1.0).max_decimals(1)).labelled_by(lid)
+    })
 }
 
 pub(crate) fn position_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &SelectedBlock) {
     let Some(d) = app.session.active() else { return };
-    let lythos_engine::StageDimensions { w: dm_w, h: dm_h } = d.stage_dimensions();
-    let rect = d.live.rects.blocks.iter().find(|b| b.index == t.block).map(|b| b.rect);
+    let dims = d.stage_dimensions();
+    let rect = d.live.rects.block(t.slide, t.block).map(|b| b.rect);
     let Some(blk) = d.block(t.slide, t.block) else { return };
     let target = json!({ "slide": t.slide, "block": t.block });
+    let free = t.free;
+    let place = |r| ("block.box", json!({ "target": target, "box": dims.placement(r) }));
+    let pixels = |range: std::ops::RangeInclusive<f64>, total: f64| {
+        range.start() * total / 100.0..=range.end() * total / 100.0
+    };
     let mut run: Vec<(&'static str, Value)> = Vec::new();
     ui.label(RichText::new("Position and size").font(theme::bold(12.0)).color(tk.text));
     row(ui, tk, "Placement", |ui, _| {
-        let free = t.free;
         if ui.selectable_label(free, "Free").clicked()
             && !free
             && let Some(r) = rect
         {
-            let (x, y, w) = crate::gesture::to_box_percent(r, dm_w, dm_h);
-            run.push(("block.box", json!({ "target": target, "box": { "x": x, "y": y, "w": w } })));
+            run.push(place(r));
         }
         if ui.selectable_label(!free, "In card").clicked() && free {
             run.push(("block.box", json!({ "target": target, "box": null })));
         }
     });
-    let (x, y, w, h) = match (&blk.box_, rect) {
-        (Some(b), Some(r)) => (b.x / 100.0 * dm_w, b.y / 100.0 * dm_h, b.w / 100.0 * dm_w, Some(r.h)),
-        (None, Some(r)) => (r.x, r.y, r.w, Some(r.h)),
-        _ => (0.0, 0.0, 0.0, None),
-    };
-    let free = t.free;
+    let mut r = rect.unwrap_or_default();
+    if let Some(b) = &blk.box_ {
+        r.x = b.x / 100.0 * dims.w;
+        r.y = b.y / 100.0 * dims.h;
+        r.w = b.w / 100.0 * dims.w;
+    }
     ui.horizontal(|ui| {
         let lx = ui.label(RichText::new("X").font(theme::font(12.0)).color(tk.text_dim));
-        if let Some(v) = px_field(ui, "pos-x", t, Some(x), lx.id, free, -800.0..=2400.0) {
-            run.push(("block.box", json!({ "target": target, "box": { "x": v / dm_w * 100.0, "y": y / dm_h * 100.0, "w": w / dm_w * 100.0 } })));
+        if let Some(v) = px_field(ui, "pos-x", t, Some(r.x), lx.id, free, pixels(POSITION_PERCENT, dims.w)) {
+            run.push(place(Rect { x: v, ..r }));
         }
         let ly = ui.label(RichText::new("Y").font(theme::font(12.0)).color(tk.text_dim));
-        if let Some(v) = px_field(ui, "pos-y", t, Some(y), ly.id, free, -450.0..=1350.0) {
-            run.push(("block.box", json!({ "target": target, "box": { "x": x / dm_w * 100.0, "y": v / dm_h * 100.0, "w": w / dm_w * 100.0 } })));
+        if let Some(v) = px_field(ui, "pos-y", t, Some(r.y), ly.id, free, pixels(POSITION_PERCENT, dims.h)) {
+            run.push(place(Rect { y: v, ..r }));
         }
     });
     ui.horizontal(|ui| {
         let lw = ui.label(RichText::new("W").font(theme::font(12.0)).color(tk.text_dim));
-        if let Some(v) = px_field(ui, "pos-w", t, Some(w), lw.id, rect.is_some(), 40.0..=1600.0) {
+        let width = if free { pixels(WIDTH_PERCENT, dims.w) } else { 40.0..=1600.0 };
+        if let Some(v) = px_field(ui, "pos-w", t, Some(r.w), lw.id, free || rect.is_some(), width) {
             if free {
-                run.push(("block.box", json!({ "target": target, "box": { "x": x / dm_w * 100.0, "y": y / dm_h * 100.0, "w": v / dm_w * 100.0 } })));
+                run.push(place(Rect { w: v, ..r }));
             } else {
                 run.push(("block.style", json!({ "target": target, "set": { "maxWidth": format!("{v:.1}px") } })));
             }
         }
         ui.label(RichText::new("H").font(theme::font(12.0)).color(tk.text_dim));
-        ui.label(RichText::new(h.map_or("auto".into(), |h| format!("auto ({h:.0})"))).font(theme::font(12.0)).color(tk.text_faint));
+        ui.label(
+            RichText::new(rect.map_or("auto".into(), |r| format!("auto ({:.0})", r.h)))
+                .font(theme::font(12.0))
+                .color(tk.text_faint),
+        );
     });
-    let above = blk.style_value("marginTop").and_then(|v| v.strip_suffix("vh")?.parse::<f64>().ok()).map(|vh| vh / 100.0 * dm_h);
+    let above = blk
+        .style_value("marginTop")
+        .and_then(|v| v.strip_suffix("vh")?.parse::<f64>().ok())
+        .map(|vh| vh / 100.0 * dims.h);
     row(ui, tk, "Space above", |ui, lid| {
         if let Some(v) = px_field(ui, "pos-above", t, above, lid, true, 0.0..=600.0) {
             run.push(("block.style", json!({ "target": target, "set": { "marginTop": format!("{v:.1}px") } })));
@@ -141,12 +185,15 @@ pub(crate) fn position_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, 
 }
 
 pub(crate) fn entrance_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &SelectedBlock) {
-    let blocks = app.session.active().and_then(|d| d.slide(t.slide)).map_or(&[][..], |slide| slide.blocks.as_slice());
+    let blocks =
+        app.session.active().and_then(|d| d.slide(t.slide)).map_or(&[][..], |slide| slide.blocks.as_slice());
     let visible = blocks.iter().enumerate().filter(|(_, block)| block.hidden != Some(true));
     let order = visible.clone().take_while(|(index, _)| *index <= t.block).count();
     let n = visible.count();
     ui.label(RichText::new("Entrance").font(theme::bold(12.0)).color(tk.text));
-    ui.label(RichText::new(format!("Fade and rise, order {order} of {n}")).font(theme::font(12.0)).color(tk.text_dim));
+    ui.label(
+        RichText::new(format!("Fade and rise, order {order} of {n}")).font(theme::font(12.0)).color(tk.text_dim),
+    );
 }
 
 fn picture_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &SelectedBlock) {
@@ -165,7 +212,9 @@ fn picture_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &Selected
         ui.label(RichText::new(path).monospace().size(11.0));
     });
     row(ui, tk, "Original size", |ui, _| {
-        ui.label(RichText::new(natural.as_deref().unwrap_or("unknown")).font(theme::font(12.0)).color(tk.text_dim));
+        ui.label(
+            RichText::new(natural.as_deref().unwrap_or("unknown")).font(theme::font(12.0)).color(tk.text_dim),
+        );
     });
     row(ui, tk, "Replace", |ui, _| {
         if ui.button("Choose…").clicked() {
@@ -200,13 +249,16 @@ fn picture_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &Selected
     }
     let alt = blk.alt.as_deref().unwrap_or_default();
     ui.label(RichText::new("Alt text").font(theme::font(12.0)).color(tk.text_dim));
-    let id = egui::Id::unique("pic-alt").with((t.slide, t.block));
-    let mut v = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| alt.to_owned());
-    let r = ui.add(egui::TextEdit::multiline(&mut v).desired_rows(2).desired_width(f32::INFINITY).hint_text("Describe the picture"));
-    ui.data_mut(|d| d.insert_temp(id, v.clone()));
-    if r.lost_focus() && v != alt {
+    let id = egui::Id::unique("pic-alt").with((d.uid, t.slide, t.block));
+    if let Some(v) = draft_text(ui, id, alt, |ui, v| {
+        ui.add(
+            egui::TextEdit::multiline(v)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .hint_text("Describe the picture"),
+        )
+    }) {
         run.push(("block.alt", json!({ "target": target, "text": v })));
-        ui.data_mut(|d| d.remove_temp::<String>(id));
     }
     if ui.button("Reset size").clicked() {
         run.push(("block.place", json!({ "target": target, "unset": ["maxWidth", "width", "height"] })));
@@ -223,7 +275,9 @@ fn picture_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &Selected
 }
 
 fn box_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &SelectedBlock, bk: BoxKind) {
-    let Some(blk) = app.session.block(t.slide, t.block) else { return };
+    let Some(blk) = app.session.block(t.slide, t.block) else {
+        return;
+    };
     let html = blk.html.as_deref().unwrap_or_default();
     let target = json!({ "slide": t.slide, "block": t.block });
     let mut run: Vec<(&'static str, Value)> = Vec::new();
@@ -242,7 +296,9 @@ fn box_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &SelectedBloc
         ("Padding", "box-pad", "padding", blk.style_value("padding"), "11px 16px"),
     ] {
         row(ui, tk, label, |ui, lid| {
-            if let Some(v) = field(ui, salt, t, current.unwrap_or_default(), hint, 120.0, lid).filter(|v| !v.trim().is_empty()) {
+            if let Some(v) =
+                field(ui, salt, t, current.unwrap_or_default(), hint, 120.0, lid).filter(|v| !v.trim().is_empty())
+            {
                 run.push(("box.set", json!({ "target": target, "prop": prop, "value": v.trim() })));
             }
         });
@@ -261,20 +317,27 @@ fn box_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &SelectedBloc
     let items = sp.as_ref().and_then(|s| lythos_model::box_items(bk, s));
     let sel_id = egui::Id::unique("box-part").with((t.slide, t.block));
     let mut sel: usize = ui.data_mut(|d| d.get_temp(sel_id)).unwrap_or(0);
-    egui::Frame::new().stroke(egui::Stroke::new(1.0, tk.card_border)).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-        for (i, p) in parts.iter().enumerate() {
-            let r = ui.selectable_label(sel == i, format!("{} · {}", p.role, p.summary));
-            if r.clicked() {
-                sel = i;
+    egui::Frame::new().stroke(egui::Stroke::new(1.0, tk.card_border)).inner_margin(egui::Margin::same(4)).show(
+        ui,
+        |ui| {
+            for (i, p) in parts.iter().enumerate() {
+                let r = ui.selectable_label(sel == i, format!("{} · {}", p.role, p.summary));
+                if r.clicked() {
+                    sel = i;
+                }
             }
-        }
-    });
+        },
+    );
     ui.data_mut(|d| d.insert_temp(sel_id, sel));
     ui.horizontal(|ui| {
         let has_items = items.is_some();
         // The index of the item a part belongs to (a definition's term and definition are one item).
         let item_ix = items.as_ref().and_then(|g| g.iter().position(|r| r.contains(&sel)));
-        if ui.add_enabled(has_items, egui::Button::new("Add item")).on_disabled_hover_text("This kind of box has no repeating items").clicked() {
+        if ui
+            .add_enabled(has_items, egui::Button::new("Add item"))
+            .on_disabled_hover_text("This kind of box has no repeating items")
+            .clicked()
+        {
             run.push(("box.item_add", json!({ "target": target })));
         }
         if ui.add_enabled(item_ix.is_some(), egui::Button::new("Remove")).clicked()
@@ -287,7 +350,12 @@ fn box_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &SelectedBloc
         {
             run.push(("box.item_move", json!({ "target": target, "index": i, "to": i - 1 })));
         }
-        if ui.add_enabled(item_ix.is_some_and(|i| items.as_ref().is_some_and(|g| i + 1 < g.len())), egui::Button::new("Down")).clicked()
+        if ui
+            .add_enabled(
+                item_ix.is_some_and(|i| items.as_ref().is_some_and(|g| i + 1 < g.len())),
+                egui::Button::new("Down"),
+            )
+            .clicked()
             && let Some(i) = item_ix
         {
             run.push(("box.item_move", json!({ "target": target, "index": i, "to": i + 1 })));
@@ -295,5 +363,24 @@ fn box_tab(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens, t: &SelectedBloc
     });
     for (id, p) in run {
         app.run(id, p);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unfocused_fields_follow_the_document_after_undo() {
+        egui::__run_test_ui(|ui| {
+            let id = egui::Id::unique("field");
+            for current in ["edited", "original"] {
+                let commit = draft_text(ui, id, current, |ui, value| {
+                    assert_eq!(value, current);
+                    ui.text_edit_singleline(value)
+                });
+                assert!(commit.is_none());
+            }
+        });
     }
 }

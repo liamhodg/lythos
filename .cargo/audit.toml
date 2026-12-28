@@ -1,0 +1,24 @@
+# Security advisory policy for `cargo audit`.
+#
+# Direct vulnerabilities (serde_json, zip) and yanked crates (serde,
+# pin-project-lite) are fixed in Cargo.lock. Only transitive advisories pinned
+# by upstream dependencies that do not yet support the patched major versions
+# are listed below. Remove each entry once the upstream crate upgrades.
+
+[advisories]
+ignore = [
+    # zbus 5.19.0 (medium DoS on Linux D-Bus via unknown header field, fixed in >=6.9.0).
+    # Pulled in transitively on Linux only by accesskit_unix 0.24.1 (via pinned egui-winit 0.37),
+    # atspi 0.29.0, xcap 0.9.8, and pinned craft-platform. None of those crates support zbus 6 yet.
+    "RUSTSEC-2026-0724",
+
+    # zvariant / zbus_names / zvariant_derive (unmaintained standalone crates, merged into zbus 6.0).
+    # Pulled in transitively on Linux only by zbus 5.19.0 above. All three disappear with zbus 6.
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
+
+    # chrono 0.4.45 (unmaintained, no patched version).
+    # Pulled in transitively by craft-i18n from the pinned storytold/craft-libs revision.
+    "RUSTSEC-2026-0543",
+]

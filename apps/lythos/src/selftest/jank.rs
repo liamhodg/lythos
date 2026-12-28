@@ -27,8 +27,7 @@ impl Timings {
         let summary = json!({"frame":distribution(&self.frames_ms),"next_paint":distribution(&self.paint_ms),
             "reload":distribution(&self.reload_ms)});
         eprintln!("[jank] {summary}");
-        let report =
-            json!({"summary":summary,"actions":self.actions,"frame_ms":self.frames_ms,"next_paint_ms":self.paint_ms,"reload_ms":self.reload_ms});
+        let report = json!({"summary":summary,"actions":self.actions,"frame_ms":self.frames_ms,"next_paint_ms":self.paint_ms,"reload_ms":self.reload_ms});
         std::fs::write(dir.join("jank.json"), serde_json::to_vec_pretty(&report)?)
     }
 }
@@ -42,10 +41,22 @@ struct Step {
 fn steps() -> Vec<Step> {
     let s = |what, id, params| Step { what, id, params };
     vec![
-        s("type in a block", "block.text", json!({ "target": { "slide": 2, "block": 1 }, "html": "A typed title" })),
-        s("type again", "block.text", json!({ "target": { "slide": 2, "block": 1 }, "html": "A typed title, longer" })),
+        s(
+            "type in a block",
+            "block.text",
+            json!({ "target": { "slide": 2, "block": 1 }, "html": "A typed title" }),
+        ),
+        s(
+            "type again",
+            "block.text",
+            json!({ "target": { "slide": 2, "block": 1 }, "html": "A typed title, longer" }),
+        ),
         s("change slide speed", "shot.set", json!({ "set": { "rate": 1.4 } })),
-        s("move the camera", "camera.edit", json!({ "op": "fov", "fov": 42, "authored":{"samples":[{"t":0,"pos":[0,10,40],"target":[0,0,0]}]} })),
+        s(
+            "move the camera",
+            "camera.edit",
+            json!({ "op": "fov", "fov": 42, "authored":{"samples":[{"t":0,"pos":[0,10,40],"target":[0,0,0]}]} }),
+        ),
         s("hide a slide", "shot.hide", json!({})),
         s("show it again", "shot.hide", json!({})),
         s("next slide", "nav.next", json!({})),
@@ -96,7 +107,11 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             };
             let mut params = st.params.clone();
             if params.get("name").and_then(Value::as_str) == Some("__first__") {
-                let g = app.session.active().and_then(|d| d.live.shots.get(d.live.cur).and_then(|s| s.show.first().cloned())).unwrap_or_default();
+                let g = app
+                    .session
+                    .active()
+                    .and_then(|d| d.live.shots.get(d.live.cur).and_then(|s| s.show.first().cloned()))
+                    .unwrap_or_default();
                 params = json!({ "name": g });
             }
             run.timings.generation = app.stage_generation().map(|g| g.0);
@@ -122,7 +137,10 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
                 }
                 "__burst_type__" => {
                     for i in 0..15 {
-                        app.run("block.text", json!({ "target": { "slide": 3, "block": 1 }, "html": format!("fast {i}") }));
+                        app.run(
+                            "block.text",
+                            json!({ "target": { "slide": 3, "block": 1 }, "html": format!("fast {i}") }),
+                        );
                     }
                     Some(json!({}))
                 }
@@ -152,7 +170,11 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
                     "[jank] {:<22} longest frame {:>5.0} ms · {}{}",
                     st.what,
                     run.worst_gap * 1000.0,
-                    if run.went_down.is_some() { format!("page reloaded, back after {rebuild:.2} s") } else { "no reload".to_owned() },
+                    if run.went_down.is_some() {
+                        format!("page reloaded, back after {rebuild:.2} s")
+                    } else {
+                        "no reload".to_owned()
+                    },
                     run.note
                 );
                 if run.went_down.is_some() {

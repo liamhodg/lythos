@@ -34,7 +34,13 @@ fn mac_bundle(out: &Path) -> Result<(), Box<dyn std::error::Error>> {
         return Err("could not build Lythos and its helper".into());
     }
 
-    let info = BundleInfo::new("lythos", "app.lythos.Lythos", "Lythos", "English", semver::Version::parse(env!("CARGO_PKG_VERSION"))?);
+    let info = BundleInfo::new(
+        "lythos",
+        "app.lythos.Lythos",
+        "Lythos",
+        "English",
+        semver::Version::parse(env!("CARGO_PKG_VERSION"))?,
+    );
     let app = bundle(out, out, "lythos", &config.helper_name, config.resources_path, info)?;
     associate_lys(&app);
     add_icon(&app);
@@ -60,7 +66,9 @@ fn folder(out: &Path) {
     }
     fn chromium(name: &str) -> bool {
         let ends = [".so", ".dll", ".pak", ".dat", ".bin", ".json"];
-        ends.iter().any(|e| name.ends_with(e)) || name.contains(".so.") || matches!(name, "chrome-sandbox" | "CREDITS.html")
+        ends.iter().any(|e| name.ends_with(e))
+            || name.contains(".so.")
+            || matches!(name, "chrome-sandbox" | "CREDITS.html")
     }
     let platform = if cfg!(windows) { "windows" } else { "linux" };
     let program = if cfg!(windows) { "lythos.exe" } else { "lythos" };
@@ -68,7 +76,9 @@ fn folder(out: &Path) {
     let runtime = [out.to_owned(), out.join("build")]
         .into_iter()
         .find(|dir| dir.join(library).is_file() && dir.join("locales").is_dir())
-        .unwrap_or_else(|| fail(format!("no {library} and locales in {} or its build subdirectory", out.display())));
+        .unwrap_or_else(|| {
+            fail(format!("no {library} and locales in {} or its build subdirectory", out.display()))
+        });
     let name = format!("lythos-{platform}");
     let dir = out.join(&name);
     let _ = fs::remove_dir_all(&dir);
@@ -92,9 +102,23 @@ fn folder(out: &Path) {
     }
     #[cfg(target_os = "linux")]
     linux_extras(&dir);
-    let (packed, flags) = if cfg!(windows) { (out.join(format!("{name}.zip")), "-acf") } else { (out.join(format!("{name}.tar.gz")), "-czf") };
-    let ok = std::process::Command::new("tar").arg(flags).arg(&packed).arg("-C").arg(out).arg(&name).status().is_ok_and(|s| s.success());
-    println!("{}", if ok { packed.display().to_string() } else { format!("{} (not packed: tar failed)", dir.display()) });
+    let (packed, flags) = if cfg!(windows) {
+        (out.join(format!("{name}.zip")), "-acf")
+    } else {
+        (out.join(format!("{name}.tar.gz")), "-czf")
+    };
+    let ok = std::process::Command::new("tar")
+        .arg(flags)
+        .arg(&packed)
+        .arg("-C")
+        .arg(out)
+        .arg(&name)
+        .status()
+        .is_ok_and(|s| s.success());
+    println!(
+        "{}",
+        if ok { packed.display().to_string() } else { format!("{} (not packed: tar failed)", dir.display()) }
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -102,7 +126,12 @@ fn linux_extras(dir: &Path) {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     // The Linux CEF build ships over a gigabyte of symbols. Strip only the packaged copy.
-    if !std::process::Command::new("strip").arg("--strip-unneeded").arg(dir.join("libcef.so")).status().is_ok_and(|s| s.success()) {
+    if !std::process::Command::new("strip")
+        .arg("--strip-unneeded")
+        .arg(dir.join("libcef.so"))
+        .status()
+        .is_ok_and(|s| s.success())
+    {
         eprintln!("could not strip libcef.so, the bundle may be larger than necessary");
     }
     let _ = fs::write(dir.join("lythos.png"), include_bytes!("../../../../assets/icon/lythos-512.png"));
@@ -177,7 +206,12 @@ fn add_icon(app: &Path) {
 #[cfg(target_os = "macos")]
 fn dmg(out: &Path, app: &Path) {
     let target = out.join("Lythos.dmg");
-    let styled = std::process::Command::new("python3").arg("tools/make_dmg.py").arg(app).arg(&target).status().is_ok_and(|s| s.success());
+    let styled = std::process::Command::new("python3")
+        .arg("tools/make_dmg.py")
+        .arg(app)
+        .arg(&target)
+        .status()
+        .is_ok_and(|s| s.success());
     if styled {
         return;
     }
@@ -196,6 +230,10 @@ fn dmg(out: &Path, app: &Path) {
 /// Finder on this Mac. A release adds a Developer ID signature and notarisation on top.
 #[cfg(target_os = "macos")]
 fn adhoc_sign(app: &Path) {
-    let ok = std::process::Command::new("codesign").args(["--force", "--deep", "--sign", "-"]).arg(app).status().is_ok_and(|s| s.success());
+    let ok = std::process::Command::new("codesign")
+        .args(["--force", "--deep", "--sign", "-"])
+        .arg(app)
+        .status()
+        .is_ok_and(|s| s.success());
     println!("{}", if ok { "signed ad hoc" } else { "codesign failed" });
 }

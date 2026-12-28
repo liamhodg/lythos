@@ -4,32 +4,37 @@ use lythos_archive::{Archive, convert};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{CommandSpec, always, bad, base64_decode, cmd, has_doc, str_of};
+use super::typed::TypedCommand;
+use super::{CommandSpec, Requires, bad, base64_decode, cmd, schema, str_of, typed};
+use crate::save::SaveRequest;
 use crate::{DocState, EngineError, Result, Session, file_access, io, now_secs};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(noundo "file.new", "New", ["File", "New"], Some("Cmd+N"), "{template: \"parchment\" | \"harbour\" | \"pinboard\" | \"marigold\" | \"bookends\" | {from: path}}", always, new),
-        cmd!(noundo "file.open", "Open", ["File", "Open"], Some("Cmd+O"), "{path: .lys | folder | .zip}", always, open),
-        cmd!(noundo "file.save", "Save", ["File", "Save"], Some("Cmd+S"), "{path?, overwrite?: bool (save over a file that changed on disk)}", has_doc, save),
-        cmd!(noundo "file.recover", "Recover", ["File"], None, "{file: path, original?: path}", always, recover),
-        cmd!(noundo "file.save_as", "Save As", ["File", "Save As"], Some("Cmd+Shift+S"), "{path?}", has_doc, save),
-        cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{}", has_doc, close),
-        cmd!("deck.title", "Page Title", ["File", "Export"], None, "{title}", has_doc, page_title),
-        cmd!("deck.page_size", "Page Size", ["Design"], None, "{size: \"16:9\" | \"16:10\" | \"4:3\"}", has_doc, page_size),
-        cmd!("archive.replace", "Replace member", ["File", "Info"], None, "{member, from: path | base64}", has_doc, replace),
-        cmd!("archive.add", "Add file", ["File", "Info"], None, "{member, from?: path | base64}", has_doc, add),
-        cmd!(
-            "archive.apply",
-            "Apply file changes",
-            ["File", "Info"],
-            None,
-            "{files: [{member, base64?, remove?: bool}], expected?: {document, revision}}",
-            has_doc,
-            apply
-        ),
-        cmd!("archive.remove", "Remove member", ["File", "Info"], None, "{member}", has_doc, remove),
-        cmd!(query "archive.extract", "Extract member", ["File", "Info"], None, "{member, to: path}", has_doc, extract),
+        cmd("file.new", "New", &["File", "New"], new_schema, new)
+            .shortcut("Cmd+N")
+            .noundo()
+            .requires(Requires::Nothing),
+        cmd("file.open", "Open", &["File", "Open"], open_schema, open)
+            .shortcut("Cmd+O")
+            .noundo()
+            .requires(Requires::Nothing),
+        cmd("file.save", "Save", &["File", "Save"], || SaveRequest::schema(false), save)
+            .shortcut("Cmd+S")
+            .noundo(),
+        cmd("file.recover", "Recover", &["File"], recover_schema, recover).noundo().requires(Requires::Nothing),
+        cmd("file.save_as", "Save As", &["File", "Save As"], || SaveRequest::schema(true), save_as)
+            .shortcut("Cmd+Shift+S")
+            .noundo(),
+        cmd("file.close", "Close", &["File"], close_schema, close).shortcut("Cmd+W").noundo(),
+        typed::<DeckTitle>("Page Title", &["File", "Export"]),
+        typed::<PageSize>("Page Size", &["Design"]),
+        cmd("archive.replace", "Replace member", &["File", "Info"], ArchiveOperation::replace_schema, replace),
+        cmd("archive.add", "Add file", &["File", "Info"], ArchiveOperation::add_schema, add),
+        cmd("archive.apply", "Apply file changes", &["File", "Info"], ArchiveOperation::apply_schema, apply),
+        cmd("archive.remove", "Remove member", &["File", "Info"], ArchiveOperation::remove_schema, remove),
+        cmd("archive.extract", "Extract member", &["File", "Info"], ArchiveOperation::extract_schema, extract)
+            .noundo(),
     ]
 }
 
@@ -40,38 +45,28 @@ pub enum Template {
     From { from: String },
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(untagged)]
-pub enum StartDocument {
-    New {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        template: Option<Template>,
-    },
-    Open {
-        path: String,
-    },
-    Recover {
-        file: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        original: Option<String>,
-    },
+fn new_schema() -> Value {
+    let themes: Vec<_> = lythos_web::THEMES.iter().map(|theme| theme.id).chain(["blank"]).collect();
+    let from_deck = schema::obj(json!({ "from": schema::str_() }), &["from"], Value::Null);
+    let template = json!({ "oneOf": [{ "enum": themes }, from_deck, { "type": "null" }] });
+    schema::obj(json!({ "template": template }), &[], json!([{}, { "template": "harbour" }]))
 }
 
-impl Session {
-    pub fn start_document(&mut self, request: StartDocument) -> Result<Value> {
-        match &request {
-            StartDocument::New { template } => self.dispatch("file.new", &request, |s, _, _| create(s, template.as_ref())),
-            StartDocument::Open { path } => self.dispatch("file.open", &request, |s, _, _| open_path(s, path)),
-            StartDocument::Recover { file, original } => {
-                self.dispatch("file.recover", &request, |s, _, _| recover_path(s, file, original.as_deref()))
-            }
-        }
-    }
+fn open_schema() -> Value {
+    schema::obj(json!({ "path": schema::str_() }), &["path"], json!([{ "path": "deck.lys" }]))
+}
+
+fn recover_schema() -> Value {
+    schema::obj(
+        json!({ "file": schema::str_(), "original": { "type": ["string", "null"] } }),
+        &["file"],
+        json!([{ "file": "backup.lys" }]),
+    )
 }
 
 fn new(s: &mut Session, p: &Value) -> Result<Value> {
-    let template =
-        Option::<Template>::deserialize(&p["template"]).map_err(|_| bad("file.new", "`template` is the name of a template, or {from: path}"))?;
+    let template = Option::<Template>::deserialize(&p["template"])
+        .map_err(|_| bad("file.new", "`template` is the name of a template, or {from: path}"))?;
     create(s, template.as_ref())
 }
 
@@ -81,7 +76,9 @@ fn create(s: &mut Session, template: Option<&Template>) -> Result<Value> {
     let archive = match template {
         None => from_theme(&lythos_web::THEMES[0], now)?,
         Some(Template::Theme(t)) if t == "blank" => from_theme(&lythos_web::THEMES[0], now)?,
-        Some(Template::Theme(t)) => from_theme(lythos_web::theme(t).ok_or_else(|| bad("file.new", "no such template"))?, now)?,
+        Some(Template::Theme(t)) => {
+            from_theme(lythos_web::theme(t).ok_or_else(|| bad("file.new", "no such template"))?, now)?
+        }
         Some(Template::From { from }) => {
             let bytes = io::read_file(from).map_err(EngineError::Other)?;
             let (mut a, _) = Archive::from_bytes(&bytes)?;
@@ -89,7 +86,8 @@ fn create(s: &mut Session, template: Option<&Template>) -> Result<Value> {
                 return Err(lythos_archive::ArchiveError::NoIndex.into());
             }
             // The slides go; the labels table (the strings the scenes draw) and everything else stay.
-            let mut text: serde_json::Map<String, Value> = a.get("text.json").and_then(|e| serde_json::from_slice(&e.bytes).ok()).unwrap_or_default();
+            let mut text: serde_json::Map<String, Value> =
+                a.get("text.json").and_then(|e| serde_json::from_slice(&e.bytes).ok()).unwrap_or_default();
             text.insert("slides".into(), json!([title_slide]));
             let body = serde_json::to_vec_pretty(&text).map_err(|e| EngineError::Other(e.to_string()))?;
             a.set("text.json", body, now)?;
@@ -99,10 +97,15 @@ fn create(s: &mut Session, template: Option<&Template>) -> Result<Value> {
     };
     let title = s.next_untitled();
     let mut doc = DocState::new(archive, Default::default(), None, title, false);
-    // One slide over a deck's many scenes is the point of "New from a deck".
-    doc.card_check = !matches!(template, Some(Template::From { .. }));
-    let i = s.add_document(doc);
-    Ok(summary(s, i))
+    if matches!(template, Some(Template::From { .. })) {
+        // Keep the one title card and the runtime's persisted shot list in sync.
+        if doc.level >= lythos_model::Level::Scene {
+            super::scene::template_title(&mut doc)?;
+            doc.sync_models()?;
+        }
+        crate::thumbs::store(&mut doc, &Default::default(), now)?;
+    }
+    Ok(add_document(s, doc))
 }
 
 fn from_theme(theme: &lythos_web::Theme, now: u64) -> Result<Archive> {
@@ -113,21 +116,20 @@ fn from_theme(theme: &lythos_web::Theme, now: u64) -> Result<Archive> {
     Ok(a)
 }
 
-fn summary(s: &Session, index: usize) -> Value {
-    let d = &s.documents()[index];
-    json!({
-        "index": index,
-        "title": d.title(),
-        "level": d.level as u8,
-        "levelName": d.level.name(),
-        "files": d.archive.len(),
-        "bytes": d.archive.total_bytes(),
-        "slides": d.text.as_ref().map(|t| t.slides.len()),
-        "textError": d.text_error,
-        "stageError": d.stage_error,
-        "skipped": d.report.skipped.iter().map(|k| json!({"path": k.path, "reason": format!("{:?}", k.reason)})).collect::<Vec<_>>(),
-        "strippedWrapper": d.report.stripped_wrapper,
-    })
+fn add_document(s: &mut Session, doc: DocState) -> Value {
+    let mut info = super::inspect::summary(&doc);
+    info["skipped"] = json!(
+        doc.report
+            .skipped
+            .iter()
+            .map(|k| json!({
+                "path": k.path, "reason": format!("{:?}", k.reason)
+            }))
+            .collect::<Vec<_>>()
+    );
+    info["strippedWrapper"] = json!(doc.report.stripped_wrapper);
+    info["index"] = json!(s.add_document(doc));
+    info
 }
 
 fn open(s: &mut Session, p: &Value) -> Result<Value> {
@@ -139,18 +141,18 @@ fn open_path(s: &mut Session, path: &str) -> Result<Value> {
     if let Some(path) = &doc.path {
         s.recent.touch(path, &doc.title, now_secs());
     }
-    let i = s.add_document(doc);
-    Ok(summary(s, i))
+    Ok(add_document(s, doc))
 }
 
 fn load(path: &str) -> Result<DocState> {
     file_access::check_read(path).map_err(EngineError::Other)?;
     let pth = Path::new(path);
-    let (archive, report, imported) = if pth.is_dir() {
+    let mut disk_stamp = None;
+    let (mut archive, report, imported) = if pth.is_dir() {
         let (archive, report) = convert::import_folder(pth)?;
         (archive, report, true)
     } else {
-        let bytes = io::read_file(path).map_err(EngineError::Other)?;
+        let (bytes, stamp) = io::read_stamped(path).map_err(EngineError::Other)?;
         let ext = pth.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
         match ext.as_str() {
             "zip" => {
@@ -158,8 +160,11 @@ fn load(path: &str) -> Result<DocState> {
                 (archive, report, true)
             }
             "html" | "htm" => {
-                let members = lythos_export::html::extract(&bytes)
-                    .ok_or_else(|| EngineError::Other("This HTML file was not written by Lythos, so it holds no deck to reopen.".into()))?;
+                let members = lythos_export::html::extract(&bytes).ok_or_else(|| {
+                    EngineError::Other(
+                        "This HTML file was not written by Lythos, so it holds no deck to reopen.".into(),
+                    )
+                })?;
                 let mut archive = Archive::default();
                 let now = now_secs();
                 for (path, data) in members {
@@ -169,8 +174,8 @@ fn load(path: &str) -> Result<DocState> {
                 (archive, Default::default(), true)
             }
             _ => {
-                let (mut archive, report) = Archive::from_bytes(&bytes)?;
-                archive.source = Some(pth.to_owned());
+                let (archive, report) = Archive::from_bytes(&bytes)?;
+                disk_stamp = stamp;
                 (archive, report, false)
             }
         }
@@ -179,122 +184,191 @@ fn load(path: &str) -> Result<DocState> {
         return Err(lythos_archive::ArchiveError::NoIndex.into());
     }
     let title = pth.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Deck".into());
+    archive.source = Some(pth.to_owned());
     let stored = (!imported).then(|| io::canonical(path));
     let mut doc = DocState::new(archive, report, stored, title, imported);
-    if !imported {
-        doc.disk_stamp = io::file_stamp(path);
-    }
+    doc.disk_stamp = disk_stamp;
     Ok(doc)
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
-    let request = crate::save::SaveRequest::decode(p)?;
-    s.save_now(&request)
+    s.save_now(&SaveRequest::decode(p)?)
 }
 
-fn close(s: &mut Session, _: &Value) -> Result<Value> {
+fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
+    str_of(p, "path", "file.save_as")?;
+    save(s, p)
+}
+
+fn close_schema() -> Value {
+    schema::closed(schema::obj(json!({ "discard": schema::bool_() }), &[], json!([{}])))
+}
+
+fn close(s: &mut Session, p: &Value) -> Result<Value> {
+    let discard = super::optional::<bool>(p, "discard", "file.close")?.unwrap_or(false);
     if let Some(i) = s.active_index() {
-        if s.saving(s.documents()[i].uid) {
-            return Err(EngineError::SaveBusy);
+        if discard {
+            s.discard_document(i)?;
+        } else {
+            s.close_document(i)?;
         }
-        s.close_document(i);
     }
     Ok(Value::Null)
 }
 
-fn page_title(s: &mut Session, p: &Value) -> Result<Value> {
-    let title = str_of(p, "title", "deck.title")?.split_whitespace().collect::<Vec<_>>().join(" ");
-    if title.is_empty() {
-        return Err(bad("deck.title", "give a title"));
-    }
-    if s.doc()?.page_title().as_deref() == Some(title.as_str()) {
-        return Ok(Value::Null);
-    }
-    s.edit("Page title", |d| d.set_page_title(&title))?;
-    Ok(Value::Null)
+#[derive(Clone, Debug)]
+pub struct DeckTitle {
+    title: String,
 }
 
-fn page_size(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = str_of(p, "size", "deck.page_size")?;
-    let i = crate::PAGE_SIZES.iter().position(|p| p.0 == name).ok_or_else(|| bad("deck.page_size", "`size` is \"16:9\", \"16:10\" or \"4:3\""))?;
-    if s.doc()?.page_size() == Some(i) {
-        return Ok(Value::Null);
+impl DeckTitle {
+    pub fn new(raw: &str) -> Result<Self> {
+        let title = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if title.is_empty() {
+            return Err(bad("deck.title", "give a title"));
+        }
+        Ok(Self { title })
     }
-    s.edit("Page size", |d| d.set_page_size(i))?;
-    s.push_request(crate::Request::Reload);
-    Ok(Value::Null)
+}
+
+impl TypedCommand for DeckTitle {
+    const ID: &'static str = "deck.title";
+
+    fn decode(p: &Value) -> Result<Self> {
+        Self::new(str_of(p, "title", Self::ID)?)
+    }
+
+    fn schema() -> Value {
+        schema::obj(
+            json!({ "title": { "type": "string", "minLength": 1, "pattern": "\\S" } }),
+            &["title"],
+            json!([{ "title": "My Talk" }]),
+        )
+    }
+
+    fn run(self, s: &mut Session) -> Result<Value> {
+        if s.doc()?.page_title().as_deref() == Some(self.title.as_str()) {
+            return Ok(Value::Null);
+        }
+        s.edit("Page title", |d| d.set_page_title(&self.title))?;
+        Ok(Value::Null)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PageSize {
+    index: usize,
+}
+
+impl PageSize {
+    pub fn parse(name: &str) -> Result<Self> {
+        let index = crate::PAGE_SIZES
+            .iter()
+            .position(|p| p.0 == name)
+            .ok_or_else(|| bad("deck.page_size", "`size` is \"16:9\", \"16:10\" or \"4:3\""))?;
+        Ok(Self { index })
+    }
+}
+
+impl TypedCommand for PageSize {
+    const ID: &'static str = "deck.page_size";
+
+    fn decode(p: &Value) -> Result<Self> {
+        Self::parse(str_of(p, "size", Self::ID)?)
+    }
+
+    fn schema() -> Value {
+        let sizes: Vec<&str> = crate::PAGE_SIZES.iter().map(|entry| entry.0).collect();
+        schema::obj(json!({ "size": { "enum": sizes } }), &["size"], json!([{ "size": "16:9" }]))
+    }
+
+    fn run(self, s: &mut Session) -> Result<Value> {
+        if s.doc()?.page_size() == Some(self.index) {
+            return Ok(Value::Null);
+        }
+        s.edit("Page size", |d| d.set_page_size(self.index))?;
+        s.push_request(crate::Request::Reload);
+        Ok(Value::Null)
+    }
 }
 
 pub(super) fn payload(p: &Value, cmd: &str) -> Result<Option<Vec<u8>>> {
-    if let Some(path) = p.get("from").and_then(Value::as_str) {
-        return io::read_file(path).map(Some).map_err(EngineError::Other);
+    match (super::optional::<&str>(p, "from", cmd)?, super::optional::<&str>(p, "base64", cmd)?) {
+        (Some(path), None) => io::read_file(path).map(Some).map_err(EngineError::Other),
+        (None, Some(body)) => {
+            base64_decode(body).map(Some).ok_or_else(|| bad(cmd, "`base64` is not valid base64"))
+        }
+        (None, None) => Ok(None),
+        _ => Err(bad(cmd, "give either `from` or `base64`")),
     }
-    if let Some(b) = p.get("base64").and_then(Value::as_str) {
-        return base64_decode(b).map(Some).ok_or_else(|| bad(cmd, "`base64` is not valid base64"));
-    }
-    Ok(None)
 }
 
-/// Validated changes use raw bytes. Only an explicit replay consumer needs
-/// a materialized base64 string. Diagnostics stream the encoded length.
+/// A missing body removes the member. An empty body writes an empty file.
 #[derive(Debug)]
 pub struct MemberChange {
     pub member: String,
     pub body: Option<Vec<u8>>,
 }
 
-fn serialize_bytes<S: serde::Serializer>(bytes: &[u8], serializer: S) -> std::result::Result<S::Ok, S::Error> {
-    serializer.collect_str(&base64::display::Base64Display::new(bytes, &base64::engine::general_purpose::STANDARD))
-}
-
-impl Serialize for MemberChange {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Write<'a> {
-            member: &'a str,
-            #[serde(serialize_with = "serialize_bytes")]
-            base64: &'a [u8],
-        }
-        #[derive(Serialize)]
-        struct Remove<'a> {
-            member: &'a str,
-            remove: bool,
-        }
-        match &self.body {
-            Some(body) => Write { member: &self.member, base64: body }.serialize(serializer),
-            None => Remove { member: &self.member, remove: true }.serialize(serializer),
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
+#[derive(Debug)]
 pub enum ArchiveOperation {
-    Add {
-        member: String,
-        #[serde(rename = "base64", serialize_with = "serialize_bytes")]
-        bytes: Vec<u8>,
-    },
-    Replace {
-        member: String,
-        #[serde(rename = "base64", serialize_with = "serialize_bytes")]
-        bytes: Vec<u8>,
-    },
-    Remove {
-        member: String,
-    },
-    Apply {
-        files: Vec<MemberChange>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        expected: Option<crate::EditContext>,
-    },
-    Extract {
-        member: String,
-        to: String,
-    },
+    Add { member: String, bytes: Vec<u8> },
+    Replace { member: String, bytes: Vec<u8> },
+    Remove { member: String },
+    Apply { files: Vec<MemberChange>, expected: Option<crate::EditContext> },
+    Extract { member: String, to: String },
 }
 
 impl ArchiveOperation {
+    fn add_schema() -> Value {
+        let mut item = schema::closed(schema::obj(
+            json!({ "member": schema::str_(), "from": schema::str_(), "base64": schema::str_() }),
+            &["member"],
+            json!([{ "member": "notes.txt", "base64": "aGk=" }]),
+        ));
+        item["not"] = json!({"required": ["from", "base64"]});
+        item
+    }
+
+    fn replace_schema() -> Value {
+        schema::with_any_of(Self::add_schema(), json!([{ "required": ["from"] }, { "required": ["base64"] }]))
+    }
+
+    fn remove_schema() -> Value {
+        schema::closed(schema::obj(
+            json!({ "member": schema::str_() }),
+            &["member"],
+            json!([{ "member": "notes.txt" }]),
+        ))
+    }
+
+    fn extract_schema() -> Value {
+        schema::obj(
+            json!({ "member": schema::str_(), "to": schema::str_() }),
+            &["member", "to"],
+            json!([{ "member": "index.html", "to": "page.html" }]),
+        )
+    }
+
+    fn apply_schema() -> Value {
+        let mut item = Self::add_schema();
+        item["properties"]["remove"] = schema::bool_();
+        let remove = json!({"required":["remove"],"properties":{"remove":{"const":true}}});
+        let body = json!({"anyOf":[{"required":["from"]},{"required":["base64"]}]});
+        item["anyOf"] = json!([remove, body]);
+        item["not"] = json!({"anyOf":[{"required":["from","base64"]},{"allOf":[remove, body]}]});
+        let expected = schema::closed(schema::obj(
+            json!({ "document": schema::index(), "revision": schema::index() }),
+            &["document", "revision"],
+            Value::Null,
+        ));
+        schema::closed(schema::obj(
+            json!({ "files": { "type": "array", "items": item }, "expected": expected }),
+            &["files"],
+            json!([{ "files": [{ "member": "notes.txt", "base64": "aGk=" }] }]),
+        ))
+    }
+
     pub(super) fn id(&self) -> &'static str {
         match self {
             Self::Add { .. } => "archive.add",
@@ -320,10 +394,14 @@ impl ArchiveOperation {
                 }
                 change(s, id, &format!("Replace {member}"), [MemberChange { member, body: Some(bytes) }])
             }
-            Self::Remove { member } => change(s, id, &format!("Remove {member}"), [MemberChange { member, body: None }]),
+            Self::Remove { member } => {
+                change(s, id, &format!("Remove {member}"), [MemberChange { member, body: None }])
+            }
             Self::Extract { member, to } => {
+                s.check_export_destination(&to)?;
                 let d = s.synced_doc()?;
-                let e = d.archive.get(&member).ok_or_else(|| bad(id, format!("{member} is not in the archive")))?;
+                let e =
+                    d.archive.get(&member).ok_or_else(|| bad(id, format!("{member} is not in the archive")))?;
                 io::write_file(&to, &e.bytes).map_err(EngineError::Other)?;
                 Ok(json!({"member":member,"to":to,"bytes":e.bytes.len()}))
             }
@@ -361,14 +439,21 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Apply a whole batch before reparsing, so intermediate states never affect the selection.
-fn change(s: &mut Session, cmd: &str, label: &str, changes: impl IntoIterator<Item = MemberChange>) -> Result<Value> {
-    s.edit(label, |d| {
+fn change(
+    s: &mut Session,
+    cmd: &str,
+    label: &str,
+    changes: impl IntoIterator<Item = MemberChange>,
+) -> Result<Value> {
+    s.edit_step(label, crate::history::EditKind::Archive, |d| {
         let mut reparse = false;
         for MemberChange { member, body: data } in changes {
             let member = member.as_str();
             match data {
                 Some(bytes) => d.archive.set(member, bytes, now_secs())?,
-                None if member == "index.html" => return Err(bad(cmd, "index.html cannot be removed; a deck needs its page")),
+                None if member == "index.html" => {
+                    return Err(bad(cmd, "index.html cannot be removed; a deck needs its page"));
+                }
                 None => {
                     d.archive.remove(member).ok_or_else(|| bad(cmd, format!("{member} is not in the archive")))?;
                 }
@@ -384,51 +469,40 @@ fn change(s: &mut Session, cmd: &str, label: &str, changes: impl IntoIterator<It
     Ok(Value::Null)
 }
 
-#[derive(serde::Deserialize)]
-struct FileChange<'a> {
-    member: &'a str,
-    #[serde(default)]
-    remove: bool,
-    from: Option<&'a str>,
-    base64: Option<&'a str>,
-}
-
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
-    let expected = p
-        .get("expected")
-        .map(<crate::EditContext as serde::Deserialize>::deserialize)
-        .transpose()
-        .map_err(|e| bad("archive.apply", format!("expected: {e}")))?;
-    if let Some(context) = expected {
+    const CMD: &str = "archive.apply";
+    if let Some(context) = super::optional(p, "expected", CMD)? {
         s.require_context(context)?;
     }
-    let files = p.get("files").and_then(Value::as_array).ok_or_else(|| bad("archive.apply", "give `files`"))?;
+    let files = p["files"].as_array().ok_or_else(|| bad(CMD, "give `files`"))?;
     let mut changes = Vec::with_capacity(files.len());
-    for (i, f) in files.iter().enumerate() {
-        let FileChange { member, remove, from, base64 } =
-            <FileChange as serde::Deserialize>::deserialize(f).map_err(|e| bad("archive.apply", format!("files[{i}]: {e}")))?;
-        let data = match (remove, from, base64) {
-            (true, None, None) => None,
-            (false, None, None) if f.get("from").is_none() && f.get("base64").is_none() => Some(Vec::new()),
-            (false, Some(path), None) => Some(io::read_file(path).map_err(EngineError::Other)?),
-            (false, None, Some(body)) => Some(base64_decode(body).ok_or_else(|| bad("archive.apply", format!("files[{i}].base64 is invalid")))?),
-            _ => return Err(bad("archive.apply", format!("files[{i}] must specify one of remove, from or base64"))),
+    for (i, file) in files.iter().enumerate() {
+        let member = str_of(file, "member", CMD)?.to_owned();
+        let remove = super::optional::<bool>(file, "remove", CMD)?.unwrap_or(false);
+        let body = match (remove, file.get("from").is_some() || file.get("base64").is_some()) {
+            (true, false) => None,
+            (false, true) => payload(file, CMD)?,
+            _ => return Err(bad(CMD, format!("files[{i}] must specify exactly one of remove, from or base64"))),
         };
-        changes.push(MemberChange { member: member.to_owned(), body: data });
+        changes.push(MemberChange { member, body });
     }
-    ArchiveOperation::Apply { files: changes, expected }.run(s)
+    ArchiveOperation::Apply { files: changes, expected: None }.run(s)
 }
 
 fn extract(s: &mut Session, p: &Value) -> Result<Value> {
-    ArchiveOperation::Extract { member: str_of(p, "member", "archive.extract")?.to_owned(), to: str_of(p, "to", "archive.extract")?.to_owned() }
-        .run(s)
+    ArchiveOperation::Extract {
+        member: str_of(p, "member", "archive.extract")?.to_owned(),
+        to: str_of(p, "to", "archive.extract")?.to_owned(),
+    }
+    .run(s)
 }
 
 /// Open an AutoRecover copy as an unsaved deck: Save goes back to where the deck was saved from,
 /// or asks for a path when it never was. The copy is adopted until save or discard, so this needs the
 /// authority to delete it and its note, and takes nothing that is not a recovery copy.
 fn recover(s: &mut Session, p: &Value) -> Result<Value> {
-    recover_path(s, str_of(p, "file", "file.recover")?, super::str_param(p, "original"))
+    let original = super::optional::<Option<&str>>(p, "original", "file.recover")?.flatten();
+    recover_path(s, str_of(p, "file", "file.recover")?, original)
 }
 
 fn recover_path(s: &mut Session, file: &str, original: Option<&str>) -> Result<Value> {
@@ -441,8 +515,7 @@ fn recover_path(s: &mut Session, file: &str, original: Option<&str>) -> Result<V
     doc.disk_stamp = doc.path.as_deref().and_then(|path| original_stamp(&entry, path));
     doc.archive.source = doc.path.as_ref().map(std::path::PathBuf::from);
     s.recovery.adopt(doc.uid, entry);
-    let i = s.add_document(doc);
-    Ok(summary(s, i))
+    Ok(add_document(s, doc))
 }
 
 fn recovery_entry(s: &Session, file: &str) -> Result<crate::recovery::Entry> {

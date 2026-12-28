@@ -1,6 +1,6 @@
 use super::{
-    Align2, BLUE, Color32, FontId, GOLD, GREEN, Mesh, ORANGE, PI, PURPLE, Painter, PathShape, Pos2, RED, Rect, Shape, Stroke, StrokeKind, TextShape,
-    pos2, vec2,
+    Align2, BLUE, Color32, FontId, GOLD, GREEN, Mesh, ORANGE, PI, PURPLE, Painter, PathShape, Pos2, RED, Rect,
+    Shape, Stroke, StrokeKind, TextShape, pos2, vec2,
 };
 
 #[derive(Clone, Copy)]
@@ -518,7 +518,14 @@ impl Pen<'_> {
         self.shape(&pts, fill, stroke);
     }
 
-    pub(super) fn tool(&self, (tip, ang): (P2, f32), (len, hw, cone): (f32, f32, f32), body: C, lead: C, (cap_len, cap): (f32, C)) {
+    pub(super) fn tool(
+        &self,
+        (tip, ang): (P2, f32),
+        (len, hw, cone): (f32, f32, f32),
+        body: C,
+        lead: C,
+        (cap_len, cap): (f32, C),
+    ) {
         let m = |pts: &[P2]| tf(tip, ang, pts);
         self.poly(&m(&[(0.0, 0.0), (cone, -hw), (cone, hw)]), N, K);
         self.poly(&m(&[(0.0, 0.0), (cone * 0.42, -hw * 0.42), (cone * 0.42, hw * 0.42)]), lead, N);
@@ -532,9 +539,29 @@ impl Pen<'_> {
         let w = 0.8;
         match d {
             1 => self.line_w(&[(x + 0.4, y + 1.2), (x + 2.0, y), (x + 2.0, y + h)], c, w),
-            2 => self.line_w(&[(x, y + 1.0), (x + 0.7, y), (x + 2.4, y), (x + 3.1, y + 1.1), (x + 2.9, y + 2.2), (x, y + h), (x + 3.2, y + h)], c, w),
+            2 => self.line_w(
+                &[
+                    (x, y + 1.0),
+                    (x + 0.7, y),
+                    (x + 2.4, y),
+                    (x + 3.1, y + 1.1),
+                    (x + 2.9, y + 2.2),
+                    (x, y + h),
+                    (x + 3.2, y + h),
+                ],
+                c,
+                w,
+            ),
             _ => self.line_w(
-                &[(x, y), (x + 3.0, y), (x + 1.3, y + h * 0.42), (x + 2.6, y + h * 0.5), (x + 3.1, y + h * 0.7), (x + 2.5, y + h), (x, y + h)],
+                &[
+                    (x, y),
+                    (x + 3.0, y),
+                    (x + 1.3, y + h * 0.42),
+                    (x + 2.6, y + h * 0.5),
+                    (x + 3.1, y + h * 0.7),
+                    (x + 2.5, y + h),
+                    (x, y + h),
+                ],
                 c,
                 w,
             ),

@@ -61,7 +61,9 @@ impl Agent {
             dirs.extend(std::env::split_paths(&p));
         }
         let name = self.command_name();
-        dirs.iter().flat_map(|d| exe.iter().map(move |e| d.join(format!("{name}{e}")))).find(|p| p.is_absolute() && p.is_file() && is_executable(p))
+        dirs.iter()
+            .flat_map(|d| exe.iter().map(move |e| d.join(format!("{name}{e}"))))
+            .find(|p| p.is_absolute() && p.is_file() && is_executable(p))
     }
 
     pub(crate) fn load() -> Self {
@@ -117,7 +119,8 @@ fn codex_model(config: &str) -> Vec<String> {
 /// What Codex's sandbox must read to start Codex again as its helper: the folder the program is
 /// in, and the installer's folder of programs. Not the rest of `~/.codex`.
 fn program_folders(bin: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = bin.parent().filter(|_| bin.is_absolute()).map(Path::to_owned).into_iter().collect();
+    let mut out: Vec<PathBuf> =
+        bin.parent().filter(|_| bin.is_absolute()).map(Path::to_owned).into_iter().collect();
     out.extend(home().map(|h| h.join(".codex/packages")).filter(|p| p.is_dir()));
     out
 }
@@ -148,7 +151,13 @@ pub(crate) fn codex(bin: &Path, t: &Turn) -> Command {
     }
     cmd.args(["--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"]);
     let mut fs = vec![r#"":minimal"="read""#.to_owned(), r#"":workspace_roots"={"."="write"}"#.to_owned()];
-    fs.extend(t.read.iter().cloned().chain(program_folders(bin)).map(|p| format!("{}=\"read\"", quoted(&p.to_string_lossy()))));
+    fs.extend(
+        t.read
+            .iter()
+            .cloned()
+            .chain(program_folders(bin))
+            .map(|p| format!("{}=\"read\"", quoted(&p.to_string_lossy()))),
+    );
     let mut set = vec![
         r#"approval_policy="never""#.to_owned(),
         r#"default_permissions="lythos""#.to_owned(),
@@ -222,10 +231,16 @@ pub(crate) fn codex_said(v: &Value) -> Vec<Said> {
     let s = |p: &str| v.pointer(p).and_then(Value::as_str);
     match (s("/type"), s("/item/type")) {
         (Some("thread.started"), _) => s("/thread_id").map(|i| Said::Session(i.to_owned())).into_iter().collect(),
-        (Some("item.completed"), Some("agent_message")) => s("/item/text").map(|t| Said::Text(t.trim().to_owned())).into_iter().collect(),
+        (Some("item.completed"), Some("agent_message")) => {
+            s("/item/text").map(|t| Said::Text(t.trim().to_owned())).into_iter().collect()
+        }
         (Some("item.started"), Some("command_execution")) => vec![Said::Tool("shell".into())],
         (Some("item.started"), Some("mcp_tool_call")) => {
-            vec![Said::Tool(format!("{} {}", s("/item/server").unwrap_or("mcp"), s("/item/tool").unwrap_or("tool")))]
+            vec![Said::Tool(format!(
+                "{} {}",
+                s("/item/server").unwrap_or("mcp"),
+                s("/item/tool").unwrap_or("tool")
+            ))]
         }
         (Some("item.completed"), Some("file_change")) => v
             .pointer("/item/changes")
@@ -235,7 +250,9 @@ pub(crate) fn codex_said(v: &Value) -> Vec<Said> {
             .filter_map(|c| c.get("path").and_then(Value::as_str))
             .map(|p| Said::Tool(format!("edit {}", p.rsplit(['/', '\\']).next().unwrap_or(p))))
             .collect(),
-        (Some("turn.failed"), _) => vec![Said::Error(s("/error/message").unwrap_or("Codex stopped with an error.").to_owned())],
+        (Some("turn.failed"), _) => {
+            vec![Said::Error(s("/error/message").unwrap_or("Codex stopped with an error.").to_owned())]
+        }
         _ => Vec::new(),
     }
 }
@@ -247,7 +264,9 @@ pub(crate) fn pi_said(v: &Value) -> Vec<Said> {
         Some("agent_start") => vec![Said::Began],
         Some("tool_execution_start") => {
             let name = s("/toolName").unwrap_or("tool");
-            let file = s("/args/path").map(|p| format!(" {}", p.rsplit(['/', '\\']).next().unwrap_or(p))).unwrap_or_default();
+            let file = s("/args/path")
+                .map(|p| format!(" {}", p.rsplit(['/', '\\']).next().unwrap_or(p)))
+                .unwrap_or_default();
             vec![Said::Tool(format!("{name}{file}"))]
         }
         Some("message_end") if s("/message/role") == Some("assistant") => {
@@ -261,7 +280,9 @@ pub(crate) fn pi_said(v: &Value) -> Vec<Said> {
                 .map(|t| Said::Text(t.to_owned()))
                 .collect();
             if s("/message/stopReason") == Some("error") {
-                out.push(Said::Error(s("/message/errorMessage").unwrap_or("Pi stopped with an error.").to_owned()));
+                out.push(Said::Error(
+                    s("/message/errorMessage").unwrap_or("Pi stopped with an error.").to_owned(),
+                ));
             }
             out
         }
@@ -275,8 +296,15 @@ mod tests {
 
     #[test]
     fn codex_is_confined_to_the_folder_and_takes_only_the_model_from_its_settings() {
-        let t = Turn { dir: Path::new("/t/deck"), read: vec!["/t/files".into()], images: Vec::new(), session: Some("abc"), mcp: None };
-        let args: Vec<String> = codex(Path::new("codex"), &t).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let t = Turn {
+            dir: Path::new("/t/deck"),
+            read: vec!["/t/files".into()],
+            images: Vec::new(),
+            session: Some("abc"),
+            mcp: None,
+        };
+        let args: Vec<String> =
+            codex(Path::new("codex"), &t).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         let all = args.join(" ");
         assert!(all.starts_with("exec resume abc --json --ignore-user-config"));
         assert!(all.contains(r#"permissions.lythos.filesystem={":minimal"="read",":workspace_roots"={"."="write"},"/t/files"="read""#));
@@ -289,12 +317,18 @@ mod tests {
     fn each_agent_s_events_become_chat_lines() {
         let c = |v| codex_said(&v);
         assert_eq!(c(json!({"type":"thread.started","thread_id":"t1"})), [Said::Session("t1".into())]);
-        assert_eq!(c(json!({"type":"item.completed","item":{"type":"agent_message","text":" ok "}})), [Said::Text("ok".into())]);
+        assert_eq!(
+            c(json!({"type":"item.completed","item":{"type":"agent_message","text":" ok "}})),
+            [Said::Text("ok".into())]
+        );
         assert_eq!(c(json!({"type":"turn.failed","error":{"message":"no"}})), [Said::Error("no".into())]);
         let p = pi_said(
             &json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"x"},{"type":"text","text":"hi"}],"stopReason":"stop"}}),
         );
         assert_eq!(p, [Said::Text("hi".into())]);
-        assert_eq!(pi_said(&json!({"type":"tool_execution_start","toolName":"read","args":{"path":"/a/b.js"}})), [Said::Tool("read b.js".into())]);
+        assert_eq!(
+            pi_said(&json!({"type":"tool_execution_start","toolName":"read","args":{"path":"/a/b.js"}})),
+            [Said::Tool("read b.js".into())]
+        );
     }
 }

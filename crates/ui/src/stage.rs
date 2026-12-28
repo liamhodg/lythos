@@ -8,6 +8,13 @@ pub struct StageSize {
 }
 
 impl StageSize {
+    pub(crate) fn point(self, rect: egui::Rect, p: egui::Pos2) -> (f64, f64) {
+        (
+            f64::from((p.x - rect.min.x) / rect.width() * self.w as f32),
+            f64::from((p.y - rect.min.y) / rect.height() * self.h as f32),
+        )
+    }
+
     pub(crate) fn dimensions(self) -> lythos_engine::StageDimensions {
         lythos_engine::StageDimensions { w: f64::from(self.w), h: f64::from(self.h) }
     }
@@ -179,7 +186,8 @@ impl StageHost for NullStage {
         let id = PageId(self.next);
         self.log.borrow_mut().opened.push((doc, role, size));
         let (w, h) = ((size.w as f32 * size.scale) as u32, (size.h as f32 * size.scale) as u32);
-        let pixels = (w as usize).checked_mul(h as usize).filter(|n| *n <= 64 * 1024 * 1024).ok_or("Stage too large")?;
+        let pixels =
+            (w as usize).checked_mul(h as usize).filter(|n| *n <= 64 * 1024 * 1024).ok_or("Stage too large")?;
         if self.frame.len() / 4 < pixels {
             self.frame = [0xDB, 0xEA, 0xF1, 0xFF].repeat(pixels);
         }
@@ -200,7 +208,11 @@ impl StageHost for NullStage {
     fn with_frame(&self, page: PageId, f: &mut dyn FnMut(Frame<'_>)) {
         if let (Some(s), false) = (self.sizes.get(&page), self.frame.is_empty()) {
             let (w, h) = ((s.w as f32 * s.scale) as u32, (s.h as f32 * s.scale) as u32);
-            if let Some(bgra) = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)).and_then(|n| self.frame.get(..n)) {
+            if let Some(bgra) = (w as usize)
+                .checked_mul(h as usize)
+                .and_then(|n| n.checked_mul(4))
+                .and_then(|n| self.frame.get(..n))
+            {
                 f(Frame { w, h, bgra, generation: 1 + self.log.borrow().paints });
             }
         }

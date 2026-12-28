@@ -15,7 +15,9 @@ pub fn render_pages(pdf: &Path, dir: &Path) -> Result<Vec<PathBuf>, String> {
     use objc2_core_graphics::CGPDFDocument;
 
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let document = CFURL::from_file_path(pdf).and_then(|u| CGPDFDocument::with_url(Some(&u))).ok_or("This file cannot be read as a PDF.")?;
+    let document = CFURL::from_file_path(pdf)
+        .and_then(|u| CGPDFDocument::with_url(Some(&u)))
+        .ok_or("This file cannot be read as a PDF.")?;
     if !CGPDFDocument::is_unlocked(Some(&document)) {
         return Err("This PDF is password protected.".into());
     }
@@ -28,7 +30,8 @@ pub fn render_pages(pdf: &Path, dir: &Path) -> Result<Vec<PathBuf>, String> {
     }
     (1..=count)
         .map(|n| {
-            let page = CGPDFDocument::page(Some(&document), n).ok_or_else(|| format!("Page {n} cannot be read."))?;
+            let page =
+                CGPDFDocument::page(Some(&document), n).ok_or_else(|| format!("Page {n} cannot be read."))?;
             let (w, h, pixels) = draw(&page).ok_or_else(|| format!("Page {n} cannot be drawn."))?;
             let path = dir.join(format!("page-{n:03}.png"));
             let file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
@@ -45,7 +48,9 @@ pub fn render_pages(pdf: &Path, dir: &Path) -> Result<Vec<PathBuf>, String> {
 #[allow(unsafe_code)]
 fn draw(page: &objc2_core_graphics::CGPDFPage) -> Option<(u32, u32, Vec<u8>)> {
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-    use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGPDFBox, CGPDFPage};
+    use objc2_core_graphics::{
+        CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGPDFBox, CGPDFPage,
+    };
 
     let crop = CGPDFPage::box_rect(Some(page), CGPDFBox::CropBox);
     let turned = CGPDFPage::rotation_angle(Some(page)).rem_euclid(180) == 90;
@@ -59,10 +64,23 @@ fn draw(page: &objc2_core_graphics::CGPDFPage) -> Option<(u32, u32, Vec<u8>)> {
     let space = CGColorSpace::new_device_rgb()?;
     // SAFETY: `pixels` holds `h` rows of `w * 4` bytes, as described, and outlives the context,
     // which is dropped before the buffer is read.
-    let context = unsafe { CGBitmapContextCreate(pixels.as_mut_ptr().cast(), w, h, 8, w * 4, Some(&space), CGImageAlphaInfo::PremultipliedLast.0) }?;
+    let context = unsafe {
+        CGBitmapContextCreate(
+            pixels.as_mut_ptr().cast(),
+            w,
+            h,
+            8,
+            w * 4,
+            Some(&space),
+            CGImageAlphaInfo::PremultipliedLast.0,
+        )
+    }?;
     CGContext::scale_ctm(Some(&context), scale, scale);
     let target = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(pw, ph));
-    CGContext::concat_ctm(Some(&context), CGPDFPage::drawing_transform(Some(page), CGPDFBox::CropBox, target, 0, true));
+    CGContext::concat_ctm(
+        Some(&context),
+        CGPDFPage::drawing_transform(Some(page), CGPDFBox::CropBox, target, 0, true),
+    );
     CGContext::draw_pdf_page(Some(&context), Some(page));
     drop(context);
     Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?, pixels))
@@ -80,7 +98,8 @@ pub fn render_pages(pdf: &Path, dir: &Path) -> Result<Vec<PathBuf>, String> {
     if !done.success() {
         return Err("This file cannot be read as a PDF.".into());
     }
-    let mut pages: Vec<PathBuf> = std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
+    let mut pages: Vec<PathBuf> =
+        std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
     // `pdftoppm` pads numbers to the width of the last one; give them the names macOS uses.
     pages.sort_by_key(|p| (p.as_os_str().len(), p.clone()));
     if pages.is_empty() {

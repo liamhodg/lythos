@@ -1,62 +1,80 @@
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{CommandSpec, bad, cmd, f64_param, has_doc, has_shots};
+use super::typed::TypedCommand;
+use super::{CommandSpec, Requires, bad, cmd, optional, required, schema, typed};
 use crate::{EngineError, Request, Result, Session, Target};
 
 pub fn specs() -> Vec<CommandSpec> {
+    let navigation = |id, label, shortcut, run| {
+        cmd(id, label, &["Slide Show"], schema::empty, run).shortcut(shortcut).noundo().requires(Requires::Shots)
+    };
     vec![
-        cmd!(noundo "nav.goto", "Go to Shot", ["Slide Show"], None, "{shot: index | key, travel?: bool (default true)}", has_shots, goto),
-        cmd!(noundo "nav.next", "Next", ["Slide Show"], Some("Right"), "{}", has_shots, |s, _| key(s, "Right")),
-        cmd!(noundo "nav.prev", "Previous", ["Slide Show"], Some("Left"), "{}", has_shots, |s, _| key(s, "Left")),
-        cmd!(noundo "nav.first", "First Shot", ["Slide Show"], Some("Home"), "{}", has_shots, |s, _| key(s, "Home")),
-        cmd!(noundo "nav.last", "Last Shot", ["Slide Show"], Some("End"), "{}", has_shots, |s, _| key(s, "End")),
-        cmd!(noundo "time.set", "Set Shot Time", ["Scene"], None, "{t: seconds}", has_shots, time_set),
-        cmd!(noundo "select.set", "Select", ["Home"], None, "{targets: [{kind: block, slide, block} | {kind: label, id} | {kind: inset} | {kind: card, slide} | {kind: scene}]}", has_doc, select_set),
-        cmd!(noundo "select.clear", "Deselect", ["Home"], Some("Escape"), "{}", has_doc, select_clear),
-        cmd!(query "inspect.shot", "Shot details", ["Scene"], None, "{shot?: index} → {key, card, same, poster, show}", has_shots, inspect_shot),
+        typed::<GoTo>("Go to Shot", &["Slide Show"]).noundo().requires(Requires::Shots),
+        navigation("nav.next", "Next", "Right", |s, _| key(s, "Right")),
+        navigation("nav.prev", "Previous", "Left", |s, _| key(s, "Left")),
+        navigation("nav.first", "First Shot", "Home", |s, _| key(s, "Home")),
+        navigation("nav.last", "Last Shot", "End", |s, _| key(s, "End")),
+        typed::<ShotTime>("Set Shot Time", &["Scene"]).noundo().requires(Requires::Shots),
+        typed::<SelectTargets>("Select", &["Home"]).noundo(),
+        cmd("select.clear", "Deselect", &["Home"], schema::empty, select_clear).shortcut("Escape").noundo(),
+        typed::<InspectShot>("Shot details", &["Scene"]).noundo().requires(Requires::Shots),
     ]
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(untagged)]
+#[derive(Clone, Debug)]
 pub enum ShotRef {
-    Index(crate::ShotIndex),
+    Index(usize),
     Key(String),
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct GoTo {
     pub shot: ShotRef,
     pub travel: bool,
 }
 
-fn goto(s: &mut Session, p: &Value) -> Result<Value> {
-    let shot = match p.get("shot") {
-        Some(Value::Number(_)) => {
-            ShotRef::Index(crate::ShotIndex::new(super::usize_param(p, "shot").ok_or_else(|| bad("nav.goto", "`shot` is not a valid index"))?))
-        }
-        Some(Value::String(k)) => ShotRef::Key(k.clone()),
-        _ => return Err(bad("nav.goto", "`shot` is required (an index or a key)")),
-    };
-    go_to(s, &GoTo { shot, travel: super::bool_or(p, "travel", true) })
-}
+impl TypedCommand for GoTo {
+    const ID: &'static str = "nav.goto";
 
-pub(super) fn go_to(s: &mut Session, op: &GoTo) -> Result<Value> {
-    let d = s.doc()?;
-    let shot = match &op.shot {
-        ShotRef::Index(index) => index.get(),
-        ShotRef::Key(k) => d.live.shots.iter().position(|sh| &sh.key == k).ok_or_else(|| bad("nav.goto", format!("no shot named {k}")))?,
-    };
-    if shot >= d.live.shots.len() {
-        return Err(bad("nav.goto", format!("shot {shot} is out of range (0..{})", d.live.shots.len())));
+    fn decode(p: &Value) -> Result<Self> {
+        let shot = match p.get("shot") {
+            Some(Value::Number(_)) => ShotRef::Index(required(p, "shot", Self::ID)?),
+            Some(Value::String(k)) => ShotRef::Key(k.clone()),
+            _ => return Err(bad(Self::ID, "`shot` is required (an index or a key)")),
+        };
+        Ok(Self { shot, travel: optional(p, "travel", Self::ID)?.unwrap_or(true) })
     }
-    let travel = op.travel;
-    let d = s.doc_mut()?;
-    d.selection.shot = shot;
-    d.selection.targets.clear();
-    s.push_request(Request::Goto { shot, travel });
-    Ok(json!({ "shot": shot, "travel": travel }))
+
+    fn schema() -> Value {
+        schema::obj(
+            json!({ "shot": { "oneOf": [schema::index(), schema::str_()] }, "travel": { "type": "boolean", "default": true } }),
+            &["shot"],
+            json!([{ "shot": 0, "travel": false }, { "shot": "intro" }]),
+        )
+    }
+
+    fn run(self, s: &mut Session) -> Result<Value> {
+        let d = s.doc()?;
+        let shot = match &self.shot {
+            ShotRef::Index(index) => *index,
+            ShotRef::Key(k) => d
+                .live
+                .shots
+                .iter()
+                .position(|sh| &sh.key == k)
+                .ok_or_else(|| bad("nav.goto", format!("no shot named {k}")))?,
+        };
+        if shot >= d.live.shots.len() {
+            return Err(bad("nav.goto", format!("shot {shot} is out of range (0..{})", d.live.shots.len())));
+        }
+        let travel = self.travel;
+        let d = s.doc_mut()?;
+        d.selection.shot = shot;
+        d.selection.targets.clear();
+        s.push_request(Request::Goto { shot, travel });
+        Ok(json!({ "shot": shot, "travel": travel }))
+    }
 }
 
 /// "Next" and "previous" are the deck's own behaviour, forwarded as the original key: a first
@@ -66,7 +84,7 @@ fn key(s: &mut Session, name: &'static str) -> Result<Value> {
     Ok(Value::Null)
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug)]
 pub struct ShotTime {
     t: f64,
 }
@@ -83,35 +101,73 @@ impl ShotTime {
     }
 }
 
-fn time_set(s: &mut Session, p: &Value) -> Result<Value> {
-    let t = f64_param(p, "t").ok_or_else(|| bad("time.set", "`t` is required, in seconds"))?;
-    set_time(s, ShotTime::new(t)?)
-}
+impl TypedCommand for ShotTime {
+    const ID: &'static str = "time.set";
 
-pub(super) fn set_time(s: &mut Session, ShotTime { t }: ShotTime) -> Result<Value> {
-    s.push_request(Request::Time { t });
-    Ok(json!({ "t": t }))
-}
-
-fn select_set(s: &mut Session, p: &Value) -> Result<Value> {
-    let raw = p.get("targets").ok_or_else(|| bad("select.set", "`targets` is required"))?;
-    let targets: Vec<Target> = Vec::deserialize(raw).map_err(|e| bad("select.set", e.to_string()))?;
-    select(s, targets)
-}
-
-pub(super) fn select(s: &mut Session, targets: Vec<Target>) -> Result<Value> {
-    let d = s.doc_mut()?;
-    for target in &targets {
-        match target {
-            Target::Block { slide, block } if d.block(*slide, *block).is_none() => {
-                return Err(bad("select.set", format!("slide {slide} has no block {block}")));
-            }
-            Target::Card { slide } if d.slide(*slide).is_none() => return Err(bad("select.set", format!("no slide {slide}"))),
-            _ => {}
-        }
+    fn decode(p: &Value) -> Result<Self> {
+        Self::new(required(p, "t", Self::ID)?)
     }
-    d.selection.targets = targets;
-    Ok(json!({ "selected": d.selection.targets.len() }))
+
+    fn schema() -> Value {
+        schema::obj(json!({ "t": { "type": "number", "minimum": 0 } }), &["t"], json!([{ "t": 2.5 }]))
+    }
+
+    fn run(self, s: &mut Session) -> Result<Value> {
+        let t = self.t;
+        s.push_request(Request::Time { t });
+        Ok(json!({ "t": t }))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SelectTargets {
+    pub targets: Vec<Target>,
+}
+
+impl TypedCommand for SelectTargets {
+    const ID: &'static str = "select.set";
+
+    fn decode(p: &Value) -> Result<Self> {
+        let raw = p.get("targets").ok_or_else(|| bad(Self::ID, "`targets` is required"))?;
+        let targets: Vec<Target> = Vec::deserialize(raw).map_err(|e| bad(Self::ID, e.to_string()))?;
+        Ok(Self { targets })
+    }
+
+    fn schema() -> Value {
+        let item = json!({
+            "type": "object",
+            "properties": { "slide": schema::index(), "block": schema::index(), "id": schema::str_(), "kind": schema::str_() },
+            "required": ["kind"],
+            "oneOf": [
+                { "properties": { "kind": { "const": "block" } }, "required": ["slide", "block"] },
+                { "properties": { "kind": { "const": "label" } }, "required": ["id"] },
+                { "properties": { "kind": { "const": "card" } }, "required": ["slide"] },
+                { "properties": { "kind": { "enum": ["scene", "inset"] } } }
+            ]
+        });
+        schema::obj(
+            json!({ "targets": { "type": "array", "items": item } }),
+            &["targets"],
+            json!([{ "targets": [{ "kind": "block", "slide": 0, "block": 0 }] }]),
+        )
+    }
+
+    fn run(self, s: &mut Session) -> Result<Value> {
+        let d = s.doc_mut()?;
+        for target in &self.targets {
+            match target {
+                Target::Block { slide, block } if d.block(*slide, *block).is_none() => {
+                    return Err(bad("select.set", format!("slide {slide} has no block {block}")));
+                }
+                Target::Card { slide } if d.slide(*slide).is_none() => {
+                    return Err(bad("select.set", format!("no slide {slide}")));
+                }
+                _ => {}
+            }
+        }
+        d.selection.targets = self.targets;
+        Ok(json!({ "selected": d.selection.targets.len() }))
+    }
 }
 
 fn select_clear(s: &mut Session, _: &Value) -> Result<Value> {
@@ -119,13 +175,28 @@ fn select_clear(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-fn inspect_shot(s: &mut Session, p: &Value) -> Result<Value> {
-    inspect(s, super::opt_usize_param(p, "shot", "inspect.shot")?.map(crate::ShotIndex::new))
+#[derive(Clone, Copy, Debug)]
+pub struct InspectShot {
+    pub shot: Option<usize>,
 }
 
-pub(super) fn inspect(s: &Session, shot: Option<crate::ShotIndex>) -> Result<Value> {
-    let d = s.doc()?;
-    let i = shot.map_or(d.live.cur, crate::ShotIndex::get);
-    let sh = d.live.shots.get(i).ok_or_else(|| EngineError::Other(format!("no shot {i}")))?;
-    Ok(json!({ "index": i, "key": sh.key, "card": sh.card, "same": sh.same, "poster": sh.poster, "show": sh.show }))
+impl TypedCommand for InspectShot {
+    const ID: &'static str = "inspect.shot";
+
+    fn decode(p: &Value) -> Result<Self> {
+        Ok(Self { shot: optional(p, "shot", Self::ID)? })
+    }
+
+    fn schema() -> Value {
+        schema::obj(json!({ "shot": schema::index() }), &[], json!([{}, { "shot": 0 }]))
+    }
+
+    fn run(self, s: &mut Session) -> Result<Value> {
+        let d = s.doc()?;
+        let i = self.shot.unwrap_or(d.live.cur);
+        let sh = d.live.shots.get(i).ok_or_else(|| EngineError::Other(format!("no shot {i}")))?;
+        Ok(
+            json!({ "index": i, "key": sh.key, "card": sh.card, "same": sh.same, "poster": sh.poster, "show": sh.show }),
+        )
+    }
 }

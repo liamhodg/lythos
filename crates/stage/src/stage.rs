@@ -13,6 +13,8 @@ struct Page {
     browser: cef::Browser,
     osr: Osr,
     doc: u64,
+    role: &'static str,
+    load: u64,
 }
 
 #[derive(Default)]
@@ -57,8 +59,13 @@ impl StageHost for CefStage {
         // Thumbnails and export read every pixel, so only the page being looked at shares.
         let gpu = self.gpu.clone().filter(|_| role == PageRole::Live).map(GpuFrame::new);
         let shared = i32::from(gpu.is_some());
-        let osr = Osr { frame: Arc::new(Mutex::new(FrameBuf::default())), view: Arc::new(Mutex::new(view_of(size))), gpu };
-        let window_info = WindowInfo { windowless_rendering_enabled: 1, shared_texture_enabled: shared, ..Default::default() };
+        let osr = Osr {
+            frame: Arc::new(Mutex::new(FrameBuf::default())),
+            view: Arc::new(Mutex::new(view_of(size))),
+            gpu,
+        };
+        let window_info =
+            WindowInfo { windowless_rendering_enabled: 1, shared_texture_enabled: shared, ..Default::default() };
         // Every page runs at the full rate: a thumbnail waits for four animation frames and two
         // paints per shot, so a slow page makes 31 thumbnails take 31 times as long.
         let settings = BrowserSettings { windowless_frame_rate: 60, ..Default::default() };
@@ -83,7 +90,7 @@ impl StageHost for CefStage {
             h.set_focus(i32::from(role == PageRole::Live));
         }
         self.next += 1;
-        self.pages.insert(id, Page { browser, osr, doc });
+        self.pages.insert(id, Page { browser, osr, doc, role: role_name, load: id.0 });
         Ok(id)
     }
 
@@ -165,16 +172,23 @@ impl StageHost for CefStage {
         let Some(host) = self.host(page) else { return };
         match event {
             StageInput::PointerMove { x, y, left_down } => {
-                host.send_mouse_move_event(Some(&MouseEvent { x, y, modifiers: if left_down { EVENT_LEFT_MOUSE } else { 0 } }), 0);
+                host.send_mouse_move_event(
+                    Some(&MouseEvent { x, y, modifiers: if left_down { EVENT_LEFT_MOUSE } else { 0 } }),
+                    0,
+                );
             }
-            StageInput::PointerLeave => host.send_mouse_move_event(Some(&MouseEvent { x: 0, y: 0, modifiers: 0 }), 1),
+            StageInput::PointerLeave => {
+                host.send_mouse_move_event(Some(&MouseEvent { x: 0, y: 0, modifiers: 0 }), 1)
+            }
             StageInput::PointerButton { x, y, down, clicks } => host.send_mouse_click_event(
                 Some(&MouseEvent { x, y, modifiers: 0 }),
                 MouseButtonType::LEFT,
                 i32::from(!down),
                 i32::from(clicks.max(1)),
             ),
-            StageInput::Wheel { x, y, dx, dy } => host.send_mouse_wheel_event(Some(&MouseEvent { x, y, modifiers: 0 }), dx, dy),
+            StageInput::Wheel { x, y, dx, dy } => {
+                host.send_mouse_wheel_event(Some(&MouseEvent { x, y, modifiers: 0 }), dx, dy)
+            }
             StageInput::Focus(on) => host.set_focus(i32::from(on)),
             StageInput::Key { key, down, mods } => send_key(&host, key, down, mods),
             StageInput::Text(t) => send_text(&host, &t),
@@ -193,7 +207,12 @@ impl StageHost for CefStage {
                     };
                     // An invalid replacement range means "at the composition".
                     let none = Range { from: u32::MAX, to: u32::MAX };
-                    host.ime_set_composition(Some(&t.as_str().into()), Some(&[underline]), Some(&none), Some(&Range { from: len, to: len }));
+                    host.ime_set_composition(
+                        Some(&t.as_str().into()),
+                        Some(&[underline]),
+                        Some(&none),
+                        Some(&Range { from: len, to: len }),
+                    );
                 }
             }
             StageInput::ImeCommit(t) => {
@@ -209,13 +228,27 @@ impl StageHost for CefStage {
 
     fn reload(&mut self, page: PageId) {
         self.present_frame(page, false);
-        if let Some(p) = self.pages.get(&page) {
-            p.browser.reload_ignore_cache();
+        // Keep the browser and its textures, but retire the old bridge address.
+        if let Some(p) = self.pages.get_mut(&page)
+            && let Some(frame) = p.browser.main_frame()
+        {
+            self.next += 1;
+            p.load = self.next;
+            let mut url = scheme::url_for(p.doc, p.load, p.role);
+            // The player's fragment records the shot to resume after an edit.
+            if let Some((_, shot)) = CefString::from(&frame.url()).to_string().split_once('#') {
+                url.truncate(url.find('#').unwrap_or(url.len()));
+                url.push('#');
+                url.push_str(shot);
+            }
+            frame.load_url(Some(&url.as_str().into()));
         }
     }
 
     fn send(&mut self, page: PageId, msg: &lythos_ui::bridge::StageCommand<'_>) {
-        let Some(frame) = self.pages.get(&page).and_then(|p| p.browser.main_frame()) else { return };
+        let Some(frame) = self.pages.get(&page).and_then(|p| p.browser.main_frame()) else {
+            return;
+        };
         let wire = msg.wire();
         let code = format!("window.__lysShim && window.__lysShim.recv({wire})");
         frame.execute_java_script(Some(&code.as_str().into()), Some(&"lys://host".into()), 0);
@@ -225,8 +258,9 @@ impl StageHost for CefStage {
         scheme::drain_inbox()
             .into_iter()
             .filter_map(|m| {
-                let id = PageId(m.get("page")?.as_u64()?);
-                self.pages.contains_key(&id).then_some((id, m))
+                let load = m.get("page")?.as_u64()?;
+                let (&id, _) = self.pages.iter().find(|(_, page)| page.load == load)?;
+                Some((id, m))
             })
             .collect()
     }
@@ -320,7 +354,8 @@ mod tests {
     #[test]
     fn every_stage_key_has_distinct_codes() {
         use StageKey::*;
-        let keys = [Right, Left, Space, Enter, F, Home, End, Escape, PageDown, PageUp, Backspace, Delete, Up, Down, Tab];
+        let keys =
+            [Right, Left, Space, Enter, F, Home, End, Escape, PageDown, PageUp, Backspace, Delete, Up, Down, Tab];
         let mut vks: Vec<_> = keys.iter().map(|k| codes(*k).0).collect();
         vks.sort_unstable();
         vks.dedup();
@@ -330,7 +365,10 @@ mod tests {
     #[test]
     fn modifier_flags_combine_into_cef_bits() {
         assert_eq!(flags(KeyMods::default()), 0);
-        assert_eq!(flags(KeyMods { shift: true, command: true, ..Default::default() }), EVENT_SHIFT | EVENT_COMMAND);
+        assert_eq!(
+            flags(KeyMods { shift: true, command: true, ..Default::default() }),
+            EVENT_SHIFT | EVENT_COMMAND
+        );
         assert_eq!(flags(KeyMods { ctrl: true, alt: true, ..Default::default() }), EVENT_CONTROL | EVENT_ALT);
     }
 

@@ -27,7 +27,11 @@ pub fn retire(doc: u64) {
 /// The address of a deck's page. `p` names the page so its bridge messages find their way back;
 /// `role` is `live`, `thumb` or `export`.
 pub fn url_for(doc: u64, page: u64, role: &str) -> String {
-    let hash = std::env::var("LYTHOS_PLAIN").ok().filter(|s| !s.is_empty() && s != "1").map(|n| format!("#shot-{n}")).unwrap_or_default();
+    let hash = std::env::var("LYTHOS_PLAIN")
+        .ok()
+        .filter(|s| !s.is_empty() && s != "1")
+        .map(|n| format!("#shot-{n}"))
+        .unwrap_or_default();
     format!("{SCHEME}://d{doc}/index.html?p={page}&role={role}{hash}")
 }
 
@@ -80,7 +84,9 @@ pub fn transform(path: &str, bytes: &[u8]) -> Vec<u8> {
 }
 
 fn inject_shim(bytes: &[u8]) -> Vec<u8> {
-    let Ok(html) = std::str::from_utf8(bytes) else { return bytes.to_vec() };
+    let Ok(html) = std::str::from_utf8(bytes) else {
+        return bytes.to_vec();
+    };
     let lower = html.to_ascii_lowercase();
     let at = lower.find("<head").and_then(|i| lower[i..].find('>').map(|j| i + j + 1)).unwrap_or(0);
     format!("{}{SHIM_TAG}{}", &html[..at], &html[at..]).into_bytes()
@@ -162,7 +168,9 @@ impl FactoryBuilder {
 }
 
 fn post_body(request: &mut Request) -> Vec<u8> {
-    let Some(data) = request.post_data() else { return Vec::new() };
+    let Some(data) = request.post_data() else {
+        return Vec::new();
+    };
     // The binding fills a vector the caller has sized to the element count.
     let mut elements: Vec<Option<PostDataElement>> = (0..data.element_count()).map(|_| None).collect();
     data.elements(Some(&mut elements));
@@ -276,7 +284,11 @@ mod tests {
 
     #[test]
     fn the_shim_goes_right_after_the_opening_head_tag() {
-        let out = String::from_utf8(transform("index.html", b"<!doctype html><HEAD lang=x><title>t</title></head><body></body>")).unwrap();
+        let out = String::from_utf8(transform(
+            "index.html",
+            b"<!doctype html><HEAD lang=x><title>t</title></head><body></body>",
+        ))
+        .unwrap();
         assert!(out.contains("<HEAD lang=x><script src=\"/__lys/shim.js\"></script><title>"), "{out}");
         let bare = String::from_utf8(transform("index.html", b"<p>hi</p>")).unwrap();
         assert!(bare.starts_with("<script src=\"/__lys/shim.js\">"));

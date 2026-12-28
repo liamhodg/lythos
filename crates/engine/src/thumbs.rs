@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::DocState;
+use crate::{DocState, archive::Bytes};
 
 pub const MANIFEST: &str = ".lythos/thumbs.json";
 pub const SCALE: f32 = 0.25;
@@ -11,11 +11,8 @@ pub const SCALE: f32 = 0.25;
 pub const RENDER_SCALE: f32 = 0.5;
 pub const PREFIX: &str = ".lythos/";
 
-#[derive(Clone, Debug, Default)]
-pub struct ThumbCache {
-    pub fingerprints: Vec<Option<String>>,
-    pub jpgs: Vec<Option<Vec<u8>>>,
-}
+/// Indexed by shot. A cached picture always travels with its fingerprint.
+pub type ThumbCache = Vec<Option<(String, Bytes)>>;
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Manifest {
@@ -39,31 +36,40 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
     *h = h.wrapping_mul(0x0100_0000_01b3);
 }
 
+fn hash_json(h: &mut u64, value: impl Serialize) {
+    fnv(h, &serde_json::to_vec(&value).unwrap_or_default());
+}
+
 pub fn base_hash(d: &DocState) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     fnv(&mut h, SCALE.to_string().as_bytes());
     fnv(&mut h, b"box-2x2");
-    const CORE: [&str; 4] = ["index.html", "app.js", "lythos.js", "fonts.css"];
-    for member in CORE {
-        if let Some(e) = d.archive.get(member) {
-            fnv(&mut h, &e.bytes);
+    // A script or stylesheet may reference any deck resource. Exclude editor
+    // caches and the two structured models, whose per-shot parts are hashed below.
+    // The archive memoizes each digest so a video is read once across all shots.
+    let mut assets: Vec<_> = d
+        .archive
+        .iter()
+        .map(|(name, _)| name)
+        .filter(|name| !name.starts_with(PREFIX) && !matches!(*name, "stage.json" | "text.json"))
+        .collect();
+    assets.sort_unstable();
+    for name in assets {
+        fnv(&mut h, name.as_bytes());
+        if let Some(digest) = d.archive.content_fingerprint(name) {
+            fnv(&mut h, &digest.to_le_bytes());
         }
-    }
-    // A deck built from modules draws with every script in the file, not only `app.js`.
-    let mut scripts: Vec<(&str, &[u8])> =
-        d.archive.iter().filter(|(n, _)| n.ends_with(".js") && !n.starts_with("src/") && !CORE.contains(n)).map(|(n, e)| (n, &e.bytes[..])).collect();
-    scripts.sort_unstable_by_key(|(n, _)| *n);
-    for (n, b) in scripts {
-        fnv(&mut h, n.as_bytes());
-        fnv(&mut h, b);
     }
     // The deck-wide settings. What one shot overrides belongs to that shot alone, so editing a
     // slide leaves every other slide's picture valid.
+    if let Some(text) = d.text() {
+        hash_json(&mut h, &text.labels);
+    }
     if let Some(st) = &d.stage {
         let mut shared = st.clone();
         shared.shots = None;
         shared.order = None;
-        fnv(&mut h, serde_json::to_string(&shared).unwrap_or_default().as_bytes());
+        hash_json(&mut h, shared);
     }
     h
 }
@@ -73,10 +79,8 @@ pub fn fingerprint_with(base: u64, d: &DocState, shot: usize) -> String {
     if let Some(s) = d.live.shots.get(shot) {
         fnv(&mut h, s.key.as_bytes());
         fnv(&mut h, s.poster.to_string().as_bytes());
-        let over = d.stage.as_ref().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(&s.key));
-        fnv(&mut h, serde_json::to_string(&over).unwrap_or_default().as_bytes());
-        let slide = d.slide(s.card);
-        fnv(&mut h, serde_json::to_string(&slide).unwrap_or_default().as_bytes());
+        hash_json(&mut h, d.shot_override(&s.key));
+        hash_json(&mut h, d.slide(s.card));
     }
     format!("{h:016x}")
 }
@@ -87,29 +91,34 @@ pub fn fingerprint(d: &DocState, shot: usize) -> String {
 
 impl crate::Session {
     /// Prefer transient tab previews. Only a save installs thumbnails into an archive.
-    pub fn thumbnails(&self, uid: u64) -> Vec<(usize, String, Vec<u8>)> {
-        let Some(doc) = self.document(uid) else { return Vec::new() };
+    pub fn thumbnails(&self, uid: u64) -> Vec<(usize, String, Bytes)> {
+        let Some(doc) = self.document(uid) else {
+            return Vec::new();
+        };
         if let Some(cache) = self.thumbs.get(&uid) {
             return cache
-                .fingerprints
                 .iter()
-                .zip(&cache.jpgs)
                 .enumerate()
-                .filter_map(|(i, (fp, jpg))| Some((i, fp.clone()?, jpg.clone()?)))
+                .filter_map(|(i, slot)| {
+                    let (fp, jpg) = slot.as_ref()?;
+                    Some((i, fp.clone(), jpg.clone()))
+                })
                 .collect();
         }
         stored(doc)
     }
 }
 
-pub fn stored(d: &DocState) -> Vec<(usize, String, Vec<u8>)> {
-    let Some(m) = d.archive.get(MANIFEST).and_then(|e| serde_json::from_slice::<Manifest>(&e.bytes).ok()) else { return Vec::new() };
+pub fn stored(d: &DocState) -> Vec<(usize, String, Bytes)> {
+    let Some(m) = d.archive.get(MANIFEST).and_then(|e| serde_json::from_slice::<Manifest>(&e.bytes).ok()) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for (i, slot) in m.shots.iter().enumerate() {
         if let Some(slot) = slot
             && let Some(e) = d.archive.get(&format!("{PREFIX}{}", slot.file))
         {
-            out.push((i, slot.fp.clone(), e.bytes.to_vec()));
+            out.push((i, slot.fp.clone(), e.bytes.clone()));
         }
     }
     out
@@ -125,7 +134,10 @@ pub(crate) fn store_in(archive: &mut crate::archive::Archive, cache: &ThumbCache
     let old: Vec<String> = archive
         .iter()
         .filter(|(p, _)| {
-            *p == MANIFEST || p.strip_prefix(".lythos/thumb-").and_then(|s| s.strip_suffix(".jpg")).is_some_and(|s| s.parse::<usize>().is_ok())
+            *p == MANIFEST
+                || p.strip_prefix(".lythos/thumb-")
+                    .and_then(|s| s.strip_suffix(".jpg"))
+                    .is_some_and(|s| s.parse::<usize>().is_ok())
         })
         .map(|(p, _)| p.to_owned())
         .collect();
@@ -133,19 +145,22 @@ pub(crate) fn store_in(archive: &mut crate::archive::Archive, cache: &ThumbCache
         archive.remove(&p);
     }
     let mut m = Manifest { v: 1, shots: Vec::new() };
-    for (i, fp) in cache.fingerprints.iter().enumerate() {
-        let jpg = cache.jpgs.get(i).and_then(Option::as_ref);
-        match (fp, jpg) {
-            (Some(fp), Some(jpg)) => {
-                let file = format!("thumb-{i}.jpg");
-                archive.set(&format!("{PREFIX}{file}"), jpg.clone(), now)?;
-                m.shots.push(Some(Slot { fp: fp.clone(), file }));
-            }
-            _ => m.shots.push(None),
-        }
+    for (i, slot) in cache.iter().enumerate() {
+        m.shots.push(if let Some((fp, jpg)) = slot {
+            let file = format!("thumb-{i}.jpg");
+            archive.set(&format!("{PREFIX}{file}"), jpg.clone(), now)?;
+            Some(Slot { fp: fp.clone(), file })
+        } else {
+            None
+        });
     }
     if m.shots.iter().any(Option::is_some) {
-        archive.set(MANIFEST, serde_json::to_vec(&m).map_err(|e| crate::EngineError::Internal("thumbnails".into(), e.to_string()))?, now)?;
+        archive.set(
+            MANIFEST,
+            serde_json::to_vec(&m)
+                .map_err(|e| crate::EngineError::Internal("thumbnails".into(), e.to_string()))?,
+            now,
+        )?;
     }
     Ok(())
 }

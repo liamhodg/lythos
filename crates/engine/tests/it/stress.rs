@@ -38,7 +38,11 @@ fn damaged_archives_never_panic_and_parse_quickly() {
     for i in 0..300 {
         let mut b = bytes.clone();
         for _ in 0..1 + rng.below(8) {
-            let at = if rng.below(2) == 0 { rng.below(b.len() / 512) * 512 + rng.below(512) } else { rng.below(b.len()) };
+            let at = if rng.below(2) == 0 {
+                rng.below(b.len() / 512) * 512 + rng.below(512)
+            } else {
+                rng.below(b.len())
+            };
             let at = at.min(b.len() - 1);
             b[at] = rng.next() as u8;
         }
@@ -85,7 +89,9 @@ fn params_zoo() -> Vec<Value> {
 fn hostile_parameters_never_panic_or_hang() {
     let mut s = opened();
     let ids: Vec<String> = s.commands().into_iter().map(|c| c.id.to_owned()).collect();
-    let skip = |id: &str| matches!(id, "file.open" | "file.new" | "file.save" | "file.save_as" | "file.close" | "export.html");
+    let skip = |id: &str| {
+        matches!(id, "file.open" | "file.new" | "file.save" | "file.save_as" | "file.close" | "export.html")
+    };
     let mut slow: Vec<(String, Duration)> = Vec::new();
     let mut calls = 0;
     for id in &ids {
@@ -156,15 +162,30 @@ fn everyday_editing_steps_are_each_quick() {
         worst.push((format!("{label}: {id} {}", if r.is_ok() { "ok" } else { "refused" }), d));
     };
     for i in 0..60 {
-        time(&mut s, "type", "block.text", json!({ "target": { "slide": 6, "block": 1 }, "html": format!("Typing along, letter {i}") }));
+        time(
+            &mut s,
+            "type",
+            "block.text",
+            json!({ "target": { "slide": 6, "block": 1 }, "html": format!("Typing along, letter {i}") }),
+        );
     }
     for i in 0..30 {
         time(&mut s, "size", "format.size", json!({ "target": { "slide": 6, "block": 1 }, "px": 20 + i }));
-        time(&mut s, "colour", "format.colour", json!({ "target": { "slide": 6, "block": 1 }, "value": format!("#{:06x}", i * 5000) }));
+        time(
+            &mut s,
+            "colour",
+            "format.colour",
+            json!({ "target": { "slide": 6, "block": 1 }, "value": format!("#{:06x}", i * 5000) }),
+        );
         time(&mut s, "bold", "format.bold", json!({ "target": { "slide": 6, "block": 1 } }));
     }
     for i in 0..40 {
-        time(&mut s, "camera", "camera.edit", json!({ "op": "orbit", "dx": 0.01 * f64::from(i), "dy": 0.0, "shot": "title" }));
+        time(
+            &mut s,
+            "camera",
+            "camera.edit",
+            json!({ "op": "orbit", "dx": 0.01 * f64::from(i), "dy": 0.0, "shot": "title" }),
+        );
         time(&mut s, "rate", "shot.set", json!({ "set": { "rate": 1.0 + f64::from(i) / 40.0 } }));
     }
     for _ in 0..15 {
@@ -191,7 +212,12 @@ fn copy_fixture(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 }
 
 fn leftovers(dir: &std::path::Path) -> Vec<String> {
-    std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".saving")).collect()
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".saving"))
+        .collect()
 }
 
 #[test]
@@ -207,7 +233,8 @@ fn many_save_edit_reopen_cycles_stay_the_same_size_and_leave_nothing_behind() {
     };
     let t = Instant::now();
     for i in 1..=25 {
-        s.execute("block.text", &json!({ "target": { "slide": 6, "block": 1 }, "html": format!("Cycle {i}") })).unwrap();
+        s.execute("block.text", &json!({ "target": { "slide": 6, "block": 1 }, "html": format!("Cycle {i}") }))
+            .unwrap();
         s.execute("file.save", &json!({})).unwrap();
         if i % 5 == 0 {
             let mut r = Session::new();
@@ -238,7 +265,9 @@ fn saves_that_cannot_work_fail_cleanly_and_keep_the_deck_unsaved() {
         "".to_owned(),
         "x.txt".to_owned(),
     ] {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.execute("file.save_as", &json!({ "path": bad }))));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.execute("file.save_as", &json!({ "path": bad }))
+        }));
         assert!(r.is_ok(), "save_as {bad:?} panicked");
         assert!(r.unwrap().is_err(), "save_as {bad:?} should have been refused");
         let d = s.execute("inspect.deck", &json!({})).unwrap();
@@ -313,10 +342,20 @@ fn block_editing_always_undoes_and_redoes_exactly() {
             2 => ("italic", "format.italic", json!({ "target": target })),
             3 => ("size", "format.size", json!({ "target": target, "px": f(&mut rng, 6.0, 200.0) })),
             4 => ("grow", "format.grow", json!({ "target": target })),
-            5 => ("colour", "format.colour", json!({ "target": target, "value": format!("#{:06x}", rng.below(0xFFFFFF)) })),
+            5 => (
+                "colour",
+                "format.colour",
+                json!({ "target": target, "value": format!("#{:06x}", rng.below(0xFFFFFF)) }),
+            ),
             6 => ("font", "format.font", json!({ "target": target, "family": "Georgia, serif" })),
-            7 => ("line height", "format.line_height", json!({ "target": target, "value": f(&mut rng, 0.8, 3.0) })),
-            8 => ("type", "block.text", json!({ "target": target, "html": format!("Typed <b>{}</b> & more", rng.below(1000)) })),
+            7 => {
+                ("line height", "format.line_height", json!({ "target": target, "value": f(&mut rng, 0.8, 3.0) }))
+            }
+            8 => (
+                "type",
+                "block.text",
+                json!({ "target": target, "html": format!("Typed <b>{}</b> & more", rng.below(1000)) }),
+            ),
             9 => (
                 "place",
                 "block.place",
@@ -329,7 +368,11 @@ fn block_editing_always_undoes_and_redoes_exactly() {
             ),
             11 => ("unplace", "block.box", json!({ "target": target, "box": null })),
             12 => ("move in card", "block.move", json!({ "target": target, "to": rng.below(nb) })),
-            13 => ("insert text", "insert.text", json!({ "slide": slide, "kind": kind_word, "free": rng.below(2) == 0 })),
+            13 => (
+                "insert text",
+                "insert.text",
+                json!({ "slide": slide, "kind": kind_word, "free": rng.below(2) == 0 }),
+            ),
             14 => ("delete", "block.delete", json!({ "targets": [target] })),
             15 => ("hide", "block.hidden", json!({ "target": target, "value": rng.below(2) == 0 })),
             16 => (
@@ -366,7 +409,12 @@ fn block_editing_always_undoes_and_redoes_exactly() {
         }
     }
     println!("[stress] {counts:?}");
-    assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} problems:\n{}",
+        failures.len(),
+        failures.iter().take(12).cloned().collect::<Vec<_>>().join("\n")
+    );
 }
 
 #[test]
@@ -403,7 +451,11 @@ fn nonsense_geometry_and_sizes_are_kept_inside_what_can_be_shown() {
     }
     for px in [0.0, 1.0, 5.0, 4000.0, 1e9] {
         report.push(probe(&mut s, "format.size", json!({ "target": tgt, "px": px })));
-        let stored = s.doc().unwrap().text().unwrap().slides[6].blocks[1].style.as_ref().and_then(|m| m.get("fontSize")).cloned();
+        let stored = s.doc().unwrap().text().unwrap().slides[6].blocks[1]
+            .style
+            .as_ref()
+            .and_then(|m| m.get("fontSize"))
+            .cloned();
         if let Some(val) = stored {
             let effective_px = if let Some(vw) = val.strip_suffix("vw").and_then(|v| v.parse::<f64>().ok()) {
                 vw * 19.2
@@ -415,8 +467,11 @@ fn nonsense_geometry_and_sizes_are_kept_inside_what_can_be_shown() {
     }
     for v in [0.0, 0.01, 50.0, -3.0] {
         report.push(probe(&mut s, "format.line_height", json!({ "target": tgt, "value": v })));
-        let lh =
-            s.doc().unwrap().text().unwrap().slides[6].blocks[1].style.as_ref().and_then(|m| m.get("lineHeight")).and_then(|v| v.parse::<f64>().ok());
+        let lh = s.doc().unwrap().text().unwrap().slides[6].blocks[1]
+            .style
+            .as_ref()
+            .and_then(|m| m.get("lineHeight"))
+            .and_then(|v| v.parse::<f64>().ok());
         if let Some(l) = lh {
             assert!((0.5..=5.0).contains(&l), "{report:?}");
         }
@@ -425,7 +480,13 @@ fn nonsense_geometry_and_sizes_are_kept_inside_what_can_be_shown() {
 }
 
 fn members(s: &mut Session) -> Vec<(String, Vec<u8>)> {
-    s.doc().unwrap().archive().iter().filter(|(p, _)| !p.starts_with(".lythos/")).map(|(p, e)| (p.to_owned(), e.bytes.to_vec())).collect()
+    s.doc()
+        .unwrap()
+        .archive()
+        .iter()
+        .filter(|(p, _)| !p.starts_with(".lythos/"))
+        .map(|(p, e)| (p.to_owned(), e.bytes.to_vec()))
+        .collect()
 }
 
 #[test]
@@ -439,7 +500,8 @@ fn every_export_reopens_with_the_same_members_and_is_quick() {
         ("notes/binary.bin", (0..=255u8).cycle().take(70_000).collect()),
         ("notes/not-utf8.js", vec![0xff, 0xfe, 0x00, b'a']),
     ] {
-        s.execute("archive.add", &json!({ "member": name, "base64": lythos_engine::cmd::base64_encode(&body) })).unwrap();
+        s.execute("archive.add", &json!({ "member": name, "base64": lythos_engine::cmd::base64_encode(&body) }))
+            .unwrap();
     }
     let want = members(&mut s);
     for (cmd, file) in [("export.html", "d.html"), ("export.zip", "d.zip")] {
@@ -471,7 +533,11 @@ fn a_big_deck_exports_without_blowing_up() {
     let mut s = opened();
     for i in 0..10 {
         let body: Vec<u8> = (0..4_000_000u32).map(|k| (k.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
-        s.execute("archive.add", &json!({ "member": format!("fig/{i}.png"), "base64": lythos_engine::cmd::base64_encode(&body) })).unwrap();
+        s.execute(
+            "archive.add",
+            &json!({ "member": format!("fig/{i}.png"), "base64": lythos_engine::cmd::base64_encode(&body) }),
+        )
+        .unwrap();
     }
     let dir = tempfile::tempdir().unwrap();
     let t = Instant::now();
@@ -513,14 +579,20 @@ fn a_batch_of_file_changes_is_one_undo_step_and_all_or_nothing() {
     );
     assert!(e.is_err());
     assert_eq!(state_of(&s), mid, "a failing batch changes nothing");
-    assert!(s.execute("archive.apply", &json!({ "files": [{ "member": "index.html", "remove": true }] })).is_err());
+    assert!(
+        s.execute("archive.apply", &json!({ "files": [{ "member": "index.html", "remove": true }] })).is_err()
+    );
+}
+
+fn sequence_steps() -> usize {
+    std::env::var("LYTHOS_SEQUENCE_STEPS").ok().and_then(|n| n.parse::<usize>().ok()).unwrap_or(80).min(10_000)
 }
 
 /// A tiny independent text/history model. The seed and step identify the failing
 /// prefix, and the short trace makes it easy to turn that prefix into a fixture.
 #[test]
 fn seeded_text_history_matches_the_reference_model() {
-    let steps = std::env::var("LYTHOS_SEQUENCE_STEPS").ok().and_then(|n| n.parse::<usize>().ok()).unwrap_or(80).min(10_000);
+    let steps = sequence_steps();
     for seed in [0x739f, 0xf16e, 0xace1] {
         let mut rng = Rng(seed);
         let mut s = Session::new();
@@ -551,7 +623,10 @@ fn seeded_text_history_matches_the_reference_model() {
                     let result = if op == 2 {
                         s.execute("block.text", &json!({"target":{"slide":0,"block":777},"html":text}))
                     } else {
-                        s.execute("archive.apply", &json!({"files":[{"member":"temporary"},{"member":"index.html","remove":true}]}))
+                        s.execute(
+                            "archive.apply",
+                            &json!({"files":[{"member":"temporary","base64":""},{"member":"index.html","remove":true}]}),
+                        )
                     };
                     assert!(result.is_err(), "{context}");
                     assert_eq!(super::observe(&s), before, "{context}");
@@ -577,5 +652,122 @@ fn seeded_text_history_matches_the_reference_model() {
         let mut again = Session::new();
         again.execute("file.open", &json!({"path":path})).unwrap();
         assert_eq!(again.block(0, 0).unwrap().title.as_ref(), Some(&text), "seed {seed:#x}");
+    }
+}
+
+/// Keep the title and its shot keys together in the model. The engine stores them
+/// separately in text.json, stage.json and the page's live listing.
+#[test]
+fn seeded_shot_history_matches_the_reference_model() {
+    #[derive(Clone)]
+    struct Card {
+        keys: Vec<String>,
+        title: String,
+    }
+    for seed in [0x1234, 0x789a, 0xbbcc] {
+        let mut rng = Rng(seed);
+        let mut s = super::scene::three_cards();
+        let uid = s.doc().unwrap().uid;
+        let mut cards: Vec<_> = ["intro", "second", "last"]
+            .into_iter()
+            .map(|k| Card { keys: vec![k.into()], title: k.into() })
+            .collect();
+        let (mut undo, mut redo) = (Vec::new(), Vec::new());
+        for step in 0..sequence_steps() {
+            let op = rng.below(10);
+            let i = rng.below(cards.len());
+            let key = cards[i].keys[rng.below(cards[i].keys.len())].clone();
+            let context = format!("seed {seed:#x}, step {step}, op {op}, key {key}");
+            let mut execute = |id, p| s.execute(id, &p).unwrap_or_else(|e| panic!("{context}, {id} {p}: {e}"));
+            match op {
+                0 | 1 if !undo.is_empty() => {
+                    execute("edit.undo", json!({}));
+                    redo.push(cards);
+                    cards = undo.pop().unwrap();
+                }
+                2 if !redo.is_empty() => {
+                    execute("edit.redo", json!({}));
+                    undo.push(cards);
+                    cards = redo.pop().unwrap();
+                }
+                _ => {
+                    undo.push(cards.clone());
+                    if undo.len() > lythos_engine::UNDO_LIMIT {
+                        undo.remove(0);
+                    }
+                    redo.clear();
+                    match op {
+                        3 if cards.len() > 1 => {
+                            execute("shot.delete", json!({"key":key}));
+                            cards.remove(i);
+                        }
+                        4 if cards.len() > 1 => {
+                            let to = (i + 1 + rng.below(cards.len() - 1)) % cards.len();
+                            execute("shot.move", json!({"key":key,"to":to}));
+                            let moved = cards.remove(i);
+                            cards.insert(to, moved);
+                        }
+                        5 if cards.len() < 10 && cards[i].keys.len() < 5 => {
+                            let result = execute("shot.duplicate", json!({"key":key}));
+                            let keys: Vec<String> = serde_json::from_value(result["keys"].clone()).unwrap();
+                            assert_eq!(keys.len(), cards[i].keys.len(), "{context}");
+                            cards.insert(i + 1, Card { keys, title: cards[i].title.clone() });
+                        }
+                        6 if i > 0 => {
+                            execute("shot.join", json!({"key":key}));
+                            let joined = cards.remove(i);
+                            cards[i - 1].keys.extend(joined.keys);
+                        }
+                        7 if cards[i].keys.len() < 5 => {
+                            let shot = cards[..i].iter().map(|c| c.keys.len()).sum::<usize>();
+                            s.stage_nav(uid, shot);
+                            let result = s.execute("shot.continue", &json!({})).unwrap();
+                            cards[i].keys.insert(1, result["key"].as_str().unwrap().to_owned());
+                        }
+                        8 if cards.len() < 10 => {
+                            let shot = cards[..i].iter().map(|c| c.keys.len()).sum::<usize>();
+                            s.stage_nav(uid, shot);
+                            let result = s.execute("shot.new", &json!({})).unwrap();
+                            cards.insert(
+                                i + 1,
+                                Card {
+                                    keys: vec![result["key"].as_str().unwrap().to_owned()],
+                                    title: String::new(),
+                                },
+                            );
+                        }
+                        _ => {
+                            cards[i].title = format!("Edit {step}");
+                            execute("block.text", json!({"slide":i,"block":0,"html":cards[i].title}));
+                        }
+                    }
+                }
+            }
+            let d = s.doc().unwrap();
+            let order: Vec<_> = cards.iter().flat_map(|c| c.keys.iter().cloned()).collect();
+            assert_eq!(d.stage().unwrap().order.as_ref().unwrap(), &order, "{context}");
+            assert_eq!(d.text().unwrap().slides.len(), cards.len(), "{context}");
+            assert_eq!(d.live.shots.len(), order.len(), "{context}");
+            assert!(d.live.cur < order.len(), "{context}");
+            let mut listing = Vec::new();
+            for (card, expected) in cards.iter().enumerate() {
+                assert_eq!(s.block(card, 0).unwrap().title.as_ref(), Some(&expected.title), "{context}");
+                for (j, key) in expected.keys.iter().enumerate() {
+                    let sh = &d.live.shots[listing.len()];
+                    assert_eq!((&sh.key, sh.card, sh.same), (key, card, j > 0), "{context}");
+                    listing.push(lythos_engine::ShotInfo {
+                        key: key.clone(),
+                        card,
+                        same: j > 0,
+                        ..Default::default()
+                    });
+                }
+            }
+            // Commands may run several times between page reloads.
+            if rng.below(4) == 0 {
+                s.stage_ready(uid, listing, 2, vec![]);
+            }
+            s.take_requests();
+        }
     }
 }

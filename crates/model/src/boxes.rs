@@ -32,21 +32,25 @@ impl BoxKind {
         BoxKind::Pill,
     ];
 
-    pub fn id(self) -> &'static str {
+    fn description(self) -> (&'static str, &'static str) {
         match self {
-            BoxKind::Theorem => "thmb",
-            BoxKind::Outlined => "box",
-            BoxKind::StatGrid => "stats",
-            BoxKind::BigNumbers => "nums",
-            BoxKind::FeatureCards => "feat",
-            BoxKind::ThreeCards => "xg",
-            BoxKind::ReferenceCards => "papers",
-            BoxKind::Table => "tbl",
-            BoxKind::Code => "code",
-            BoxKind::DefinitionList => "dl",
-            BoxKind::Legend => "leg",
-            BoxKind::Pill => "venue",
+            Self::Theorem => ("thmb", "Theorem"),
+            Self::Outlined => ("box", "Outlined box"),
+            Self::StatGrid => ("stats", "Stat grid"),
+            Self::BigNumbers => ("nums", "Big numbers"),
+            Self::FeatureCards => ("feat", "Feature cards"),
+            Self::ThreeCards => ("xg", "Three cards"),
+            Self::ReferenceCards => ("papers", "Reference cards"),
+            Self::Table => ("tbl", "Table"),
+            Self::Code => ("code", "Code"),
+            Self::DefinitionList => ("dl", "Definition list"),
+            Self::Legend => ("leg", "Legend"),
+            Self::Pill => ("venue", "Pill"),
         }
+    }
+
+    pub fn id(self) -> &'static str {
+        self.description().0
     }
 
     pub fn from_id(id: &str) -> Option<BoxKind> {
@@ -54,25 +58,16 @@ impl BoxKind {
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            BoxKind::Theorem => "Theorem",
-            BoxKind::Outlined => "Outlined box",
-            BoxKind::StatGrid => "Stat grid",
-            BoxKind::BigNumbers => "Big numbers",
-            BoxKind::FeatureCards => "Feature cards",
-            BoxKind::ThreeCards => "Three cards",
-            BoxKind::ReferenceCards => "Reference cards",
-            BoxKind::Table => "Table",
-            BoxKind::Code => "Code",
-            BoxKind::DefinitionList => "Definition list",
-            BoxKind::Legend => "Legend",
-            BoxKind::Pill => "Pill",
-        }
+        self.description().1
     }
 
     pub fn template(self) -> String {
-        let stat = |v: &str, l: &str| format!("<div class=\"stat\"><div class=\"v\">{v}</div><div class=\"l\">{l}</div></div>");
-        let num = |v: &str, l: &str| format!("<div class=\"num\"><div class=\"v\">{v}</div><div class=\"l\">{l}</div></div>");
+        let stat = |v: &str, l: &str| {
+            format!("<div class=\"stat\"><div class=\"v\">{v}</div><div class=\"l\">{l}</div></div>")
+        };
+        let num = |v: &str, l: &str| {
+            format!("<div class=\"num\"><div class=\"v\">{v}</div><div class=\"l\">{l}</div></div>")
+        };
         let ft = |h: &str, p: &str| format!("<div class=\"ft\"><h4>{h}</h4><p>{p}</p></div>");
         let xg = |h: &str, p: &str| format!("<div><h5>{h}</h5><p>{p}</p></div>");
         let paper = |y: &str, t: &str| format!("<div><div class=\"y\">{y}</div><div class=\"t\">{t}</div></div>");
@@ -93,52 +88,40 @@ impl BoxKind {
     }
 }
 
-fn root_of(html: &str) -> Option<(String, String)> {
-    let tag = read_tag(html.trim_start())?;
-    if tag.closing {
-        return None;
-    }
-    let class = tag.attrs.iter().find(|(k, _)| k == "class").map(|(_, v)| v.clone()).unwrap_or_default();
-    Some((tag.name, class))
-}
-
 pub fn recognise(html: &str) -> Option<BoxKind> {
-    let (_, class) = root_of(html)?;
-    class.split_whitespace().find_map(BoxKind::from_id)
+    let tag = read_tag(html.trim_start()).filter(|t| !t.closing)?;
+    tag.attr("class")?.split_whitespace().find_map(BoxKind::from_id)
 }
 
-const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+const VOID: [&str; 14] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+];
 
 /// Return complete child elements only. Unbalanced tags would lose content on reassembly.
 fn direct_children(inner: &str) -> Option<Vec<String>> {
     let mut children = Vec::new();
     let mut open = Vec::new();
     let mut start = 0;
-    let mut at = 0;
-    while let Some(next) = inner[at..].find('<') {
-        at += next;
-        let rest = &inner[at..];
-        if rest.starts_with("<!--") {
-            at += rest.find("-->")? + 3;
-            continue;
-        }
-        let Some(tag) = read_tag(rest) else {
-            at += 1;
+    for (range, tag) in crate::html::markup(inner) {
+        let Some(tag) = tag else {
+            let raw = &inner[range];
+            if !raw.ends_with(if raw.starts_with("<!--") { "-->" } else { ">" }) {
+                return None;
+            }
             continue;
         };
         if open.is_empty() {
-            start = at;
+            start = range.start;
         }
         if tag.closing {
             if open.pop()? != tag.name {
                 return None;
             }
-        } else if !VOID.contains(&tag.name.as_str()) && !rest[..tag.len].ends_with("/>") {
+        } else if !VOID.contains(&tag.name.as_str()) && !inner[range.clone()].ends_with("/>") {
             open.push(tag.name);
         }
-        at += tag.len;
         if open.is_empty() {
-            children.push(inner[start..at].to_owned());
+            children.push(inner[start..range.end].to_owned());
         }
     }
     open.is_empty().then_some(children)
@@ -176,28 +159,15 @@ pub struct Part {
 }
 
 fn text_of(html: &str) -> String {
-    let mut out = String::new();
-    let mut in_tag = false;
-    for c in html.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => {
-                in_tag = false;
-                out.push(' ');
-            }
-            _ if !in_tag => out.push(c),
-            _ => {}
-        }
-    }
-    let t = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = crate::html::plain_text(html);
     if t.chars().count() > 48 { format!("{}…", t.chars().take(47).collect::<String>()) } else { t }
 }
 
 fn role_of(kind: BoxKind, i: usize, child: &str) -> String {
-    let class = root_of(child).map(|(_, c)| c).unwrap_or_default();
+    let root = read_tag(child.trim_start()).filter(|t| !t.closing);
     match kind {
-        BoxKind::Theorem if class.split_whitespace().any(|c| c == "th") => "Header".into(),
-        BoxKind::Theorem if class.split_whitespace().any(|c| c == "tb") => "Body".into(),
+        BoxKind::Theorem if root.as_ref().is_some_and(|t| t.has_class("th")) => "Header".into(),
+        BoxKind::Theorem if root.as_ref().is_some_and(|t| t.has_class("tb")) => "Body".into(),
         BoxKind::Theorem => "Equation".into(),
         BoxKind::Table => {
             if i == 0 {
@@ -207,13 +177,18 @@ fn role_of(kind: BoxKind, i: usize, child: &str) -> String {
             }
         }
         BoxKind::DefinitionList => {
-            if root_of(child).is_some_and(|(n, _)| n == "dt") {
+            if root.is_some_and(|t| t.name == "dt") {
                 "Term".into()
             } else {
                 "Definition".into()
             }
         }
-        BoxKind::StatGrid | BoxKind::BigNumbers | BoxKind::FeatureCards | BoxKind::ThreeCards | BoxKind::ReferenceCards | BoxKind::Legend => {
+        BoxKind::StatGrid
+        | BoxKind::BigNumbers
+        | BoxKind::FeatureCards
+        | BoxKind::ThreeCards
+        | BoxKind::ReferenceCards
+        | BoxKind::Legend => {
             format!("Item {}", i + 1)
         }
         _ => "Text".into(),
@@ -323,12 +298,17 @@ mod tests {
         assert_eq!(recognise("<div class=\"leg\"><div></div></div>"), Some(BoxKind::Legend));
         assert_eq!(recognise("<div class=\"eq\"><span>x</span></div>"), None, "an equation is not a box");
         assert_eq!(recognise("plain text"), None);
-        assert_eq!(recognise("<p class=\"stats extra\">x</p>"), Some(BoxKind::StatGrid), "any class of the root counts");
+        assert_eq!(
+            recognise("<p class=\"stats extra\">x</p>"),
+            Some(BoxKind::StatGrid),
+            "any class of the root counts"
+        );
     }
 
     #[test]
     fn splitting_keeps_nested_markup_in_its_child_and_ignores_text_between() {
-        let sp = split("<div class=\"a\">lead<div><b>x</b><br></div> mid <p>y</p><img src=\"i.png\"></div>").unwrap();
+        let sp =
+            split("<div class=\"a\">lead<div><b>x</b><br></div> mid <p>y</p><img src=\"i.png\"></div>").unwrap();
         assert_eq!(sp.open, "<div class=\"a\">");
         assert_eq!(sp.children, ["<div><b>x</b><br></div>", "<p>y</p>", "<img src=\"i.png\">"]);
         assert_eq!(sp.close, "</div>");
@@ -348,7 +328,10 @@ mod tests {
         assert_eq!(t[0].role, "Header row");
         assert_eq!(t[1].role, "Row 1");
         let d = parts(&BoxKind::DefinitionList.template());
-        assert_eq!(d.iter().map(|x| x.role.as_str()).collect::<Vec<_>>(), ["Term", "Definition", "Term", "Definition"]);
+        assert_eq!(
+            d.iter().map(|x| x.role.as_str()).collect::<Vec<_>>(),
+            ["Term", "Definition", "Term", "Definition"]
+        );
     }
 
     #[test]
@@ -381,7 +364,11 @@ mod tests {
         let t = BoxKind::Table.template();
         assert!(edit_items(&t, ItemOp::Move(0, 1)).unwrap_err().contains("header"));
         assert!(edit_items(&t, ItemOp::Remove(0)).unwrap_err().contains("header"));
-        assert_eq!(split(&edit_items(&t, ItemOp::Remove(2)).unwrap()).unwrap().children.len(), 2, "a body row can go");
+        assert_eq!(
+            split(&edit_items(&t, ItemOp::Remove(2)).unwrap()).unwrap().children.len(),
+            2,
+            "a body row can go"
+        );
         let two_rows = edit_items(&edit_items(&t, ItemOp::Remove(2)).unwrap(), ItemOp::Remove(1));
         assert!(two_rows.unwrap_err().contains("at least one"), "a table keeps its header and one row");
     }

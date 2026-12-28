@@ -20,11 +20,19 @@ fn xy(v: &Value) -> Option<(f64, f64)> {
 }
 
 fn picture(bytes: &[u8], a: &Value) -> Result<Value, String> {
-    let (rgb, w, h) = crate::picture::decode(bytes).ok_or("this picture format cannot be read (PNG and JPEG can)")?;
-    let at = |x: f64, y: f64| px(&rgb, w, (x.round().max(0.0) as usize).min(w - 1), (y.round().max(0.0) as usize).min(h - 1));
+    let (rgb, w, h) =
+        crate::picture::decode(bytes).ok_or("this picture format cannot be read (PNG and JPEG can)")?;
+    let at = |x: f64, y: f64| {
+        px(&rgb, w, (x.round().max(0.0) as usize).min(w - 1), (y.round().max(0.0) as usize).min(h - 1))
+    };
     let mut out = json!({ "width": w, "height": h });
     if let Some(pts) = a.get("points").and_then(Value::as_array) {
-        out["points"] = json!(pts.iter().filter_map(xy).map(|(x, y)| json!({ "x": x, "y": y, "colour": hex(at(x, y)) })).collect::<Vec<_>>());
+        out["points"] = json!(
+            pts.iter()
+                .filter_map(xy)
+                .map(|(x, y)| json!({ "x": x, "y": y, "colour": hex(at(x, y)) }))
+                .collect::<Vec<_>>()
+        );
     }
     if let Some(l) = a.get("line") {
         let (from, to) = (l.get("from").and_then(xy), l.get("to").and_then(xy));
@@ -43,13 +51,23 @@ fn picture(bytes: &[u8], a: &Value) -> Result<Value, String> {
     }
     if a.get("points").is_none() && a.get("line").is_none() || a.get("palette").is_some() {
         let n = a.get("palette").and_then(Value::as_u64).unwrap_or(10).clamp(1, 40) as usize;
-        let bx = a.get("box").and_then(Value::as_array).map(|b| b.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).filter(|b| b.len() == 4);
+        let bx = a
+            .get("box")
+            .and_then(Value::as_array)
+            .map(|b| b.iter().filter_map(Value::as_f64).collect::<Vec<_>>())
+            .filter(|b| b.len() == 4);
         let (x0, y0, x1, y1) = bx.map_or((0, 0, w, h), |b| {
-            ((b[0].max(0.0) as usize).min(w), (b[1].max(0.0) as usize).min(h), (b[2].max(0.0) as usize).min(w), (b[3].max(0.0) as usize).min(h))
+            (
+                (b[0].max(0.0) as usize).min(w),
+                (b[1].max(0.0) as usize).min(h),
+                (b[2].max(0.0) as usize).min(w),
+                (b[3].max(0.0) as usize).min(h),
+            )
         });
         // Counted in 16 levels per channel; each bucket reports the average of its pixels.
         let mut buckets: HashMap<u16, (u64, [u64; 3])> = HashMap::new();
-        let step = (((x1.saturating_sub(x0)) * (y1.saturating_sub(y0)) / 400_000).max(1) as f64).sqrt().ceil() as usize;
+        let step =
+            (((x1.saturating_sub(x0)) * (y1.saturating_sub(y0)) / 400_000).max(1) as f64).sqrt().ceil() as usize;
         let mut total = 0u64;
         for y in (y0..y1).step_by(step) {
             for x in (x0..x1).step_by(step) {
@@ -82,7 +100,11 @@ fn strip_tags(xml: &str) -> String {
             }
             '>' => {
                 in_tag = false;
-                if tag.starts_with("/w:p") || tag.starts_with("/a:p") || tag.starts_with("/row") || tag.starts_with("w:br") {
+                if tag.starts_with("/w:p")
+                    || tag.starts_with("/a:p")
+                    || tag.starts_with("/row")
+                    || tag.starts_with("w:br")
+                {
                     out.push('\n');
                 } else if tag.starts_with("/c") || tag.starts_with("/w:tc") {
                     out.push('\t');
@@ -92,7 +114,11 @@ fn strip_tags(xml: &str) -> String {
             _ => out.push(c),
         }
     }
-    out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
+    out.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
 }
 
 fn office(bytes: &[u8]) -> Result<String, String> {
@@ -100,6 +126,7 @@ fn office(bytes: &[u8]) -> Result<String, String> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
     let mut names: Vec<String> = z
         .file_names()
+        .flatten()
         .filter(|n| {
             n.ends_with(".xml")
                 && (n.starts_with("word/document")
@@ -107,7 +134,7 @@ fn office(bytes: &[u8]) -> Result<String, String> {
                     || n.starts_with("xl/sharedStrings")
                     || n.starts_with("xl/worksheets/sheet"))
         })
-        .map(str::to_owned)
+        .map(std::borrow::Cow::into_owned)
         .collect();
     names.sort_by_key(|n| (n.len(), n.clone()));
     let mut out = String::new();
@@ -126,7 +153,8 @@ fn office(bytes: &[u8]) -> Result<String, String> {
 
 fn pdf(path: &Path, pages: Option<(u64, u64)>) -> Result<String, String> {
     let name = if cfg!(windows) { "pdftotext.exe" } else { "pdftotext" };
-    let on_path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
+    let on_path =
+        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
     let bin = ["/opt/homebrew/bin", "/usr/local/bin"]
         .into_iter()
         .map(PathBuf::from)
@@ -147,13 +175,17 @@ fn pdf(path: &Path, pages: Option<(u64, u64)>) -> Result<String, String> {
 }
 
 pub fn run(a: &Value) -> Value {
-    let Some(path) = a.get("path").and_then(Value::as_str) else { return crate::chat_mcp::text("`path` is required.", true) };
+    let Some(path) = a.get("path").and_then(Value::as_str) else {
+        return crate::chat_mcp::text("`path` is required.", true);
+    };
     let p = Path::new(path);
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let result = if ext == "pdf" {
         pdf(p, a.get("pages").and_then(xy).map(|(x, y)| (x as u64, y as u64)))
     } else {
-        let Ok(bytes) = std::fs::read(p) else { return crate::chat_mcp::text("The file could not be read.", true) };
+        let Ok(bytes) = std::fs::read(p) else {
+            return crate::chat_mcp::text("The file could not be read.", true);
+        };
         match ext.as_str() {
             "png" | "jpg" | "jpeg" => picture(&bytes, a).map(|v| v.to_string()),
             "docx" | "pptx" | "xlsx" => office(&bytes),
@@ -190,7 +222,10 @@ mod tests {
             e.set_color(png::ColorType::Rgb);
             e.set_depth(png::BitDepth::Eight);
             let mut w = e.write_header().unwrap();
-            w.write_image_data(&[255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255]).unwrap();
+            w.write_image_data(&[
+                255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255,
+            ])
+            .unwrap();
         }
         std::fs::write(&f, png_bytes).unwrap();
         let r = run(&json!({ "path": f.to_string_lossy(), "points": [[0, 0], [3, 1]] }));

@@ -54,7 +54,13 @@ pub(crate) fn acp(bin: &Path, work: &Path) -> std::io::Result<Command> {
     writeln!(file, "{PROFILE}\n{GUIDE}")?;
     file.persist(profiles.join("lythos.md"))?;
     let mut cmd = command(bin);
-    cmd.current_dir(work).args(["acp", "--include-default-customizations=false", "--disable-telemetry", "--agent", "lythos"]);
+    cmd.current_dir(work).args([
+        "acp",
+        "--include-default-customizations=false",
+        "--disable-telemetry",
+        "--agent",
+        "lythos",
+    ]);
     Ok(cmd)
 }
 
@@ -85,7 +91,12 @@ fn discover() -> std::io::Result<Vec<Model>> {
     let bin = Agent::Gemini.find().ok_or(std::io::ErrorKind::NotFound)?;
     let dir = crate::chat::private_workspace()?;
     let mut output = tempfile::tempfile()?;
-    let mut child = command(&bin).current_dir(dir.path()).arg("models").stdin(Stdio::null()).stdout(output.try_clone()?).spawn()?;
+    let mut child = command(&bin)
+        .current_dir(dir.path())
+        .arg("models")
+        .stdin(Stdio::null())
+        .stdout(output.try_clone()?)
+        .spawn()?;
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
@@ -118,8 +129,12 @@ pub(crate) struct Picker {
 
 impl Picker {
     pub fn load(&mut self, path: Option<PathBuf>) {
-        self.selected =
-            path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| s.trim().to_owned()).filter(|s| eligible(s)).unwrap_or_default();
+        self.selected = path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| eligible(s))
+            .unwrap_or_default();
         self.preference = path;
     }
 
@@ -143,11 +158,15 @@ impl Picker {
         ui.horizontal(|ui| {
             ui.label("Model");
             ui.add_enabled_ui(!running, |ui| {
-                let picker =
-                    egui::ComboBox::from_id_salt("gemini-model").width(ui.available_width()).truncate().selected_text(label).show_ui(ui, |ui| {
+                let picker = egui::ComboBox::from_id_salt("gemini-model")
+                    .width(ui.available_width())
+                    .truncate()
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.selected, String::new(), "Default");
                         for model in &self.models {
-                            ui.selectable_value(&mut self.selected, model.id.clone(), &model.name).on_hover_text(&model.id);
+                            ui.selectable_value(&mut self.selected, model.id.clone(), &model.name)
+                                .on_hover_text(&model.id);
                         }
                         if self.loading.is_some() {
                             ui.label("Loading models…");
@@ -165,7 +184,9 @@ impl Picker {
                             }
                         }
                     });
-                picker.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Gemini model"));
+                picker
+                    .response
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Gemini model"));
             });
         });
         if self.selected != before
@@ -192,7 +213,11 @@ pub(crate) fn image(path: &Path) -> Result<Value, String> {
 }
 
 fn valid_session(id: &str) -> bool {
-    id.len() == 36 && id.bytes().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == b'-' } else { c.is_ascii_hexdigit() })
+    id.len() == 36
+        && id
+            .bytes()
+            .enumerate()
+            .all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == b'-' } else { c.is_ascii_hexdigit() })
 }
 
 fn failure(err: &Value) -> String {
@@ -268,10 +293,18 @@ impl<R: BufRead, W: Write> Client<R, W> {
             .and_then(|o| o["optionId"].as_str())
             .ok_or(INVALID)?;
         self.events.send(Ev::Said(Said::Tool(name.into()))).map_err(|_| DISCONNECTED)?;
-        self.send(json!({"jsonrpc":"2.0","id":v["id"],"result":{"outcome":{"outcome":"selected","optionId":option}}}))
+        self.send(
+            json!({"jsonrpc":"2.0","id":v["id"],"result":{"outcome":{"outcome":"selected","optionId":option}}}),
+        )
     }
 
-    fn request(&mut self, id: u8, method: &str, params: Value, mut prompt: Option<(&str, &mut String)>) -> Result<Value, String> {
+    fn request(
+        &mut self,
+        id: u8,
+        method: &str,
+        params: Value,
+        mut prompt: Option<(&str, &mut String)>,
+    ) -> Result<Value, String> {
         let mut request = json!({"jsonrpc":"2.0","id":id,"method":method});
         request["params"] = params;
         self.send(request)?;
@@ -310,7 +343,13 @@ impl<R: BufRead, W: Write> Client<R, W> {
         }
     }
 
-    pub fn exchange(&mut self, session: Value, selected: &str, images: &[PathBuf], message: &str) -> Result<(String, String), String> {
+    pub fn exchange(
+        &mut self,
+        session: Value,
+        selected: &str,
+        images: &[PathBuf],
+        message: &str,
+    ) -> Result<(String, String), String> {
         let init = self.request(1, "initialize", json!({"protocolVersion":1,"clientCapabilities":{}}), None)?;
         let caps = &init["agentCapabilities"];
         if init["protocolVersion"] != 1 || caps["mcpCapabilities"]["http"] != true {
@@ -325,7 +364,11 @@ impl<R: BufRead, W: Write> Client<R, W> {
         }
         let method = if saved.is_some() { "session/load" } else { "session/new" };
         let opened = self.request(2, method, session, None)?;
-        let sid = saved.as_deref().or_else(|| opened["sessionId"].as_str()).filter(|s| valid_session(s)).ok_or(INVALID)?;
+        let sid = saved
+            .as_deref()
+            .or_else(|| opened["sessionId"].as_str())
+            .filter(|s| valid_session(s))
+            .ok_or(INVALID)?;
         let models = &opened["models"];
         let list = catalog(
             models["availableModels"]
@@ -334,8 +377,13 @@ impl<R: BufRead, W: Write> Client<R, W> {
                 .flatten()
                 .filter_map(|m| Some((m["modelId"].as_str()?, m["name"].as_str().unwrap_or("")))),
         );
-        let preferred = if selected.is_empty() { models["currentModelId"].as_str().unwrap_or("") } else { selected };
-        let model = list.iter().find(|m| m.id == preferred).or_else(|| if selected.is_empty() { list.first() } else { None }).map(|m| m.id.clone());
+        let preferred =
+            if selected.is_empty() { models["currentModelId"].as_str().unwrap_or("") } else { selected };
+        let model = list
+            .iter()
+            .find(|m| m.id == preferred)
+            .or_else(|| if selected.is_empty() { list.first() } else { None })
+            .map(|m| m.id.clone());
         self.events.send(Ev::Models(list)).map_err(|_| DISCONNECTED)?;
         let model = model.ok_or("The requested Gemini model is unavailable. Choose a model in the chat menu.")?;
         self.request(3, "session/set_model", json!({"sessionId":sid,"modelId":model}), None)?;
@@ -371,7 +419,10 @@ mod tests {
 
     fn responses() -> Vec<Value> {
         vec![
-            reply(1, json!({"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true},"promptCapabilities":{"image":true}}})),
+            reply(
+                1,
+                json!({"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true},"promptCapabilities":{"image":true}}}),
+            ),
             update(ID, "agent_message_chunk", "replay"),
             reply(
                 2,
@@ -388,7 +439,12 @@ mod tests {
         ]
     }
 
-    fn simulate(events: Vec<Value>, saved: Option<&str>, model: &str, images: &[PathBuf]) -> (Result<(String, String), String>, Vec<Value>, Vec<Ev>) {
+    fn simulate(
+        events: Vec<Value>,
+        saved: Option<&str>,
+        model: &str,
+        images: &[PathBuf],
+    ) -> (Result<(String, String), String>, Vec<Value>, Vec<Ev>) {
         let (tx, rx) = channel();
         let input = events.into_iter().map(|v| format!("{v}\n")).collect::<String>();
         let mut client = Client { reader: input.as_bytes(), writer: Vec::new(), events: tx };
@@ -408,9 +464,11 @@ mod tests {
         let path = dir.path().join("gemini-model");
         let mut picker = Picker::default();
         picker.load(Some(path.clone()));
-        picker.update(catalog([("other", "Unrelated"), ("gemini-a", "First"), ("gemini-b", "Second")].into_iter()));
-        let mut h =
-            egui_kittest::Harness::builder().with_size(egui::vec2(250.0, 380.0)).build_ui_state(|ui, p: &mut Picker| p.show(ui, false), picker);
+        picker
+            .update(catalog([("other", "Unrelated"), ("gemini-a", "First"), ("gemini-b", "Second")].into_iter()));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(250.0, 380.0))
+            .build_ui_state(|ui, p: &mut Picker| p.show(ui, false), picker);
         h.run_steps(3);
         let menu = h.get_by_label("Gemini model");
         assert!(menu.rect().max.x <= 250.0);
@@ -431,10 +489,17 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let cmd = acp(Path::new("agy"), work.path()).unwrap();
         let args: Vec<_> = cmd.get_args().collect();
-        assert_eq!(args, ["acp", "--include-default-customizations=false", "--disable-telemetry", "--agent", "lythos"]);
+        assert_eq!(
+            args,
+            ["acp", "--include-default-customizations=false", "--disable-telemetry", "--agent", "lythos"]
+        );
         assert!(cmd.get_envs().any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == Some("true".as_ref())));
         let profile = std::fs::read_to_string(work.path().join(".agents/agents/lythos.md")).unwrap();
-        assert!(profile.contains("tools: []") && profile.contains("commandExecutionPolicy: off") && profile.contains("read_deck_file"));
+        assert!(
+            profile.contains("tools: []")
+                && profile.contains("commandExecutionPolicy: off")
+                && profile.contains("read_deck_file")
+        );
     }
 
     #[test]
@@ -454,7 +519,10 @@ mod tests {
         assert_eq!(requests[1]["method"], "session/load");
         assert_eq!(requests[1]["params"]["sessionId"], ID);
         assert_eq!(requests[2]["params"]["modelId"], "gemini-b");
-        assert_eq!(requests[3]["params"]["prompt"][0], json!({"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}));
+        assert_eq!(
+            requests[3]["params"]["prompt"][0],
+            json!({"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="})
+        );
     }
 
     #[test]
@@ -497,7 +565,12 @@ mod tests {
         assert!(result.is_ok());
         assert_eq!(requests[4]["result"]["outcome"]["optionId"], "once");
         assert!(matches!(events.last(),Some(Ev::Said(Said::Tool(t))) if t=="read_slide"));
-        for pointer in ["/params/sessionId", "/params/toolCall/name", "/params/toolCall/rawInput/ServerName", "/params/toolCall/rawInput/ToolName"] {
+        for pointer in [
+            "/params/sessionId",
+            "/params/toolCall/name",
+            "/params/toolCall/rawInput/ServerName",
+            "/params/toolCall/rawInput/ToolName",
+        ] {
             let mut bad = input.clone();
             *bad[4].pointer_mut(pointer).unwrap() = json!("other");
             let (result, requests, _) = simulate(bad, None, "", &[]);

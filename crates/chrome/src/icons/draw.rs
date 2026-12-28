@@ -197,7 +197,11 @@ pub(super) fn draw(p: &Pen<'_>, icon: Icon) {
             p.text_rot("A", (11.3, 11.5), 22.0, O, -10.0);
         }
         I::Equation => {
-            p.line_w(&[(18.5, 6.5), (18.0, 4.0), (6.0, 4.0), (12.5, 12.0), (6.0, 20.0), (18.0, 20.0), (18.5, 17.5)], B, 1.15);
+            p.line_w(
+                &[(18.5, 6.5), (18.0, 4.0), (6.0, 4.0), (12.5, 12.0), (6.0, 20.0), (18.0, 20.0), (18.5, 17.5)],
+                B,
+                1.15,
+            );
         }
         I::Symbol => p.text("Ω", (12.0, 12.0), 22.0, K),
 
@@ -269,7 +273,9 @@ pub(super) fn draw(p: &Pen<'_>, icon: Icon) {
         }
         I::ZoomGlass => p.magnifier((10.0, 10.0), 7.0, t(B), K),
         I::FitToWindow => {
-            for (cx, cy, sx, sy) in [(2.5, 2.5, 1.0, 1.0), (21.5, 2.5, -1.0, 1.0), (2.5, 21.5, 1.0, -1.0), (21.5, 21.5, -1.0, -1.0)] {
+            for (cx, cy, sx, sy) in
+                [(2.5, 2.5, 1.0, 1.0), (21.5, 2.5, -1.0, 1.0), (2.5, 21.5, 1.0, -1.0), (21.5, 21.5, -1.0, -1.0)]
+            {
                 p.rline(&[(cx, cy + 5.0 * sy), (cx, cy), (cx + 5.0 * sx, cy)], 0.8, K);
             }
             p.rect((7.0, 8.0, 17.0, 16.0), 1.0, t(B), B);
@@ -342,7 +348,8 @@ pub(super) fn draw(p: &Pen<'_>, icon: Icon) {
             pts.extend(arc_pts((14.0, 14.0), 5.5, 5.5, -90.0, 90.0));
             pts.push((8.5, 19.5));
             let hs = p.head_size();
-            let pts: Vec<P2> = if icon == I::Undo { pts } else { pts.into_iter().map(|(x, y)| (24.0 - x, y)).collect() };
+            let pts: Vec<P2> =
+                if icon == I::Undo { pts } else { pts.into_iter().map(|(x, y)| (24.0 - x, y)).collect() };
             p.line(&pts, K);
             if icon == I::Undo {
                 p.head((3.0, 8.5), 180.0, hs, K);

@@ -1,7 +1,7 @@
 //! Previews go straight to the page. Only release creates an undo step.
 
 use lythos_engine::{Rect, StageDimensions, Target};
-use lythos_model::{BlockBox, Kind};
+use lythos_model::Kind;
 use serde_json::json;
 
 use crate::app::{LythosApp, SelectedBlock};
@@ -29,7 +29,9 @@ impl Drag {
     }
 
     pub fn resize_style(&self) -> Option<(&'static str, f64)> {
-        let DragAction::Resize { target, handle, orig_font } = self.action else { return None };
+        let DragAction::Resize { target, handle, orig_font } = self.action else {
+            return None;
+        };
         if handle.is_corner() && matches!(target.kind, Kind::Title | Kind::Text | Kind::Tag) {
             Some(("fontSize", orig_font? * self.preview.w / self.orig.w))
         } else if !target.free {
@@ -40,19 +42,19 @@ impl Drag {
     }
 }
 
-fn placement(rect: Rect, dims: StageDimensions) -> BlockBox {
-    let (x, y, w) = gesture::to_box_percent(rect, dims.w, dims.h);
-    BlockBox { x, y, w }
-}
-
 pub(crate) fn touched(rects: &lythos_engine::Rects, area: Rect) -> Vec<Target> {
-    let meets = |r: &Rect| r.x < area.x + area.w && r.x + r.w > area.x && r.y < area.y + area.h && r.y + r.h > area.y;
+    let meets =
+        |r: &Rect| r.x < area.x + area.w && r.x + r.w > area.x && r.y < area.y + area.h && r.y + r.h > area.y;
     let mut out = Vec::new();
-    if let Some(card) = &rects.card {
-        out.extend(rects.blocks.iter().filter(|b| meets(&b.rect)).map(|b| Target::Block { slide: card.slide, block: b.index }));
+    if let Some((slide, blocks)) = rects.card_blocks() {
+        out.extend(blocks.iter().filter(|b| meets(&b.rect)).map(|b| Target::Block { slide, block: b.index }));
     }
     out.extend(
-        rects.labels.iter().filter(|l| meets(&l.rect)).map(|l| Target::Label { id: if l.id.is_empty() { l.text.clone() } else { l.id.clone() } }),
+        rects
+            .labels
+            .iter()
+            .filter(|l| meets(&l.rect))
+            .map(|l| Target::Label { id: if l.id.is_empty() { l.text.clone() } else { l.id.clone() } }),
     );
     out
 }
@@ -70,7 +72,7 @@ pub(crate) struct MoveDrag {
 }
 
 impl LythosApp {
-    fn visible_selection(&self) -> Option<(SelectedBlock, &lythos_engine::BlockRect)> {
+    pub(crate) fn visible_selection(&self) -> Option<(SelectedBlock, &lythos_engine::BlockRect)> {
         let target = self.selected_block()?;
         let rect = self.session.active()?.live.rects.block(target.slide, target.block)?;
         Some((target, rect))
@@ -84,23 +86,37 @@ impl LythosApp {
     pub(crate) fn begin_drag(&mut self, at: (f64, f64), handle_radius: f64) -> bool {
         // Handles win over anything underneath them.
         if let Some((target, r)) = self.visible_selection()
-            && let Some(handle) = gesture::hit_handle(r.rect, gesture::handles_for(target.kind != Kind::Tex), at.0, at.1, handle_radius)
+            && let Some(handle) = gesture::hit_handle(
+                r.rect,
+                gesture::handles_for(target.kind != Kind::Tex),
+                at.0,
+                at.1,
+                handle_radius,
+            )
         {
-            self.drag = Some(Drag::new(at, r.rect, DragAction::Resize { target, handle, orig_font: r.font_px }));
+            self.interaction.drag =
+                Some(Drag::new(at, r.rect, DragAction::Resize { target, handle, orig_font: r.font_px }));
             return true;
         }
         let Some(d) = self.session.active() else { return false };
         match crate::bridge::hit_test(&d.live.rects, at.0, at.1) {
             crate::bridge::Hit::Element(t @ Target::Block { slide, block }) => {
                 if !d.selection.targets.contains(&t) {
-                    self.run("select.set", json!({ "targets": [t] }));
+                    self.select([t]);
                 }
                 let Some(d) = self.session.active() else { return false };
                 let rects = &d.live.rects;
-                let Some(orig) = rects.block(slide, block).map(|r| r.rect) else { return false };
-                let blocks: Vec<_> = rects.blocks.iter().map(|b| (b.index, b.rect)).collect();
-                let others =
-                    blocks.iter().copied().filter(|&(i, _)| i != block && d.selection.targets.contains(&Target::Block { slide, block: i })).collect();
+                let Some(orig) = rects.block(slide, block).map(|r| r.rect) else {
+                    return false;
+                };
+                let blocks: Vec<_> = rects.blocks_for_slide(slide).iter().map(|b| (b.index, b.rect)).collect();
+                let others = blocks
+                    .iter()
+                    .copied()
+                    .filter(|&(i, _)| {
+                        i != block && d.selection.targets.contains(&Target::Block { slide, block: i })
+                    })
+                    .collect();
                 let action = DragAction::Move(MoveDrag {
                     slide,
                     block,
@@ -112,22 +128,22 @@ impl LythosApp {
                     drop: None,
                     detach: false,
                 });
-                self.drag = Some(Drag::new(at, orig, action));
+                self.interaction.drag = Some(Drag::new(at, orig, action));
                 true
             }
             crate::bridge::Hit::Element(t @ Target::Card { slide }) => {
                 let Some(c) = d.live.rects.card else { return false };
-                self.run("select.set", json!({ "targets": [t] }));
-                self.drag = Some(Drag::new(at, c.rect, DragAction::Card { slide }));
+                self.select([t]);
+                self.interaction.drag = Some(Drag::new(at, c.rect, DragAction::Card { slide }));
                 true
             }
             crate::bridge::Hit::Element(t) => {
-                self.run("select.set", json!({ "targets": [t] }));
+                self.select([t]);
                 false
             }
             crate::bridge::Hit::Scene => {
                 let rect = Rect { x: at.0, y: at.1, w: 0.0, h: 0.0 };
-                self.drag = Some(Drag::new(at, rect, DragAction::Marquee { additive: false }));
+                self.interaction.drag = Some(Drag::new(at, rect, DragAction::Marquee { additive: false }));
                 true
             }
             _ => false,
@@ -135,7 +151,7 @@ impl LythosApp {
     }
 
     pub(crate) fn update_drag(&mut self, at: (f64, f64), dims: StageDimensions, shift: bool, no_snap: bool) {
-        let Some(drag) = &mut self.drag else { return };
+        let Some(drag) = &mut self.interaction.drag else { return };
         let (dx, dy) = (at.0 - drag.start.0, at.1 - drag.start.1);
         drag.moved |= dx.abs() > 2.0 || dy.abs() > 2.0;
         if !drag.moved {
@@ -184,33 +200,41 @@ impl LythosApp {
     }
 
     fn preview_drag(&mut self, dims: StageDimensions) {
-        let Some(drag) = &self.drag else { return };
+        let Some(drag) = &self.interaction.drag else { return };
         let (slide, block, free) = match &drag.action {
             DragAction::Move(m) if m.free && m.others.is_empty() => (m.slide, m.block, true),
             DragAction::Resize { target, .. } => (target.slide, target.block, target.free),
             _ => return,
         };
-        let Some((_, page)) = self.live else { return };
-        let Some(d) = self.session.active().filter(|d| d.has_runtime()) else { return };
-        let Some(mut data) = d.block(slide, block).cloned() else { return };
+        let Some((_, page)) = self.renderer.live else { return };
+        let Some(d) = self.session.active().filter(|d| d.has_runtime()) else {
+            return;
+        };
+        let Some(mut data) = d.block(slide, block).cloned() else {
+            return;
+        };
         if free {
-            data.box_ = Some(placement(drag.preview, dims));
+            data.place(Some(dims.placement(drag.preview)));
         }
         if let Some((key, px)) = drag.resize_style() {
-            data.style.get_or_insert_with(Default::default).insert(key.into(), format!("{}vw", px / dims.w * 100.0));
+            data.style
+                .get_or_insert_with(Default::default)
+                .insert(key.into(), format!("{}vw", px / dims.w * 100.0));
         }
-        self.stage.send(page, &StageCommand::SetBlock { slide, block, data: &data });
+        self.renderer.host.send(page, &StageCommand::SetBlock { slide, block, data: &data });
     }
 
     pub(crate) fn finish_drag(&mut self, dims: StageDimensions) {
-        let Some(drag) = self.drag.take().filter(|d| d.moved) else { return };
+        let Some(drag) = self.interaction.drag.take().filter(|d| d.moved) else {
+            return;
+        };
         match drag.action {
             DragAction::Move(m) if !m.others.is_empty() => {
                 let (dx, dy) = (drag.preview.x - drag.orig.x, drag.preview.y - drag.orig.y);
                 let items: Vec<_> = std::iter::once((m.block, drag.orig))
                     .chain(m.others.iter().copied())
                     .map(|(block, r)| {
-                        let at = placement(Rect { x: r.x + dx, y: r.y + dy, ..r }, dims);
+                        let at = dims.placement(Rect { x: r.x + dx, y: r.y + dy, ..r });
                         json!({ "target": { "slide": m.slide, "block": block }, "box": at })
                     })
                     .collect();
@@ -224,12 +248,15 @@ impl LythosApp {
                         targets.push(t);
                     }
                 }
-                self.run("select.set", json!({ "targets": targets }));
+                self.select(targets);
             }
             DragAction::Move(m) => {
                 let target = json!({ "slide": m.slide, "block": m.block });
                 if m.free || m.detach {
-                    if self.run("block.box", json!({ "target": target, "box": placement(drag.preview, dims) })).is_none() {
+                    if self
+                        .run("block.box", json!({ "target": target, "box": dims.placement(drag.preview) }))
+                        .is_none()
+                    {
                         self.redraw_block(m.slide, m.block);
                     }
                 } else if let Some(to) = m.drop.filter(|&to| to != m.block) {
@@ -245,7 +272,7 @@ impl LythosApp {
                 }
                 let mut p = json!({ "target": { "slide": target.slide, "block": target.block } });
                 if target.free {
-                    p["box"] = json!(placement(drag.preview, dims));
+                    p["box"] = json!(dims.placement(drag.preview));
                 }
                 if let Some((key, px)) = style {
                     let px = if key == "fontSize" { (px * 10.0).round() / 10.0 } else { px };
@@ -256,71 +283,27 @@ impl LythosApp {
                 }
             }
             DragAction::Card { slide } => {
-                self.run("card.box", json!({ "slide": slide, "box": placement(drag.preview, dims) }));
+                self.run("card.box", json!({ "slide": slide, "box": dims.placement(drag.preview) }));
             }
         }
     }
 
     fn redraw_block(&mut self, slide: usize, block: usize) {
-        let Some((_, page)) = self.live else { return };
-        let Some(d) = self.session.active().filter(|d| d.has_runtime()) else { return };
+        let Some((_, page)) = self.renderer.live else { return };
+        let Some(d) = self.session.active().filter(|d| d.has_runtime()) else {
+            return;
+        };
         if let Some(data) = d.block(slide, block) {
-            self.stage.send(page, &StageCommand::SetBlock { slide, block, data });
+            self.renderer.host.send(page, &StageCommand::SetBlock { slide, block, data });
         }
     }
 
     pub(crate) fn cancel_drag(&mut self) {
-        let Some(drag) = self.drag.take() else { return };
+        let Some(drag) = self.interaction.drag.take() else { return };
         match drag.action {
             DragAction::Move(m) => self.redraw_block(m.slide, m.block),
             DragAction::Resize { target, .. } => self.redraw_block(target.slide, target.block),
             _ => {}
-        }
-    }
-
-    pub(crate) fn nudge(&mut self, dx: i32, dy: i32, shift: bool, dims: StageDimensions) {
-        let step = if shift { 10.0 } else { 1.0 };
-        let Some((s, _)) = self.visible_selection() else {
-            self.nudge_several(f64::from(dx) * step, f64::from(dy) * step, dims);
-            return;
-        };
-        if s.free {
-            let Some(d) = self.session.active() else { return };
-            let Some(b) = d.block(s.slide, s.block).and_then(|b| b.box_.as_ref()) else {
-                return;
-            };
-            let nx = b.x + f64::from(dx) * step / dims.w * 100.0;
-            let ny = b.y + f64::from(dy) * step / dims.h * 100.0;
-            self.run("block.box", json!({ "target": { "slide": s.slide, "block": s.block }, "box": { "x": nx, "y": ny, "w": b.w } }));
-        } else if dy != 0 {
-            let to = if dy < 0 { s.block.checked_sub(1) } else { Some(s.block + 1) };
-            if let Some(to) = to {
-                let n = self.session.active().and_then(|d| d.slide(s.slide)).map_or(0, |sl| sl.blocks.len());
-                if to < n {
-                    self.run("block.move", json!({ "target": { "slide": s.slide, "block": s.block }, "to": to }));
-                }
-            }
-        }
-    }
-
-    fn nudge_several(&mut self, dx: f64, dy: f64, dims: StageDimensions) {
-        let Some(d) = self.session.active() else { return };
-        if d.selection.targets.len() < 2 {
-            return;
-        }
-        let items: Vec<_> = d
-            .selection
-            .blocks()
-            .filter_map(|(slide, block)| {
-                let r = d.live.rects.block(slide, block)?.rect;
-                let stored = d.block(slide, block)?.box_.as_ref();
-                // A placed block steps from where it is stored: the page's rects lag a frame.
-                let (x, y, w) = stored.map_or_else(|| gesture::to_box_percent(r, dims.w, dims.h), |b| (b.x, b.y, b.w));
-                Some(json!({ "target": { "slide": slide, "block": block }, "box": { "x": x + dx / dims.w * 100.0, "y": y + dy / dims.h * 100.0, "w": w } }))
-            })
-            .collect();
-        if !items.is_empty() {
-            self.run("block.boxes", json!({ "items": items }));
         }
     }
 }
@@ -345,12 +328,14 @@ mod tests {
         app.run("file.open", json!({ "path": path })).expect("open");
         let mut deck = app.session.doc().expect("deck").clone();
         deck.card_check = false;
-        app.session.close_document(0);
+        app.session.discard_document(0).unwrap();
         app.session.add_document(deck);
         let ctx = egui::Context::default();
         app.logic(&ctx);
         let uid = app.session.active().expect("deck").uid;
-        let shots: Vec<ShotInfo> = (0..8).map(|i| ShotInfo { key: format!("k{i}"), card: i, poster: 7.0, ..Default::default() }).collect();
+        let shots: Vec<ShotInfo> = (0..8)
+            .map(|i| ShotInfo { key: format!("k{i}"), card: i, poster: 7.0, ..Default::default() })
+            .collect();
         app.session.stage_ready(uid, shots, 2, vec![]);
         app.session.stage_nav(uid, 6);
         let blocks = [
@@ -363,15 +348,19 @@ mod tests {
         ];
         app.session.stage_rects(
             uid,
-            lythos_engine::Rects {
-                shot: 6,
-                card: Some(CardRect { slide: 6, rect: r(56.0, 63.0, 640.0, 584.3) }),
-                blocks: blocks
+            lythos_engine::Rects::for_card(
+                6,
+                CardRect { slide: 6, rect: r(56.0, 63.0, 640.0, 584.3) },
+                blocks
                     .iter()
-                    .map(|(i, rc)| BlockRect { index: *i, rect: *rc, font_px: Some(if *i == 1 { 43.2 } else { 23.0 }), look: Default::default() })
+                    .map(|(i, rc)| BlockRect {
+                        index: *i,
+                        rect: *rc,
+                        font_px: Some(if *i == 1 { 43.2 } else { 23.0 }),
+                        look: Default::default(),
+                    })
                     .collect(),
-                ..Default::default()
-            },
+            ),
         );
         (app, log)
     }
@@ -403,7 +392,7 @@ mod tests {
         app.finish_drag(DIMS);
         assert_eq!(undo_count(&mut app), before, "a click is not a gesture");
         assert!(app.begin_drag((1200.0, 800.0), 8.0));
-        assert!(matches!(app.drag.as_ref().map(|d| &d.action), Some(DragAction::Marquee { .. })));
+        assert!(matches!(app.interaction.drag.as_ref().map(|d| &d.action), Some(DragAction::Marquee { .. })));
         app.finish_drag(DIMS);
     }
 
@@ -425,7 +414,10 @@ mod tests {
         let before = undo_count(&mut app);
         drag(&mut app, (300.0, 450.0), (300.0, 470.0), false, false);
         assert_eq!(undo_count(&mut app), before);
-        assert!(log.borrow().sent.iter().all(|m| m["op"] != "block.set"), "no preview without the runtime, and nothing to restore");
+        assert!(
+            log.borrow().sent.iter().all(|m| m["op"] != "block.set"),
+            "no preview without the runtime, and nothing to restore"
+        );
     }
 
     #[test]
@@ -441,10 +433,14 @@ mod tests {
 
     fn free_app() -> (LythosApp, Rc<RefCell<NullLog>>) {
         let (mut app, log) = setup();
-        app.run("block.box", json!({ "target": { "slide": 6, "block": 4 }, "box": { "x": 30.0, "y": 50.0, "w": 30.0 } })).expect("place");
+        app.run(
+            "block.box",
+            json!({ "target": { "slide": 6, "block": 4 }, "box": { "x": 30.0, "y": 50.0, "w": 30.0 } }),
+        )
+        .expect("place");
         let uid = app.session.active().unwrap().uid;
         let mut rs = app.session.active().unwrap().live.rects.clone();
-        if let Some(b) = rs.blocks.iter_mut().find(|b| b.index == 4) {
+        if let Some(b) = rs.block_mut(6, 4) {
             b.rect = r(480.0, 450.0, 480.0, 112.2);
         }
         app.session.stage_rects(uid, rs);
@@ -480,7 +476,10 @@ mod tests {
         // The block is 480 wide at x 480: dragging by +83 puts its centre (803) within 6 px of 800.
         drag(&mut app, (600.0, 480.0), (683.0, 480.0), false, false);
         let bx = blocks(&app)[4].box_.clone().unwrap();
-        assert!((bx.x / 100.0 * 1600.0 + bx.w / 100.0 * 1600.0 / 2.0 - 800.0).abs() < 0.5, "centred on the stage: {bx:?}");
+        assert!(
+            (bx.x / 100.0 * 1600.0 + bx.w / 100.0 * 1600.0 / 2.0 - 800.0).abs() < 0.5,
+            "centred on the stage: {bx:?}"
+        );
         let (mut app2, _l) = free_app();
         drag(&mut app2, (600.0, 480.0), (683.0, 480.0), false, true);
         let bx = blocks(&app2)[4].box_.clone().unwrap();
@@ -508,7 +507,11 @@ mod tests {
         drag(&mut app, (662.0, 246.3), (948.0, 246.3), false, true);
         let b = &blocks(&app)[1];
         let st = b.style.as_ref().unwrap();
-        assert_eq!(st.get("fontSize").map(String::as_str), Some("4.05vw"), "43.2 px x 1.5 = 64.8 px, stored as 4.05vw: {st:?}");
+        assert_eq!(
+            st.get("fontSize").map(String::as_str),
+            Some("4.05vw"),
+            "43.2 px x 1.5 = 64.8 px, stored as 4.05vw: {st:?}"
+        );
         assert!(st.get("maxWidth").is_none(), "a text corner scales the type, not the width");
         assert_eq!(undo_count(&mut app), before + 1, "the runtime install and the resize are one step");
     }
@@ -517,27 +520,56 @@ mod tests {
     fn nudging_moves_a_free_block_one_pixel_or_ten_with_shift_and_reorders_a_flow_block() {
         let (mut app, _log) = free_app();
         app.run("select.set", json!({ "targets": [{ "kind": "block", "slide": 6, "block": 4 }] })).unwrap();
-        app.nudge(1, 0, false, DIMS);
+        app.nudge(1, 0, false);
         let x1 = blocks(&app)[4].box_.clone().unwrap().x;
         assert!((x1 - (30.0 + 1.0 / 16.0)).abs() < 0.02, "{x1}");
-        app.nudge(0, 1, true, DIMS);
+        app.nudge(0, 1, true);
         let y = blocks(&app)[4].box_.clone().unwrap().y;
         assert!((y - (50.0 + 10.0 / 9.0)).abs() < 0.02, "{y}");
         let (mut app2, _l) = setup();
         app2.run("select.set", json!({ "targets": [{ "kind": "block", "slide": 6, "block": 3 }] })).unwrap();
         let moved = blocks(&app2)[3].html.clone();
-        app2.nudge(0, -1, false, DIMS);
+        app2.nudge(0, -1, false);
         assert_eq!(blocks(&app2)[2].html, moved);
-        app2.nudge(1, 0, false, DIMS);
+        app2.nudge(1, 0, false);
         assert_eq!(undo_count(&mut app2), 1, "Left and Right do nothing to a flow block");
+    }
+
+    #[test]
+    fn repeated_group_nudges_use_the_stored_positions_before_the_page_catches_up() {
+        let (mut app, _) = setup();
+        app.run(
+            "select.set",
+            json!({ "targets": [
+            { "kind": "block", "slide": 6, "block": 3 },
+            { "kind": "block", "slide": 6, "block": 4 }
+        ] }),
+        )
+        .unwrap();
+        app.nudge(0, 1, true);
+        let moved = blocks(&app);
+        app.nudge(0, 1, true);
+        for i in [3, 4] {
+            let dy = blocks(&app)[i].box_.as_ref().unwrap().y - moved[i].box_.as_ref().unwrap().y;
+            assert!((dy - 10.0 / 9.0).abs() < 0.01);
+        }
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(blocks(&app), moved);
     }
 
     #[test]
     fn dragging_a_cards_edge_moves_the_card() {
         let (mut app, _log) = setup();
         drag(&mut app, (56.0, 300.0), (156.0, 340.0), false, true);
-        let c = app.session.active().unwrap().text().unwrap().slides[6].box_.clone().expect("the card has a placement");
-        assert!((c.x.unwrap() - (56.0 + 100.0) / 16.0).abs() < 0.02 && (c.y.unwrap() - (63.0 + 40.0) / 9.0).abs() < 0.02, "{c:?}");
+        let c = app.session.active().unwrap().text().unwrap().slides[6]
+            .box_
+            .clone()
+            .expect("the card has a placement");
+        assert!(
+            (c.x.unwrap() - (56.0 + 100.0) / 16.0).abs() < 0.02
+                && (c.y.unwrap() - (63.0 + 40.0) / 9.0).abs() < 0.02,
+            "{c:?}"
+        );
         assert_eq!(app.session.active().unwrap().selection.targets, [Target::Card { slide: 6 }]);
     }
 
@@ -548,37 +580,55 @@ mod tests {
         app.update_drag((700.0, 480.0), DIMS, false, true);
         let before = undo_count(&mut app);
         app.cancel_drag();
-        assert!(app.drag.is_none());
+        assert!(app.interaction.drag.is_none());
         assert_eq!(undo_count(&mut app), before);
         let last = log.borrow().sent.iter().rev().find(|m| m["op"] == "block.set").cloned().unwrap();
-        assert!((last["data"]["box"]["x"].as_f64().unwrap() - 30.0).abs() < 0.02, "the page shows the original placement again");
+        assert!(
+            (last["data"]["box"]["x"].as_f64().unwrap() - 30.0).abs() < 0.02,
+            "the page shows the original placement again"
+        );
     }
 
     #[test]
     fn a_drag_with_real_pointer_events_ends_on_the_release() {
         let (app, _log) = setup();
-        let mut h =
-            egui_kittest::Harness::builder().with_size(egui::vec2(1500.0, 900.0)).build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1500.0, 900.0))
+            .build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
         h.run();
-        let (rect, size) = h.state().last_stage.expect("the stage was drawn");
-        let at =
-            |x: f64, y: f64| egui::pos2(rect.min.x + x as f32 / size.w as f32 * rect.width(), rect.min.y + y as f32 / size.h as f32 * rect.height());
+        let (rect, size) = h.state().interaction.last_stage.expect("the stage was drawn");
+        let at = |x: f64, y: f64| {
+            egui::pos2(
+                rect.min.x + x as f32 / size.w as f32 * rect.width(),
+                rect.min.y + y as f32 / size.h as f32 * rect.height(),
+            )
+        };
         let before = undo_count(h.state_mut());
         let (from, to) = (at(300.0, 450.0), at(300.0, 270.0));
         h.event(egui::Event::PointerMoved(from));
         h.step();
-        h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
         h.step();
         for i in 1..=6 {
             let f = i as f32 / 6.0;
             h.event(egui::Event::PointerMoved(from + (to - from) * f));
             h.step();
         }
-        assert!(h.state().drag.is_some(), "the drag is under way");
-        h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        assert!(h.state().interaction.drag.is_some(), "the drag is under way");
+        h.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
         h.step();
         h.step();
-        assert!(h.state().drag.is_none(), "the release ends the drag");
+        assert!(h.state().interaction.drag.is_none(), "the release ends the drag");
         assert_eq!(undo_count(h.state_mut()), before + 1, "and the move is one undo step");
     }
 
@@ -605,25 +655,40 @@ mod tests {
     #[test]
     fn a_box_dragged_with_the_pointer_from_empty_stage_selects_what_it_covers() {
         let (app, _log) = setup();
-        let mut h =
-            egui_kittest::Harness::builder().with_size(egui::vec2(1500.0, 900.0)).build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1500.0, 900.0))
+            .build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
         h.run();
-        let (rect, size) = h.state().last_stage.expect("the stage was drawn");
-        let at =
-            |x: f64, y: f64| egui::pos2(rect.min.x + x as f32 / size.w as f32 * rect.width(), rect.min.y + y as f32 / size.h as f32 * rect.height());
+        let (rect, size) = h.state().interaction.last_stage.expect("the stage was drawn");
+        let at = |x: f64, y: f64| {
+            egui::pos2(
+                rect.min.x + x as f32 / size.w as f32 * rect.width(),
+                rect.min.y + y as f32 / size.h as f32 * rect.height(),
+            )
+        };
         let (from, to) = (at(1590.0, 890.0), at(10.0, 10.0));
         h.event(egui::Event::PointerMoved(from));
         h.step();
-        h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
         h.step();
         for i in 1..=6 {
             h.event(egui::Event::PointerMoved(from + (to - from) * (i as f32 / 6.0)));
             h.step();
         }
-        h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
         h.step();
         h.step();
-        assert!(h.state().drag.is_none());
+        assert!(h.state().interaction.drag.is_none());
         assert!(h.state().session.active().unwrap().selection.targets.len() > 1);
     }
 }

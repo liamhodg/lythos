@@ -42,6 +42,16 @@ fn leaving_camera_mode_gives_the_page_its_own_camera_back() {
 }
 
 #[test]
+fn framing_and_label_placement_use_the_edited_groups_before_the_stage_replies() {
+    let (mut app, log) = slide_7_app();
+    app.run("shot.set", json!({"set": {"show": ["st"]}})).unwrap();
+    app.frame_subject();
+    assert_eq!(sent_ops(&log, "cam.frame")[0]["show"], json!(["st"]));
+    app.menu_action(&egui::Context::default(), "insert.label");
+    assert_eq!(app.scene.new_label.as_deref(), Some("st"));
+}
+
+#[test]
 fn new_3d_label_places_where_the_page_says_the_click_landed() {
     let (mut app, _log) = slide_7_app();
     app.scene.new_label = Some("st".into());
@@ -61,7 +71,9 @@ fn the_scene_tab_and_its_pane_draw_without_accessibility_problems() {
     let (mut app, _log) = slide_7_app();
     app.ui.tab = "Scene";
     app.ui.pane_hidden = false;
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1500.0, 900.0)).build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1500.0, 900.0))
+        .build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
     h.run();
     h.get_by_label("Orbit");
     h.get_by_label("Frame subject");
@@ -82,20 +94,29 @@ fn the_palette_writes_variables_and_resets_them() {
 #[test]
 fn text_drawn_by_the_page_in_a_plot_is_editable_from_the_inset() {
     let (mut app, log) = slide_7_app();
-    say(&log, 1, json!({"op": "strings", "shot": 0, "list": ["final density, n = 64K", "empirical histogram", "10⁻²"]}));
+    say(
+        &log,
+        1,
+        json!({"op": "strings", "shot": 0, "list": ["final density, n = 64K", "empirical histogram", "10⁻²"]}),
+    );
     app.logic(&egui::Context::default());
     assert_eq!(app.session.active().unwrap().live.strings.len(), 3);
     app.run("select.set", json!({ "targets": [{ "kind": "inset" }] })).expect("select inset");
     assert!(lythos_ui::scene::pane_wanted(&app), "selecting the plot opens its pane");
     app.ui.pane_hidden = false;
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1500.0, 900.0)).build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1500.0, 900.0))
+        .build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
     h.run();
     h.get_by_label("Format Plot");
     h.get_by_label("final density, n = 64K");
     h.get_by_label("empirical histogram");
     let app = h.state_mut();
     app.run("label.text", json!({ "text": "empirical histogram", "value": "measured" }));
-    assert_eq!(app.session.active().unwrap().text().unwrap().labels.get("empirical histogram").map(String::as_str), Some("measured"));
+    assert_eq!(
+        app.session.active().unwrap().text().unwrap().labels.get("empirical histogram").map(String::as_str),
+        Some("measured")
+    );
 }
 
 #[test]
@@ -138,8 +159,14 @@ fn the_code_panel_find_and_replace_rows_are_one_line_high_and_leave_the_editor_i
     for (what, r) in [("Find", find), ("Replace", replace), ("Replace all", all)] {
         assert!(r.height() < 40.0, "{what} is {} high", r.height());
     }
-    assert!(replace.min.y > find.max.y - 1.0 && replace.min.y - find.min.y < 60.0, "the rows stack closely: {find:?} {replace:?}");
-    assert!(case.min.y > replace.min.y && case.min.y - replace.min.y < 60.0, "Match case follows the rows: {replace:?} {case:?}");
+    assert!(
+        replace.min.y > find.max.y - 1.0 && replace.min.y - find.min.y < 60.0,
+        "the rows stack closely: {find:?} {replace:?}"
+    );
+    assert!(
+        case.min.y > replace.min.y && case.min.y - replace.min.y < 60.0,
+        "Match case follows the rows: {replace:?} {case:?}"
+    );
     assert!(editor.min.y > case.max.y - 1.0, "the editor sits below the rows");
     assert!(editor.min.y < 400.0 && editor.height() > 300.0, "the editor has room: {editor:?}");
 }
@@ -206,15 +233,29 @@ fn shift_enter_adds_a_line_to_the_chat_message_and_enter_alone_does_not() {
     h.run();
     h.event(egui::Event::Text("one".into()));
     h.run();
-    h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT });
+    h.event(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    });
     h.run();
     h.event(egui::Event::Text("two".into()));
     h.run();
     assert_eq!(h.state().chat.input, "one\ntwo");
-    let top = |h: &egui_kittest::Harness<'_, lythos_ui::LythosApp>| h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect().min.y;
+    let top = |h: &egui_kittest::Harness<'_, lythos_ui::LythosApp>| {
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect().min.y
+    };
     let (short, send_y) = (top(&h), h.get_by_label("Send").rect().min.y);
     for _ in 0..3 {
-        h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT });
+        h.event(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        });
         h.run();
     }
     assert!(top(&h) < short - 20.0, "the box grows upward with its lines");
@@ -281,7 +322,11 @@ fn panels_do_not_make_frames_slow() {
             Box::new(|a: &mut LythosApp| {
                 a.ui.chat_open = true;
                 a.chat.log = (0..400)
-                    .map(|i| lythos_ui::ChatLine::Assistant(format!("Line {i}: Updated the marker size in scenes/example.js and checked the slide.")))
+                    .map(|i| {
+                        lythos_ui::ChatLine::Assistant(format!(
+                            "Line {i}: Updated the marker size in scenes/example.js and checked the slide."
+                        ))
+                    })
                     .collect();
             }),
         ),
@@ -303,14 +348,20 @@ fn everyday_edits_do_not_stall_the_interface() {
     let mut h = super::harness(super::app_with_deck());
     h.run();
     let mut rows: Vec<(String, f64)> = Vec::new();
-    let mut timed = |h: &mut egui_kittest::Harness<'static, LythosApp>, what: &str, id: &str, p: serde_json::Value| {
-        let t = std::time::Instant::now();
-        h.state_mut().run(id, p);
-        h.step();
-        rows.push((what.to_owned(), t.elapsed().as_secs_f64() * 1000.0));
-    };
+    let mut timed =
+        |h: &mut egui_kittest::Harness<'static, LythosApp>, what: &str, id: &str, p: serde_json::Value| {
+            let t = std::time::Instant::now();
+            h.state_mut().run(id, p);
+            h.step();
+            rows.push((what.to_owned(), t.elapsed().as_secs_f64() * 1000.0));
+        };
     for i in 0..40 {
-        timed(&mut h, "type", "block.text", json!({ "target": { "slide": 6, "block": 1 }, "html": format!("Typing {i}") }));
+        timed(
+            &mut h,
+            "type",
+            "block.text",
+            json!({ "target": { "slide": 6, "block": 1 }, "html": format!("Typing {i}") }),
+        );
     }
     for i in 0..10 {
         timed(&mut h, "hide", "shot.hide", json!({ "key": "wall" }));
@@ -322,12 +373,24 @@ fn everyday_edits_do_not_stall_the_interface() {
         timed(&mut h, "undo", "edit.undo", json!({}));
     }
     rows.sort_by(|a, b| b.1.total_cmp(&a.1));
-    assert!(rows[0].1 < if cfg!(debug_assertions) { 600.0 } else { 60.0 }, "an everyday edit plus its frame took {:.0} ms", rows[0].1);
+    assert!(
+        rows[0].1 < if cfg!(debug_assertions) { 600.0 } else { 60.0 },
+        "an everyday edit plus its frame took {:.0} ms",
+        rows[0].1
+    );
 }
 
 #[test]
 fn any_window_size_with_every_panel_open_draws_without_panicking_or_crawling() {
-    let sizes = [(60.0, 60.0), (320.0, 240.0), (640.0, 480.0), (900.0, 300.0), (1400.0, 900.0), (2560.0, 1440.0), (5000.0, 3000.0)];
+    let sizes = [
+        (60.0, 60.0),
+        (320.0, 240.0),
+        (640.0, 480.0),
+        (900.0, 300.0),
+        (1400.0, 900.0),
+        (2560.0, 1440.0),
+        (5000.0, 3000.0),
+    ];
     for tab in ["Home", "Insert", "Design", "Scene", "Slide Show", "View"] {
         let mut app = super::app_with_deck();
         app.ui.tab = tab;
@@ -346,7 +409,10 @@ fn any_window_size_with_every_panel_open_draws_without_panicking_or_crawling() {
                 h.step();
             }
             let ms = t.elapsed().as_secs_f64() * 250.0;
-            assert!(ms < if cfg!(debug_assertions) { 800.0 } else { 120.0 }, "{tab} at {w}x{hgt}: {ms:.0} ms per frame");
+            assert!(
+                ms < if cfg!(debug_assertions) { 800.0 } else { 120.0 },
+                "{tab} at {w}x{hgt}: {ms:.0} ms per frame"
+            );
         }
     }
 }
@@ -407,7 +473,9 @@ fn clicking_every_button_on_every_tab_never_panics_or_stalls() {
             clicks += 1;
             match r {
                 Err(_) => problems.push(format!("{tab} › {name}: panicked")),
-                Ok(d) if d.as_millis() > if cfg!(debug_assertions) { 1500 } else { 250 } => problems.push(format!("{tab} › {name}: took {d:?}")),
+                Ok(d) if d.as_millis() > if cfg!(debug_assertions) { 1500 } else { 250 } => {
+                    problems.push(format!("{tab} › {name}: took {d:?}"))
+                }
                 Ok(_) => {}
             }
             h.key_press(egui::Key::Escape);
@@ -432,7 +500,9 @@ fn on_key_and_at_once_are_stored_per_shot_and_the_control_shows_what_is_stored()
     let (mut app, _log) = slide_7_app();
     app.ui.tab = "Scene";
     app.ui.pane_hidden = false;
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1500.0, 900.0)).build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1500.0, 900.0))
+        .build_ui_state(|ui, app: &mut LythosApp| app.ui(ui, None), app);
     h.run();
     assert_eq!(starts_of(h.state()), None);
     h.get_by_label("At once").click();

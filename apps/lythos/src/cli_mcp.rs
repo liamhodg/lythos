@@ -8,10 +8,11 @@ const PROTOCOL: &str = "2024-11-05";
 pub fn tools() -> Vec<Value> {
     command_specs()
         .iter()
+        .filter(|c| !c.requires_stage())
         .map(|c| {
             json!({
                 "name": c.id,
-                "description": format!("{} ({}). Parameters: {}", c.label, c.menu.join(" > "), c.params),
+                "description": format!("{} ({}). Parameters: {}", c.label, c.menu.join(" > "), c.params_summary()),
                 "inputSchema": c.input_schema(),
             })
         })
@@ -41,7 +42,7 @@ pub fn handle(session: &mut Session, req: &Value) -> Option<Value> {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            if lythos_engine::find_command(name).is_none() {
+            if lythos_engine::find_command(name).is_none_or(|c| c.requires_stage()) {
                 return Some(error(&id, -32602, &format!("no tool named {name}")));
             }
             match session.execute(name, &args) {
@@ -49,7 +50,10 @@ pub fn handle(session: &mut Session, req: &Value) -> Option<Value> {
                     &id,
                     json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() }], "isError": false }),
                 ),
-                Err(e) => reply(&id, json!({ "content": [{ "type": "text", "text": e.to_string() }], "isError": true, "code":e.code() })),
+                Err(e) => reply(
+                    &id,
+                    json!({ "content": [{ "type": "text", "text": e.to_string() }], "isError": true, "code":e.code() }),
+                ),
             }
         }
         _ => error(&id, -32601, &format!("method not found: {method}")),
@@ -85,14 +89,26 @@ mod tests {
     }
 
     #[test]
-    fn the_server_lists_every_command_as_a_tool() {
+    fn stdio_exposes_only_tools_that_can_run_without_a_page() {
         let mut s = Session::new();
         let init = call(&mut s, "initialize", json!({}));
         assert_eq!(init["result"]["serverInfo"]["name"], "lythos");
         let list = call(&mut s, "tools/list", json!({}));
-        let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        assert_eq!(names.len(), command_specs().len());
-        for id in ["file.open", "block.tex", "camera.edit", "shot.new", "export.html", "insert.equation"] {
+        let names: Vec<&str> =
+            list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        for id in [
+            "shot.new",
+            "shot.duplicate",
+            "shot.move",
+            "label.add",
+            "inspect.shot",
+            "nav.next",
+            "scene.remove_object",
+        ] {
+            assert!(!names.contains(&id), "{id}");
+            assert_eq!(call(&mut s, "tools/call", json!({"name": id}))["error"]["code"], -32602);
+        }
+        for id in ["file.open", "block.tex", "camera.edit", "shot.set", "export.html", "insert.equation"] {
             assert!(names.contains(&id), "{id}");
         }
         assert!(handle(&mut s, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
@@ -104,10 +120,17 @@ mod tests {
         let path = format!("{}/../../fixtures/free-decompression-v3.lys", env!("CARGO_MANIFEST_DIR"));
         let r = call(&mut s, "tools/call", json!({ "name": "file.open", "arguments": { "path": path } }));
         assert_eq!(r["result"]["isError"], false);
-        let r =
-            call(&mut s, "tools/call", json!({ "name": "block.text", "arguments": { "target": { "slide": 6, "block": 1 }, "html": "Reworded" } }));
+        let r = call(
+            &mut s,
+            "tools/call",
+            json!({ "name": "block.text", "arguments": { "target": { "slide": 6, "block": 1 }, "html": "Reworded" } }),
+        );
         assert_eq!(r["result"]["isError"], false);
-        let r = call(&mut s, "tools/call", json!({ "name": "block.text", "arguments": { "target": { "slide": 600, "block": 1 }, "html": "x" } }));
+        let r = call(
+            &mut s,
+            "tools/call",
+            json!({ "name": "block.text", "arguments": { "target": { "slide": 600, "block": 1 }, "html": "x" } }),
+        );
         assert_eq!(r["result"]["isError"], true);
         assert_eq!(call(&mut s, "tools/call", json!({ "name": "nope" }))["error"]["code"], -32602);
         assert_eq!(call(&mut s, "bogus", json!({}))["error"]["code"], -32601);
@@ -124,13 +147,14 @@ mod tests {
         let ctx = typed.doc().unwrap().context();
         let html = "<div>A</div><div>B</div>";
         let op = lythos_engine::cmd::block::SetBlockText::at(0, 0, html.into());
-        typed.execute_typed(ctx, lythos_engine::Command::SetBlockText(op)).unwrap();
-        let response = call(&mut s, "tools/call", json!({"name":"block.text","arguments":{"slide":0,"block":0,"html":html}}));
+        typed.execute_typed(ctx, op).unwrap();
+        let response =
+            call(&mut s, "tools/call", json!({"name":"block.text","arguments":{"slide":0,"block":0,"html":html}}));
         assert_eq!(response["result"]["isError"], false);
         assert_eq!(typed.doc().unwrap().text(), s.doc().unwrap().text());
         assert_eq!(typed.doc().unwrap().selection, s.doc().unwrap().selection);
         assert_eq!(typed.pending_requests(), s.pending_requests());
-        assert_eq!(typed.journal.back().unwrap().id, "block.text");
+        assert_eq!(typed.doc().unwrap().history().undo.last().unwrap().label, "Edit text");
         let invalid = call(&mut s, "tools/call", json!({"name":"block.text","arguments":{"html":"x"}}));
         assert_eq!(invalid["result"]["code"], "bad_input");
         assert_eq!(s.doc().unwrap().history().undo.len(), 1);

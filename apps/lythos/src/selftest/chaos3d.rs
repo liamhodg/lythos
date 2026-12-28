@@ -34,7 +34,12 @@ fn go(app: &mut LythosApp, id: &str, p: Value) {
 
 fn chaos(app: &mut LythosApp) {
     let (n, cur, groups, shown) = match app.session.active() {
-        Some(d) => (d.live.shots.len(), d.live.cur, d.live.groups.clone(), d.live.shots.get(d.live.cur).map(|s| s.show.clone()).unwrap_or_default()),
+        Some(d) => (
+            d.live.shots.len(),
+            d.live.cur,
+            d.live.groups.clone(),
+            d.live.shots.get(d.live.cur).map(|s| s.show.clone()).unwrap_or_default(),
+        ),
         None => return,
     };
     let group = |k: usize| groups.get(k % groups.len().max(1)).cloned().unwrap_or_default();
@@ -43,9 +48,17 @@ fn chaos(app: &mut LythosApp) {
         1 => go(app, "nav.goto", json!({ "shot": rnd(n), "travel": false })),
         2 | 3 => go(app, "nav.next", json!({})),
         4 => go(app, "nav.prev", json!({})),
-        5 => go(app, "camera.edit", json!({ "op": "orbit", "dx": rnd(200) as f64 - 100.0, "dy": rnd(100) as f64 - 50.0 })),
+        5 => go(
+            app,
+            "camera.edit",
+            json!({ "op": "orbit", "dx": rnd(200) as f64 - 100.0, "dy": rnd(100) as f64 - 50.0 }),
+        ),
         6 => go(app, "camera.edit", json!({ "op": "dolly", "delta": rnd(40) as f64 - 20.0 })),
-        7 => go(app, "scene.remove_object", json!({ "name": shown.get(rnd(shown.len().max(1))).cloned().unwrap_or_else(|| group(rnd(99))) })),
+        7 => go(
+            app,
+            "scene.remove_object",
+            json!({ "name": shown.get(rnd(shown.len().max(1))).cloned().unwrap_or_else(|| group(rnd(99))) }),
+        ),
         8 => go(app, "scene.remove_object", json!({ "name": group(rnd(99)) })),
         9 => go(app, "scene.restore_object", json!({ "name": group(rnd(99)) })),
         10 => go(app, "shot.set", json!({ "set": { "show": [group(rnd(99)), group(rnd(99))] } })),
@@ -71,7 +84,11 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             run.mark = t;
             run.step = 1;
             let d = app.session.active();
-            eprintln!("[chaos3d] start: {} shots, {} groups", d.map_or(0, |d| d.live.shots.len()), d.map_or(0, |d| d.live.groups.len()));
+            eprintln!(
+                "[chaos3d] start: {} shots, {} groups",
+                d.map_or(0, |d| d.live.shots.len()),
+                d.map_or(0, |d| d.live.groups.len())
+            );
         }
         0 if t > 40.0 => {
             eprintln!("[chaos3d] the deck never became ready");
@@ -149,7 +166,14 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             if (t * 4.0) as u32 != run.frames as u32 {
                 run.frames = (t * 4.0) as u32 as u64;
                 if let Some(d) = app.session.active() {
-                    eprintln!("[chaos3d] +{:.2}s cur {} t {:.2} ready {} listed {}", t - run.mark, d.live.cur, d.live.t, d.live.ready, d.live.listed);
+                    eprintln!(
+                        "[chaos3d] +{:.2}s cur {} t {:.2} ready {} listed {}",
+                        t - run.mark,
+                        d.live.cur,
+                        d.live.t,
+                        d.live.ready,
+                        d.live.listed
+                    );
                 }
             }
         }

@@ -162,7 +162,10 @@ mod tests {
             let name = icon.name();
             assert!(names.insert(name), "duplicate name {name}");
             assert_eq!(Icon::from_name(name), Some(icon));
-            assert!(name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'), "{name} is not kebab-case");
+            assert!(
+                name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "{name} is not kebab-case"
+            );
         }
         assert_eq!(Icon::from_name("no-such-icon"), None);
     }
@@ -176,7 +179,8 @@ mod tests {
 
     #[test]
     fn triangulates_concave_polygon() {
-        let pts: Vec<Pos2> = star_pts((0.0, 0.0), 10.0, 4.0, 5, 0.0).into_iter().map(|(x, y)| pos2(x, y)).collect();
+        let pts: Vec<Pos2> =
+            star_pts((0.0, 0.0), 10.0, 4.0, 5, 0.0).into_iter().map(|(x, y)| pos2(x, y)).collect();
         assert_eq!(triangulate(&pts).len(), pts.len() - 2);
     }
 }

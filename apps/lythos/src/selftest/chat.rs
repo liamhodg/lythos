@@ -13,7 +13,10 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             if t < 6.0 {
                 return;
             }
-            let prompt = std::env::var("LYTHOS_PROMPT").ok().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+            let prompt = std::env::var("LYTHOS_PROMPT")
+                .ok()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .unwrap_or_default();
             app.chat.input = prompt;
             app.chat_send();
             run.step = 1;

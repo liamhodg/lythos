@@ -12,23 +12,7 @@ pub struct Section {
     pub rows: Vec<Row>,
 }
 
-pub fn plain_text(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for c in html.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => {
-                in_tag = false;
-                out.push(' ');
-            }
-            _ if in_tag => {}
-            _ => out.push(c),
-        }
-    }
-    let out = out.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
-}
+pub use lythos_model::html::plain_text;
 
 fn first_text(b: &lythos_model::Block) -> Option<&str> {
     match b.kind() {
@@ -77,6 +61,19 @@ pub fn sections(text: &DeckText) -> Vec<Section> {
     out
 }
 
+/// Group consecutive shots by section, including every continuation of a card.
+pub(crate) fn shot_sections(doc: &lythos_engine::DocState) -> Vec<(String, std::ops::Range<usize>)> {
+    let mut groups: Vec<(String, std::ops::Range<usize>)> = Vec::new();
+    for (i, shot) in doc.live.shots.iter().enumerate() {
+        let name = doc.slide(shot.card).and_then(naming_tag).map_or_else(|| "Untitled".into(), |(_, name)| name);
+        match groups.last_mut() {
+            Some((last, range)) if *last == name => range.end = i + 1,
+            _ => groups.push((name, i..i + 1)),
+        }
+    }
+    groups
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,11 +102,30 @@ mod tests {
         assert_eq!(s[1].rows.iter().map(|r| r.index).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(s[0].rows[0].title, "Intro");
         assert_eq!(s[3].rows[0].title, "Four");
+
+        let mut archive = lythos_archive::Archive::default();
+        archive.set("text.json", t.to_json().unwrap(), 0).unwrap();
+        let mut doc = lythos_engine::DocState::new(archive, Default::default(), None, "demo".into(), false);
+        doc.live.shots =
+            [1, 1, 2, 3, 4, 0, 99].map(|card| lythos_engine::ShotInfo { card, ..Default::default() }).into();
+        assert_eq!(
+            shot_sections(&doc),
+            [
+                ("Method".into(), 0..3),
+                ("Results".into(), 3..4),
+                ("Method".into(), 4..5),
+                ("Untitled".into(), 5..7)
+            ]
+        );
     }
 
     #[test]
     fn long_and_empty_titles_are_handled() {
-        let t = DeckText::parse(&format!(r#"{{"slides":[{{"blocks":[{{"title":"{}"}}]}},{{"blocks":[]}}]}}"#, "x".repeat(200))).unwrap();
+        let t = DeckText::parse(&format!(
+            r#"{{"slides":[{{"blocks":[{{"title":"{}"}}]}},{{"blocks":[]}}]}}"#,
+            "x".repeat(200)
+        ))
+        .unwrap();
         let s = sections(&t);
         assert_eq!(s[0].rows[0].title.chars().count(), 80);
         assert_eq!(s[0].rows[1].title, "(empty card)");
@@ -117,7 +133,8 @@ mod tests {
 
     #[test]
     fn a_blank_tag_does_not_hide_the_one_below_it() {
-        let t = DeckText::parse(r#"{"slides":[{"blocks":[{"tag":" "},{"tag":"Method"},{"title":"One"}]}]}"#).expect("parse");
+        let t = DeckText::parse(r#"{"slides":[{"blocks":[{"tag":" "},{"tag":"Method"},{"title":"One"}]}]}"#)
+            .expect("parse");
         assert_eq!(sections(&t)[0].name, "Method");
         assert_eq!(naming_tag(&t.slides[0]).map(|n| n.0), Some(1));
     }

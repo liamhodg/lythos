@@ -27,6 +27,26 @@ async function test(browser, dir, name) {
     if (name === 'reference') {
       assert.equal(await page.evaluate(() => window.__lys.shots.length), 31);
       assert.match((await card()).join(' '), /Free Decompression/);
+    } else if (name === 'template') {
+      assert.deepEqual(await page.evaluate(() => window.__lys.shots.map(s => s.key)), ['intro']);
+      assert.equal(await count(), '01 / 1');
+      const marker = page.locator('#labels .lbl', { hasText: 'Marker' });
+      assert.equal(await marker.evaluate(el => el.style.translate), '9px -2px');
+      assert.equal(await page.evaluate(() => window.__lys.labels.find(l => l.__added).cond()), false);
+      const link = page.locator('.card.on a');
+      assert.equal(await link.getAttribute('href'), 'https://example.org/?a=1&b=2');
+      assert.equal(await link.textContent(), 'می\u200cروم 👩\u200d🔬');
+      const sizes = await page.evaluate(async () => {
+        const refs = [getComputedStyle(document.body).backgroundImage,
+          getComputedStyle(document.documentElement).getPropertyValue('--offline-test')];
+        return Promise.all(refs.map(async ref => {
+          const image = new Image();
+          image.src = ref.match(/url\(["']?([^"')]+)/)[1];
+          await image.decode();
+          return image.naturalWidth;
+        }));
+      });
+      assert.deepEqual(sizes, [1, 1]);
     } else if (name.startsWith('rich-')) {
       const title = 'Study in ' + name.slice(5);
       assert.ok((await card())[0].includes(title));
@@ -114,7 +134,7 @@ async function test(browser, dir, name) {
   const browser = await chromium.launch({args: ['--enable-unsafe-swiftshader']});
   try {
     const rich = ['parchment','bookends','harbour','marigold','pinboard'].map(t => 'rich-' + t);
-    for (const name of [...rich,'parchment','all','first','group','speed','malformed','missing','bookends','harbour','marigold','pinboard','reference']) {
+    for (const name of [...rich,'parchment','all','first','group','speed','malformed','missing','bookends','harbour','marigold','pinboard','reference','template']) {
       await test(browser, dir, name);
     }
   } finally { await browser.close(); }

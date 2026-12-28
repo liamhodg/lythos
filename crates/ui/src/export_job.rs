@@ -67,11 +67,19 @@ pub struct ExportJob {
 
 impl ExportJob {
     fn poll_worker(&mut self) -> Result<(), String> {
-        let Phase::Encoding { since, handle } = &self.phase else { return Ok(()) };
+        let Phase::Encoding { since, handle } = &self.phase else {
+            return Ok(());
+        };
         if !handle.is_finished() {
-            return if since.elapsed() > Duration::from_secs(120) { Err("Encoding timed out".into()) } else { Ok(()) };
+            return if since.elapsed() > Duration::from_secs(120) {
+                Err("Encoding timed out".into())
+            } else {
+                Ok(())
+            };
         }
-        let Phase::Encoding { handle, .. } = std::mem::replace(&mut self.phase, Phase::Ready) else { return Ok(()) };
+        let Phase::Encoding { handle, .. } = std::mem::replace(&mut self.phase, Phase::Ready) else {
+            return Ok(());
+        };
         let shot = self.shots[self.completed].shot + 1;
         let encoded = handle
             .join()
@@ -102,18 +110,23 @@ impl ExportJob {
             .name("lythos-export".into())
             .spawn(move || {
                 if let Some(stage) = stage {
-                    let file = std::fs::File::create_new(stage.path().join(plan.shot.to_string())).map_err(|e| e.to_string())?;
-                    let mut enc = png::Encoder::new(file, w, h);
-                    enc.set_color(png::ColorType::Rgb);
-                    enc.set_depth(png::BitDepth::Eight);
-                    let mut writer = enc.write_header().map_err(|e| e.to_string())?;
-                    writer.write_image_data(&rgb).map_err(|e| e.to_string())?;
-                    writer.finish().map_err(|e| e.to_string())?;
+                    let file = std::fs::File::create_new(stage.path().join(plan.shot.to_string()))
+                        .map_err(|e| e.to_string())?;
+                    crate::picture::write_png(file, w, h, png::ColorType::Rgb, &rgb).map_err(|e| e.to_string())?;
                     Ok(None)
                 } else {
-                    let runs =
-                        runs.into_iter().map(|r| pdf::Run { text: r.text, x: r.x * scale, y: r.y * scale, w: r.w * scale, h: r.h * scale }).collect();
-                    pdf::encode(&pdf::Page { width: w, height: h, rgb, runs, title: plan.title }, quality).map(Some)
+                    let runs = runs
+                        .into_iter()
+                        .map(|r| pdf::Run {
+                            text: r.text,
+                            x: r.x * scale,
+                            y: r.y * scale,
+                            w: r.w * scale,
+                            h: r.h * scale,
+                        })
+                        .collect();
+                    pdf::encode(&pdf::Page { width: w, height: h, rgb, runs, title: plan.title }, quality)
+                        .map(Some)
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -121,14 +134,15 @@ impl ExportJob {
         Ok(())
     }
 
-    fn publish(&mut self) -> Result<(), String> {
+    fn publish(&mut self, session: &lythos_engine::Session) -> Result<(), String> {
         if self.completed != self.shots.len() || self.completed == 0 {
             return Err("Incomplete export".into());
         }
         if let Some(stage) = self.staging.take() {
             let stage = Arc::try_unwrap(stage).map_err(|_| "PNG worker is still active")?;
-            publish_pngs(stage, &self.dest, &self.shots)
+            publish_pngs(session, stage, &self.dest, &self.shots)
         } else {
+            session.check_export_destination(&self.dest.to_string_lossy()).map_err(|e| e.to_string())?;
             let bytes = pdf::assemble(&self.pages, &options(&self.opts))?;
             log::debug!("export: {} compressed bytes, {} PDF bytes", self.encoded_bytes, bytes.len());
             lythos_engine::io::write_file(&self.dest.to_string_lossy(), &bytes)
@@ -149,7 +163,9 @@ impl LythosApp {
         let kind = self.ui.export.kind;
         let name = self.session.active().map_or_else(|| "deck".to_owned(), |d| d.title());
         let suggested = if kind == 0 { format!("{name}.pdf") } else { format!("{name}.png") };
-        let Some(pick) = self.services.pick_save.as_mut() else { return };
+        let Some(pick) = self.services.pick_save.as_mut() else {
+            return;
+        };
         if let Some(path) = pick(&suggested) {
             self.start_export_to(path);
         }
@@ -164,42 +180,32 @@ impl LythosApp {
         if !self.commit_drafts() {
             return;
         }
-        if let Err(e) = self.session.synced_doc() {
-            self.toast = Some(crate::toast::Toast::error(format!("Cannot export: {e}")));
-            return;
-        }
-        let Some(d) = self.session.active() else { return };
-        let o = self.ui.export.clone();
-        let cards: Vec<usize> = d.live.shots.iter().map(|s| s.card).collect();
-        let shown: Vec<usize> = (0..cards.len()).filter(|i| !crate::export_job::shot_hidden(d, *i)).collect();
-        let shots: Vec<usize> = match o.range {
-            2 if d.live.cur < cards.len() => vec![d.live.cur],
-            2 => vec![],
-            1 => {
-                let mut last = None;
-                shown
-                    .iter()
-                    .copied()
-                    .filter(|i| {
-                        let first = last != Some(cards[*i]);
-                        last = Some(cards[*i]);
-                        first
-                    })
-                    .collect()
+        let d = match self.session.synced_doc() {
+            Ok(d) => d,
+            Err(e) => {
+                self.toast = Some(crate::toast::Toast::error(format!("Cannot export: {e}")));
+                return;
             }
-            _ => shown,
         };
+        let o = self.ui.export.clone();
+        let shots = plan_shots(d, &o);
         if shots.is_empty() {
             self.toast = Some(crate::toast::Toast::error("Every slide is hidden, so there is nothing to export."));
             return;
         }
-        let shots = shots
-            .into_iter()
-            .map(|shot| ShotPlan { shot, moment: moment(d, shot, o.moment), held: shot_held(d, shot), title: card_title(d, shot) })
-            .collect();
+        let own = crate::app::stage_size(d);
+        let (res_w, _) = crate::backstage::resolution(o.resolution);
+        let scale = f64::from(res_w) / f64::from(own.w.max(1));
+        let size = StageSize { w: own.w, h: own.h, scale: scale as f32 };
+        let (uid, archive) = (d.uid, d.archive().clone());
+        let expected = d.live.shots.iter().map(|s| (s.key.clone(), s.card)).collect();
         let staging = if o.kind == 0 {
             None
         } else {
+            if let Some(e) = shots.iter().find_map(|p| png_path(&self.session, &dest, p.shot).err()) {
+                self.toast = Some(crate::toast::Toast::error(e));
+                return;
+            }
             match tempfile::Builder::new().prefix(".lythos-export-").tempdir_in(parent_dir(&dest)) {
                 Ok(dir) => Some(Arc::new(dir)),
                 Err(e) => {
@@ -208,12 +214,7 @@ impl LythosApp {
                 }
             }
         };
-        let own = crate::app::stage_size(d);
-        let (res_w, _) = crate::backstage::resolution(o.resolution);
-        let scale = f64::from(res_w) / f64::from(own.w.max(1));
-        let size = StageSize { w: own.w, h: own.h, scale: scale as f32 };
-        let (uid, archive) = (d.uid, d.archive().clone());
-        let page = match self.stage.open(uid, &archive, PageRole::Export, size) {
+        let page = match self.renderer.host.open(uid, &archive, PageRole::Export, size) {
             Ok(p) => p,
             Err(e) => {
                 self.toast = Some(crate::toast::Toast::error(format!("The export page could not start: {e}")));
@@ -222,9 +223,8 @@ impl LythosApp {
         };
         self.export = Some(ExportJob {
             page,
-            phase: Phase::Loading { expected: d.live.shots.iter().map(|s| (s.key.clone(), s.card)).collect() },
+            phase: Phase::Loading { expected },
             dest,
-
             opts: o,
             shots,
             pages: Vec::new(),
@@ -240,30 +240,48 @@ impl LythosApp {
     }
 
     pub(crate) fn export_ready(&mut self, page: PageId, shots: &[ShotInfo]) {
-        let Some(j) = self.export.as_mut().filter(|j| j.page == page) else { return };
+        let Some(j) = self.export.as_mut().filter(|j| j.page == page) else {
+            return;
+        };
         let Phase::Loading { expected } = &j.phase else { return };
         // Validate the full order, including hidden and shared cards. A missing shot
         // would otherwise let the player clamp a settle request to a different frame.
         if !expected.iter().map(|(key, card)| (key, *card)).eq(shots.iter().map(|s| (&s.key, s.card))) {
-            self.stop_export("Export failed. The page loaded a different shot list. Reload the deck and try again.".into());
+            self.stop_export(
+                "Export failed. The page loaded a different shot list. Reload the deck and try again.".into(),
+            );
             return;
         }
         j.phase = Phase::Ready;
         let controls = j.opts.deck_controls;
-        self.stage.send(page, &StageCommand::DeckUi { controls, progress: controls, click: true, show: None });
+        self.renderer
+            .host
+            .send(page, &StageCommand::DeckUi { controls, progress: controls, click: true, show: None });
     }
 
     pub(crate) fn export_settled(&mut self, page: PageId, id: u64, texts: Vec<TextRun>) {
-        let Some(j) = self.export.as_mut().filter(|j| j.page == page) else { return };
-        let Phase::Settling { id: want, shot, .. } = &j.phase else { return };
+        let Some(j) = self.export.as_mut().filter(|j| j.page == page) else {
+            return;
+        };
+        let Phase::Settling { id: want, shot, .. } = &j.phase else {
+            return;
+        };
         if *want != id {
             return;
         }
         let shot = *shot;
         let mut generation = 0;
-        self.stage.with_frame(page, &mut |f| generation = f.generation);
+        self.renderer.host.with_frame(page, &mut |f| generation = f.generation);
         let held = j.shots[j.completed].held;
-        j.phase = Phase::Capturing { id, shot, min_generation: generation.saturating_add(2), runs: texts, since: Instant::now(), held, last: None };
+        j.phase = Phase::Capturing {
+            id,
+            shot,
+            min_generation: generation.saturating_add(2),
+            runs: texts,
+            since: Instant::now(),
+            held,
+            last: None,
+        };
     }
 
     pub fn cancel_export(&mut self) {
@@ -278,7 +296,7 @@ impl LythosApp {
 
     fn stop_export(&mut self, why: String) {
         if let Some(job) = self.export.take() {
-            self.stage.close(job.page);
+            self.renderer.host.close(job.page);
             self.export_note = Some(why.clone());
             self.toast = Some(crate::toast::Toast::error(why));
         }
@@ -302,18 +320,22 @@ impl LythosApp {
         }
         let page = job.page;
         match &job.phase {
-            Phase::Settling { since, shot, .. } | Phase::Capturing { since, shot, .. } if since.elapsed() > SETTLE_TIMEOUT => {
+            Phase::Settling { since, shot, .. } | Phase::Capturing { since, shot, .. }
+                if since.elapsed() > SETTLE_TIMEOUT =>
+            {
                 let why = format!("Export failed. Shot {} did not deliver a fresh frame in time.", shot + 1);
                 self.stop_export(why);
                 return;
             }
             Phase::Capturing { id, shot, min_generation, runs, since, held, last } => {
-                let (id, shot, min, runs, since, held, last) = (*id, *shot, *min_generation, runs.clone(), *since, *held, *last);
+                let (id, shot, min, runs, since, held, last) =
+                    (*id, *shot, *min_generation, runs.clone(), *since, *held, *last);
                 let mut grabbed = None;
                 let mut seen = None;
-                let delay = std::env::var("LYTHOS_EXPORT_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                let delay =
+                    std::env::var("LYTHOS_EXPORT_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
                 let waited = since.elapsed();
-                self.stage.with_frame(page, &mut |f| {
+                self.renderer.host.with_frame(page, &mut |f| {
                     if f.generation >= min
                         && waited >= Duration::from_millis(delay)
                         && shows_mark(f.bgra, f.w, id)
@@ -347,7 +369,10 @@ impl LythosApp {
                     }
                 }
                 if let (Some((w, h, rgb)), Some(job)) = (grabbed, self.export.as_mut()) {
-                    log::debug!("export: shot {shot} captured {:.2} s into the export", job.started.elapsed().as_secs_f32());
+                    log::debug!(
+                        "export: shot {shot} captured {:.2} s into the export",
+                        job.started.elapsed().as_secs_f32()
+                    );
                     job.phase = Phase::Ready;
                     if let Err(e) = job.encode(w, h, rgb, runs) {
                         self.stop_export(format!("Could not encode shot {}: {e}", shot + 1));
@@ -361,7 +386,7 @@ impl LythosApp {
         if matches!(job.phase, Phase::Ready) {
             if let Some(plan) = job.shots.get(job.completed) {
                 let id = job.completed as u64 + 1;
-                self.stage.send(page, &StageCommand::Settle { id, shot: plan.shot, t: plan.moment });
+                self.renderer.host.send(page, &StageCommand::Settle { id, shot: plan.shot, t: plan.moment });
                 job.phase = Phase::Settling { id, shot: plan.shot, since: Instant::now() };
             } else {
                 self.finish_export();
@@ -371,32 +396,29 @@ impl LythosApp {
 
     fn finish_export(&mut self) {
         let Some(mut job) = self.export.take() else { return };
-        self.stage.close(job.page);
-        let result = job.publish();
+        self.renderer.host.close(job.page);
+        let result = job.publish(&self.session);
         let took = job.started.elapsed().as_secs_f32();
         log::debug!("export: total {took:.1} s, peak {} owned RGB bytes", job.peak_rgb);
         let failed = result.is_err();
         let status = match result {
             Ok(()) => {
-                format!("Wrote {} {} to {} in {took:.1} s.", job.completed, if job.opts.kind == 0 { "pages" } else { "images" }, job.dest.display())
+                format!(
+                    "Wrote {} {} to {} in {took:.1} s.",
+                    job.completed,
+                    if job.opts.kind == 0 { "pages" } else { "images" },
+                    job.dest.display()
+                )
             }
             Err(e) => format!("The export failed: {e}"),
         };
-        self.toast = Some(if failed { crate::toast::Toast::error(status.clone()) } else { crate::toast::Toast::info(status.clone()) });
+        self.toast = Some(if failed {
+            crate::toast::Toast::error(status.clone())
+        } else {
+            crate::toast::Toast::info(status.clone())
+        });
         self.export_note = Some(status);
     }
-}
-
-pub(crate) fn shot_hidden(d: &lythos_engine::DocState, shot: usize) -> bool {
-    let Some(key) = d.live.shots.get(shot).map(|s| &s.key) else { return false };
-    d.stage().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(key)).and_then(|o| o.hidden).unwrap_or(false)
-}
-
-/// The shot to start from: `from` itself, else the next one that is not hidden, else the nearest
-/// before it.
-pub(crate) fn nearest_visible(d: &lythos_engine::DocState, from: usize) -> usize {
-    let n = d.live.shots.len();
-    (from..n).chain((0..from.min(n)).rev()).find(|i| !shot_hidden(d, *i)).unwrap_or(from)
 }
 
 const STABLE: Duration = Duration::from_millis(150);
@@ -422,7 +444,11 @@ fn wipe_mark(rgb: &mut [u8], w: u32, id: u64) {
     let w = w as usize;
     let at = |x: usize, y: usize| (y * w + x) * 3;
     let is = |rgb: &[u8], x: usize, y: usize| {
-        rgb.get(at(x, y) + 2).is_some() && x < w && near(rgb[at(x, y)], c[0]) && near(rgb[at(x, y) + 1], c[1]) && near(rgb[at(x, y) + 2], c[2])
+        rgb.get(at(x, y) + 2).is_some()
+            && x < w
+            && near(rgb[at(x, y)], c[0])
+            && near(rgb[at(x, y) + 1], c[1])
+            && near(rgb[at(x, y) + 2], c[2])
     };
     if !is(rgb, 1, 1) {
         return;
@@ -452,46 +478,44 @@ fn frame_hash(bgra: &[u8]) -> u64 {
     h
 }
 
-fn shot_held(d: &lythos_engine::DocState, shot: usize) -> bool {
-    let key = d.live.shots.get(shot).map(|s| s.key.clone()).unwrap_or_default();
-    let ov = d.stage().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(&key));
-    match ov.and_then(|o| o.t_max) {
-        Some(m) => m.is_some(),
-        None => d.live.shots.get(shot).is_some_and(|s| s.t_max.is_some()),
-    }
-}
-
-fn moment(d: &lythos_engine::DocState, shot: usize, mode: usize) -> f64 {
-    let key = d.live.shots.get(shot).map(|s| s.key.clone()).unwrap_or_default();
-    let ov = d.stage().and_then(|s| s.shots.as_ref()).and_then(|m| m.get(&key));
-    let poster = ov.and_then(|o| o.poster).or_else(|| d.live.shots.get(shot).map(|s| s.poster)).unwrap_or(7.0);
-    match mode {
-        1 => ov.and_then(|o| o.t_max).unwrap_or_else(|| d.live.shots.get(shot).and_then(|s| s.t_max)).unwrap_or(poster.max(12.0)),
-        2 => 5.0,
-        _ => poster,
-    }
-}
-
-fn card_title(d: &lythos_engine::DocState, shot: usize) -> Option<String> {
-    let card = d.live.shots.get(shot)?.card;
-    let slide = d.slide(card)?;
-    let raw = slide.blocks.iter().find_map(|b| b.title.clone().or_else(|| b.tag.clone()).filter(|t| !crate::cards::plain_text(t).is_empty()))?;
-    let mut out = String::new();
-    let mut in_tag = false;
-    for c in raw.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
+fn plan_shots(d: &lythos_engine::DocState, options: &crate::backstage::ExportOpts) -> Vec<ShotPlan> {
+    let mut plans = Vec::new();
+    let mut last_card = None;
+    for (shot, info) in d.live.shots.iter().enumerate() {
+        if options.range == 2 {
+            if shot != d.live.cur {
+                continue;
+            }
+        } else if d.shot_hidden(&info.key) || (options.range == 1 && last_card == Some(info.card)) {
+            continue;
         }
+        last_card = Some(info.card);
+        let overrides = d.shot_override(&info.key);
+        let poster = overrides.and_then(|o| o.poster).unwrap_or(info.poster);
+        let stop = overrides.and_then(|o| o.t_max).unwrap_or(info.t_max);
+        let moment = match options.moment {
+            1 => stop.unwrap_or(poster.max(12.0)),
+            2 => 5.0,
+            _ => poster,
+        };
+        let title = d.slide(info.card).and_then(|slide| {
+            slide.blocks.iter().find_map(|b| {
+                b.title
+                    .as_deref()
+                    .or(b.tag.as_deref())
+                    .map(lythos_model::html::text_content)
+                    .filter(|s| !s.trim().is_empty())
+            })
+        });
+        plans.push(ShotPlan { shot, moment, held: stop.is_some(), title });
     }
-    Some(out.replace("&amp;", "&"))
+    plans
 }
 
 fn options(o: &crate::backstage::ExportOpts) -> pdf::Options {
     pdf::Options {
-        quality: [pdf::Quality::Jpeg(80), pdf::Quality::Jpeg(90), pdf::Quality::Jpeg(95), pdf::Quality::Lossless][o.quality.min(3)],
+        quality: [pdf::Quality::Jpeg(80), pdf::Quality::Jpeg(90), pdf::Quality::Jpeg(95), pdf::Quality::Lossless]
+            [o.quality.min(3)],
         page_size: [pdf::PageSize::Stage, pdf::PageSize::A4, pdf::PageSize::Letter][o.page_size.min(2)],
         text_layer: o.text_layer,
         bookmarks: o.bookmarks,
@@ -503,44 +527,38 @@ fn parent_dir(dest: &Path) -> &Path {
     dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
 }
 
-/// Publish only after all PNGs are complete. Existing images are moved to the
-/// same-filesystem staging directory until the entire batch has succeeded.
-fn publish_pngs(stage: tempfile::TempDir, dest: &Path, shots: &[ShotPlan]) -> Result<(), String> {
+/// The user chooses a base name. Each numbered image needs its own unused destination.
+fn png_path(session: &lythos_engine::Session, dest: &Path, shot: usize) -> Result<PathBuf, String> {
     let stem = dest.file_stem().unwrap_or_default().to_string_lossy();
-    let mut changes = Vec::new();
-    let publish = (|| -> std::io::Result<()> {
-        for plan in shots {
-            let path = parent_dir(dest).join(format!("{stem}-{:03}.png", plan.shot + 1));
-            let backup = if path.try_exists()? {
-                if !path.symlink_metadata()?.is_file() {
-                    return Err(std::io::Error::other(format!("{} is not a regular file", path.display())));
-                }
-                let old = stage.path().join(format!("original-{}", plan.shot));
-                std::fs::rename(&path, &old)?;
-                Some(old)
-            } else {
-                None
-            };
-            changes.push((path.clone(), backup));
-            std::fs::rename(stage.path().join(plan.shot.to_string()), path)?;
-        }
-        Ok(())
-    })();
-    if let Err(e) = publish {
-        let mut failed = false;
-        for (path, backup) in changes.into_iter().rev() {
-            if let Some(old) = backup {
-                failed |= std::fs::rename(old, path).is_err();
-            } else if path.exists() {
-                failed |= std::fs::remove_file(path).is_err();
-            }
-        }
-        if failed {
-            return Err(format!("{e}. Some originals could not be restored. Check {}", stage.keep().display()));
-        }
-        return Err(e.to_string());
+    let path = parent_dir(dest).join(format!("{stem}-{:03}.png", shot + 1));
+    session.check_export_destination(&path.to_string_lossy()).map_err(|e| e.to_string())?;
+    if path.exists() {
+        return Err(format!("{} already exists. Choose another name for the image set.", path.display()));
     }
-    Ok(())
+    Ok(path)
+}
+
+fn publish_pngs(
+    session: &lythos_engine::Session,
+    stage: tempfile::TempDir,
+    dest: &Path,
+    shots: &[ShotPlan],
+) -> Result<(), String> {
+    let mut published = Vec::new();
+    let result = shots.iter().try_for_each(|plan| {
+        let path = png_path(session, dest, plan.shot)?;
+        let image = tempfile::TempPath::try_from_path(stage.path().join(plan.shot.to_string()))
+            .map_err(|e| e.to_string())?;
+        image.persist_noclobber(&path).map_err(|e| format!("{}: {}", path.display(), e.error))?;
+        published.push(path);
+        Ok(())
+    });
+    if result.is_err() {
+        for file in published {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+    result
 }
 
 impl LythosApp {
@@ -573,7 +591,9 @@ impl LythosApp {
     }
 
     pub fn add_file_with_picker(&mut self) {
-        let Some(pick) = self.services.pick_open.as_mut() else { return };
+        let Some(pick) = self.services.pick_open.as_mut() else {
+            return;
+        };
         if let Some(p) = pick() {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             self.run("archive.add", json!({ "member": name, "from": p }));
@@ -590,7 +610,12 @@ mod tests {
         app.run("file.new", json!({})).unwrap();
         app.run("block.text", json!({"slide":0,"block":0,"html":"Original title"})).unwrap();
         let uid = app.session.doc().unwrap().uid;
-        app.session.stage_ready(uid, vec![lythos_engine::ShotInfo { key: "intro".into(), poster: 7.0, ..Default::default() }], 3, vec![]);
+        app.session.stage_ready(
+            uid,
+            vec![lythos_engine::ShotInfo { key: "intro".into(), poster: 7.0, ..Default::default() }],
+            3,
+            vec![],
+        );
         app.ui.export.resolution = 0;
         app.start_export_to(dest.into());
         assert!(app.export_busy());
@@ -631,7 +656,9 @@ mod tests {
         app.export_settled(page, 1, words("first"));
         app.export_settled(page, 1, words("late"));
         app.export_ready(page, &[ShotInfo { key: "intro".into(), ..Default::default() }]);
-        assert!(matches!(&app.export.as_ref().unwrap().phase, Phase::Capturing { runs,.. } if runs[0].text == "first"));
+        assert!(
+            matches!(&app.export.as_ref().unwrap().phase, Phase::Capturing { runs,.. } if runs[0].text == "first")
+        );
         app.cancel_export();
         app.export_settled(page, 1, vec![]);
         assert!(!app.export_busy());
@@ -695,9 +722,24 @@ mod tests {
             match case {
                 "load" => job.started = expired,
                 "settle" => job.phase = Phase::Settling { id: 1, shot: 0, since: expired },
-                "capture" => job.phase = Phase::Capturing { id: 1, shot: 0, min_generation: 2, runs: vec![], since: expired, held: true, last: None },
+                "capture" => {
+                    job.phase = Phase::Capturing {
+                        id: 1,
+                        shot: 0,
+                        min_generation: 2,
+                        runs: vec![],
+                        since: expired,
+                        held: true,
+                        last: None,
+                    }
+                }
                 "encoder" => job.encode(16, 9, vec![], vec![]).unwrap(),
-                "panic" => job.phase = Phase::Encoding { since: Instant::now(), handle: std::thread::spawn(|| panic!("worker fault")) },
+                "panic" => {
+                    job.phase = Phase::Encoding {
+                        since: Instant::now(),
+                        handle: std::thread::spawn(|| panic!("worker fault")),
+                    }
+                }
                 "cancel" => {
                     job.encode(16, 9, vec![0; 16 * 9 * 3], vec![]).unwrap();
                     app.cancel_export();
@@ -720,17 +762,26 @@ mod tests {
     }
 
     #[test]
-    fn failure_publishing_a_later_png_restores_earlier_destinations() {
+    fn png_export_preserves_existing_images_and_rolls_back_new_ones() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("deck.png");
         let first = dir.path().join("deck-001.png");
-        std::fs::write(&first, b"original").unwrap();
-        let stage = tempfile::tempdir_in(dir.path()).unwrap();
-        std::fs::write(stage.path().join("0"), b"new").unwrap();
+        let second = dir.path().join("deck-002.png");
         let shots = [0, 1].map(|shot| ShotPlan { shot, moment: 1., held: false, title: None });
-        assert!(publish_pngs(stage, &dest, &shots).is_err());
-        assert_eq!(std::fs::read(first).unwrap(), b"original");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        let export = || {
+            let stage = tempfile::tempdir_in(dir.path()).unwrap();
+            std::fs::write(stage.path().join("0"), b"one").unwrap();
+            std::fs::write(stage.path().join("1"), b"two").unwrap();
+            publish_pngs(&lythos_engine::Session::new(), stage, &dest, &shots)
+        };
+        std::fs::write(&second, b"original").unwrap();
+        assert!(export().is_err());
+        assert!(!first.exists());
+        assert_eq!(std::fs::read(&second).unwrap(), b"original");
+        std::fs::remove_file(&second).unwrap();
+        export().unwrap();
+        assert_eq!(std::fs::read(first).unwrap(), b"one");
+        assert_eq!(std::fs::read(second).unwrap(), b"two");
     }
 
     #[test]
@@ -741,7 +792,9 @@ mod tests {
         let job = app.export.as_mut().unwrap();
         job.phase = Phase::Ready;
         let n = std::env::var("LYTHOS_BENCH_SHOTS").unwrap_or_else(|_| "100".into()).parse::<usize>().unwrap();
-        job.shots = (0..n).map(|shot| ShotPlan { shot, moment: 1., held: false, title: Some(format!("Page {shot}")) }).collect();
+        job.shots = (0..n)
+            .map(|shot| ShotPlan { shot, moment: 1., held: false, title: Some(format!("Page {shot}")) })
+            .collect();
         let start = Instant::now();
         for i in 0..n {
             job.encode(3840, 2160, vec![i as u8; 3840 * 2160 * 3], words(&format!("Line {i}"))).unwrap();
@@ -749,7 +802,13 @@ mod tests {
         }
         assert_eq!(job.peak_rgb, 24_883_200);
         let bytes = pdf::assemble(&job.pages, &options(&job.opts)).unwrap();
-        eprintln!("{n} shots, {} RGB, {} compressed, {} final bytes in {:?}", job.peak_rgb, job.encoded_bytes, bytes.len(), start.elapsed());
+        eprintln!(
+            "{n} shots, {} RGB, {} compressed, {} final bytes in {:?}",
+            job.peak_rgb,
+            job.encoded_bytes,
+            bytes.len(),
+            start.elapsed()
+        );
         let pdf = String::from_utf8_lossy(&bytes);
         assert!(pdf.contains(&format!("/Count {n}")));
         let mut rest = pdf.as_ref();

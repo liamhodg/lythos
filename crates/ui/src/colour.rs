@@ -20,26 +20,41 @@ pub fn hex(c: [u8; 3]) -> String {
 }
 
 fn in_root(html: &str) -> Vec<(&'static str, &'static str, [u8; 3])> {
-    let Some(rules) = html.split_once(":root{").or_else(|| html.split_once(":root {")).and_then(|(_, rest)| rest.split_once('}')) else {
+    let Some(rules) = html
+        .split_once(":root{")
+        .or_else(|| html.split_once(":root {"))
+        .and_then(|(_, rest)| rest.split_once('}'))
+    else {
         return Vec::new();
     };
     PALETTE
         .iter()
         .filter_map(|&(name, label, _)| {
-            let value = rules.0.split(';').find_map(|d| d.split_once(':').filter(|(k, _)| k.trim() == name).map(|(_, v)| v))?;
+            let value = rules
+                .0
+                .split(';')
+                .find_map(|d| d.split_once(':').filter(|(k, _)| k.trim() == name).map(|(_, v)| v))?;
             Some((name, label, parse_hex(value)?))
         })
         .collect()
 }
 
 pub fn deck_colours(app: &LythosApp) -> Vec<(&'static str, &'static str, [u8; 3])> {
-    let html = app.session.active().and_then(|d| d.archive().get("index.html")).map(|e| String::from_utf8_lossy(&e.bytes).into_owned());
+    let html = app
+        .session
+        .active()
+        .and_then(|d| d.archive().get("index.html"))
+        .map(|e| String::from_utf8_lossy(&e.bytes).into_owned());
     let found = html.map(|h| in_root(&h)).unwrap_or_default();
     if found.is_empty() { PALETTE.to_vec() } else { found }
 }
 
 pub fn current(app: &LythosApp, name: &str, authored: [u8; 3]) -> [u8; 3] {
-    app.session.active().and_then(|d| d.stage()?.vars.as_ref()?.get(name)).and_then(|v| parse_hex(v)).unwrap_or(authored)
+    app.session
+        .active()
+        .and_then(|d| d.stage()?.vars.as_ref()?.get(name))
+        .and_then(|v| parse_hex(v))
+        .unwrap_or(authored)
 }
 
 pub fn shown(app: &LythosApp, value: &str) -> Option<Color32> {
@@ -54,7 +69,12 @@ fn swatch(ui: &mut Ui, fill: Color32, name: &str) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
     let edge = if resp.hovered() { ui.visuals().selection.stroke.color } else { ui.visuals().weak_text_color() };
     ui.painter().rect_filled(r, CornerRadius::same(3), fill);
-    ui.painter().rect_stroke(r, CornerRadius::same(3), Stroke::new(if resp.hovered() { 2.0 } else { 1.0 }, edge), StrokeKind::Inside);
+    ui.painter().rect_stroke(
+        r,
+        CornerRadius::same(3),
+        Stroke::new(if resp.hovered() { 2.0 } else { 1.0 }, edge),
+        StrokeKind::Inside,
+    );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     resp.on_hover_text(name).clicked()
 }
@@ -84,7 +104,9 @@ pub fn menu(app: &LythosApp, ui: &mut Ui) -> Option<String> {
     ui.separator();
     let id = egui::Id::unique("text-colour-custom");
     let dragged: Option<Color32> = ui.data(|d| d.get_temp(id));
-    let mut c = dragged.unwrap_or_else(|| app.ui.text_colour.as_deref().and_then(|v| shown(app, v)).unwrap_or(Color32::from_rgb(0x2B, 0x6C, 0xB0)));
+    let mut c = dragged.unwrap_or_else(|| {
+        app.ui.text_colour.as_deref().and_then(|v| shown(app, v)).unwrap_or(Color32::from_rgb(0x2B, 0x6C, 0xB0))
+    });
     if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
         ui.data_mut(|d| d.insert_temp(id, c));
     } else if let Some(c) = dragged

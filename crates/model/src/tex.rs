@@ -1,8 +1,5 @@
-use crate::html::{esc_attr, read_tag};
-
-fn unesc(v: &str) -> String {
-    v.replace("&nbsp;", "\u{a0}").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
-}
+use crate::html::{Tag, esc_attr, markup, read_tag, unesc};
+use std::ops::Range;
 
 pub fn display_html(tex: &str, rendered: &str) -> String {
     format!("<div class=\"lys-tex\" data-tex=\"{0}\" aria-label=\"{0}\">{1}</div>", esc_attr(tex), rendered)
@@ -12,15 +9,30 @@ pub fn inline_html(tex: &str, rendered: &str) -> String {
     format!("<span class=\"m lys-tex inline\" data-tex=\"{}\">{}</span>", esc_attr(tex), rendered)
 }
 
+/// Byte ranges of inline TeX, excluding the dollar signs. A rejected
+/// delimiter pair can still end with the opening dollar of a real formula.
+pub fn dollar_formulas(text: &str) -> impl Iterator<Item = Range<usize>> {
+    let mut open = None;
+    text.match_indices('$').filter_map(move |(end, _)| {
+        let start = open.replace(end + 1)?;
+        let tex = &text[start..end];
+        if tex.is_empty() || tex.starts_with(' ') || tex.ends_with(' ') || tex.contains('\n') {
+            return None;
+        }
+        open = None;
+        Some(start..end)
+    })
+}
+
 pub fn data_tex(html: &str) -> Option<String> {
     let t = read_tag(html.trim_start())?;
-    t.attrs.iter().find(|(k, _)| k == "data-tex").map(|(_, v)| unesc(v))
+    t.attr("data-tex").map(str::to_owned)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inline {
     /// Byte range of the whole `<span>…</span>`.
-    pub range: std::ops::Range<usize>,
+    pub range: Range<usize>,
     pub tex: String,
 }
 
@@ -33,37 +45,28 @@ pub fn inline_equations(html: &str) -> Vec<Inline> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    let mut i = 0;
-    while let Some(p) = html[i..].find('<') {
-        let at = i + p;
-        let Some(tag) = read_tag(&html[at..]) else {
-            i = at + 1;
-            continue;
-        };
-        let is_eq = !tag.closing && tag.name == "span" && tag.attrs.iter().any(|(k, v)| k == "class" && v.split_whitespace().any(|c| c == "lys-tex"));
-        if !is_eq {
-            i = at + tag.len;
-            continue;
+    let mut tags = markup(html);
+    while let Some((range, tag)) = tags.next() {
+        let Some(tag) = tag else { continue };
+        if !tag.closing && tag.name == "span" && tag.has_class("lys-tex") {
+            let end = close_of(&mut tags, "span", html.len()).end;
+            if let Some(tex) = tag.attr("data-tex") {
+                out.push(Inline { range: range.start..end, tex: tex.to_owned() });
+            }
         }
-        let tex = tag.attrs.iter().find(|(k, _)| k == "data-tex").map(|(_, v)| unesc(v));
-        let end = matching_close(html, at + tag.len);
-        if let Some(tex) = tex {
-            out.push(Inline { range: at..end, tex });
-        }
-        i = end;
     }
     out
 }
 
 pub(crate) fn matching_close(html: &str, from: usize) -> usize {
-    close_of(html, from, "span").1
+    from + close_of(&mut markup(&html[from..]), "span", html.len() - from).end
 }
 
 pub fn replace_inline(html: &str, mut f: impl FnMut(&str) -> Option<String>) -> String {
     replace_ranges(html, inline_equations(html).into_iter().filter_map(|eq| Some((eq.range, f(&eq.tex)?))))
 }
 
-fn replace_ranges(html: &str, replacements: impl Iterator<Item = (std::ops::Range<usize>, String)>) -> String {
+fn replace_ranges(html: &str, replacements: impl Iterator<Item = (Range<usize>, String)>) -> String {
     let mut out = String::with_capacity(html.len());
     let mut last = 0;
     for (range, new) in replacements {
@@ -80,66 +83,56 @@ fn replace_ranges(html: &str, replacements: impl Iterator<Item = (std::ops::Rang
 /// the div and its layout).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LegacyInline {
-    pub range: std::ops::Range<usize>,
+    pub range: Range<usize>,
     pub tex: String,
     /// Set in a `div.eq`: typeset with `\displaystyle`, still as an inline equation.
     pub display: bool,
 }
 
-fn close_of(html: &str, from: usize, name: &str) -> (usize, usize) {
+fn close_of(tags: &mut impl Iterator<Item = (Range<usize>, Option<Tag>)>, name: &str, eof: usize) -> Range<usize> {
     let mut depth = 1;
-    let mut i = from;
-    while let Some(p) = html[i..].find('<') {
-        let at = i + p;
-        match read_tag(&html[at..]) {
-            Some(t) => {
-                if t.name == name {
-                    if t.closing {
-                        depth -= 1;
-                        if depth == 0 {
-                            return (at, at + t.len);
-                        }
-                    } else {
-                        depth += 1;
-                    }
-                }
-                i = at + t.len;
+    for (range, tag) in tags {
+        let Some(tag) = tag.filter(|t| t.name == name) else { continue };
+        if tag.closing {
+            depth -= 1;
+            if depth == 0 {
+                return range;
             }
-            None => i = at + 1,
+        } else {
+            depth += 1;
         }
     }
-    (html.len(), html.len())
+    eof..eof
 }
 
 pub fn legacy_inlines(html: &str) -> Vec<LegacyInline> {
     let mut out = Vec::new();
-    let mut i = 0;
-    while let Some(p) = html[i..].find('<') {
-        let at = i + p;
-        let Some(tag) = read_tag(&html[at..]) else {
-            i = at + 1;
-            continue;
-        };
-        let has = |c: &str| tag.attrs.iter().any(|(k, v)| k == "class" && v.split_whitespace().any(|x| x == c));
-        if tag.closing || !(tag.name == "span" && has("m") && !has("lys-tex") || tag.name == "div" && has("eq")) {
-            i = at + tag.len;
+    let mut tags = markup(html);
+    while let Some((open, tag)) = tags.next() {
+        let Some(tag) = tag else { continue };
+        if tag.closing
+            || !(tag.name == "span" && tag.has_class("m") && !tag.has_class("lys-tex")
+                || tag.name == "div" && tag.has_class("eq"))
+        {
             continue;
         }
-        let start = at + tag.len;
-        let (inner_end, end) = close_of(html, start, &tag.name);
+        let close = close_of(&mut tags, &tag.name, html.len());
+        let inner = open.end..close.start;
         let display = tag.name == "div";
-        let src = &html[start..inner_end];
-        if display && html[..at].trim().is_empty() {
+        let src = &html[inner.clone()];
+        if display && html[..open.start].trim().is_empty() {
             // A whole-block equation is converted as a block, not in place.
-            i = end;
             continue;
         }
         let tex = legacy_to_tex(src);
         if !tex.is_empty() {
-            let range = if display { start..inner_end } else { at..end };
-            out.push(LegacyInline { range, tex: if display { format!("\\displaystyle {tex}") } else { tex }, display });
+            let range = if display { inner } else { open.start..close.end };
+            out.push(LegacyInline {
+                range,
+                tex: if display { format!("\\displaystyle {tex}") } else { tex },
+                display,
+            });
         }
-        i = end;
     }
     out
 }
@@ -160,46 +153,39 @@ enum Node {
 }
 
 fn parse_nodes(html: &str) -> Vec<Node> {
-    let mut stack: Vec<(String, String, Vec<Node>)> = vec![(String::new(), String::new(), Vec::new())];
-    let mut i = 0;
-    while i < html.len() {
-        if html.as_bytes()[i] == b'<'
-            && let Some(t) = read_tag(&html[i..])
-        {
-            i += t.len;
-            if t.closing {
-                if stack.len() > 1
-                    && stack.last().is_some_and(|f| f.0 == t.name)
-                    && let Some((tag, class, kids)) = stack.pop()
-                    && let Some(top) = stack.last_mut()
-                {
-                    top.2.push(Node::El { tag, class, kids });
-                }
-            } else if matches!(t.name.as_str(), "br" | "img" | "hr") {
-            } else {
-                let class = t.attrs.iter().find(|(k, _)| k == "class").map(|(_, v)| v.clone()).unwrap_or_default();
-                stack.push((t.name, class, Vec::new()));
+    let mut stack: Vec<(String, String, Vec<Node>)> = Vec::new();
+    let mut nodes = Vec::new();
+    let mut last = 0;
+    let end = (html.len()..html.len(), None);
+    for (range, tag) in markup(html).chain([end]) {
+        if range.start > last {
+            nodes.push(Node::Text(unesc(&html[last..range.start])));
+        }
+        last = range.end;
+        let Some(t) = tag else { continue };
+        if t.closing {
+            if stack.last().is_some_and(|(name, _, _)| *name == t.name)
+                && let Some((tag, class, mut parent)) = stack.pop()
+            {
+                parent.push(Node::El { tag, class, kids: nodes });
+                nodes = parent;
             }
-            continue;
-        }
-        let first = html[i..].chars().next().map_or(1, char::len_utf8);
-        let end = html[i + first..].find('<').map_or(html.len(), |p| p + i + first);
-        if let Some(top) = stack.last_mut() {
-            top.2.push(Node::Text(unesc(&html[i..end])));
-        }
-        i = end;
-    }
-    while stack.len() > 1 {
-        if let Some((tag, class, kids)) = stack.pop()
-            && let Some(top) = stack.last_mut()
-        {
-            top.2.push(Node::El { tag, class, kids });
+        } else if !matches!(t.name.as_str(), "br" | "img" | "hr") {
+            let class = t.attr("class").unwrap_or_default().to_owned();
+            stack.push((t.name, class, std::mem::take(&mut nodes)));
         }
     }
-    stack.pop().map(|f| f.2).unwrap_or_default()
+    while let Some((tag, class, mut parent)) = stack.pop() {
+        parent.push(Node::El { tag, class, kids: nodes });
+        nodes = parent;
+    }
+    nodes
 }
 
-const KNOWN_OPS: &[&str] = &["lim", "det", "log", "arg", "max", "min", "sup", "inf", "exp", "sin", "cos", "tan", "ln", "deg", "dim", "ker", "gcd"];
+const KNOWN_OPS: &[&str] = &[
+    "lim", "det", "log", "arg", "max", "min", "sup", "inf", "exp", "sin", "cos", "tan", "ln", "deg", "dim", "ker",
+    "gcd",
+];
 
 fn symbol(c: char) -> Option<&'static str> {
     Some(match c {
@@ -343,7 +329,11 @@ impl Tr {
                     push(&mut self.out, &run);
                 }
                 i = j;
-            } else if c == ',' && i > 0 && chars[i - 1].is_ascii_digit() && chars.get(i + 1).is_some_and(char::is_ascii_digit) {
+            } else if c == ','
+                && i > 0
+                && chars[i - 1].is_ascii_digit()
+                && chars.get(i + 1).is_some_and(char::is_ascii_digit)
+            {
                 // A thousands separator: "4,000" is one number, not a list with a gap.
                 self.out.push_str("{,}");
                 i += 1;
@@ -461,7 +451,7 @@ pub fn legacy_to_tex(html: &str) -> String {
 }
 
 pub fn is_legacy_equation(html: &str) -> bool {
-    read_tag(html.trim_start()).is_some_and(|t| !t.closing && t.attrs.iter().any(|(k, v)| k == "class" && v.split_whitespace().any(|c| c == "eq")))
+    read_tag(html.trim_start()).is_some_and(|t| !t.closing && t.has_class("eq"))
 }
 
 #[cfg(test)]
@@ -476,12 +466,29 @@ mod tests {
     }
 
     #[test]
+    fn markup_examples_do_not_become_editable_equations() {
+        let eq = inline_html("x", "<span>x</span>");
+        let h = format!("<!--{eq}--><script>let e = '{eq}'</script>{eq}");
+        let found = inline_equations(&h);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].range, h.len() - eq.len()..h.len());
+    }
+
+    #[test]
     fn inline_equations_are_found_and_replaced() {
-        let h = format!("x {} y {} z", inline_html("a", "<span>1</span>"), inline_html("b", "<span class=\"k\"><span>2</span></span>"));
+        let h = format!(
+            "x {} y {} z",
+            inline_html("a", "<span>1</span>"),
+            inline_html("b", "<span class=\"k\"><span>2</span></span>")
+        );
         let found = inline_equations(&h);
         assert_eq!(found.iter().map(|e| e.tex.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         let out = replace_inline(&h, |t| (t == "b").then(|| "<i>B</i>".to_string()));
-        assert!(out.starts_with("x <span class=\"m lys-tex inline\" data-tex=\"a\"><span>1</span></span> y <i>B</i> z"));
+        assert!(
+            out.starts_with(
+                "x <span class=\"m lys-tex inline\" data-tex=\"a\"><span>1</span></span> y <i>B</i> z"
+            )
+        );
         assert!(inline_equations("plain <span class=\"m\">n</span>").is_empty());
     }
 
@@ -490,7 +497,10 @@ mod tests {
         let a = "<div class=\"eq\"><span><i>m</i>(<i>z</i>) =</span><span class=\"fr\"><span>1</span><span><i>n</i></span></span><span>tr(<i>A</i> \u{2212} <i>zI</i>)<sup>\u{2212}1</sup></span></div>";
         assert_eq!(legacy_to_tex(a), "m(z) =\\frac{1}{n}\\operatorname{tr}(A - zI)^{-1}");
         let b = "<div class=\"eq\"><span><i>\u{3c1}</i>(<i>x</i>) =</span><span class=\"fr\"><span>1</span><span><i>\u{3c0}</i></span></span><span>lim<sub><i>\u{3b5}</i>\u{2192}0<sup>+</sup></sub> Im <i>m</i>(<i>x</i> + <i>i\u{3b5}</i>)</span></div>";
-        assert_eq!(legacy_to_tex(b), "\\rho(x) =\\frac{1}{\\pi}\\lim_{\\varepsilon\\to0^{+}} \\operatorname{Im} m(x + i\\varepsilon)");
+        assert_eq!(
+            legacy_to_tex(b),
+            "\\rho(x) =\\frac{1}{\\pi}\\lim_{\\varepsilon\\to0^{+}} \\operatorname{Im} m(x + i\\varepsilon)"
+        );
     }
 
     #[test]
@@ -510,6 +520,9 @@ mod tests {
         assert_eq!(legacy_to_tex(b), "P\\left(z\\right) = 0");
         assert_eq!(legacy_to_tex("<i>n</i> \u{2265} <i>n</i>\u{2080}"), "n \\ge n_{0}");
         assert_eq!(legacy_to_tex("<i>\u{3c3}</i>(<i>Wx</i>/\u{221a}<i>d</i>)"), "\\sigma(Wx/\\sqrt{d})");
-        assert!(is_legacy_equation("<div class=\"eq teq\">x</div>") && !is_legacy_equation("<div class=\"lys-tex\"></div>"));
+        assert!(
+            is_legacy_equation("<div class=\"eq teq\">x</div>")
+                && !is_legacy_equation("<div class=\"lys-tex\"></div>")
+        );
     }
 }

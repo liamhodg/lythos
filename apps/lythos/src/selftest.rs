@@ -50,7 +50,9 @@ pub(crate) fn save(app: &LythosApp, dir: &Path, name: &str) {
                 rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
             }
             let path = dir.join(name);
-            let Ok(file) = std::fs::File::create(&path) else { return eprintln!("[selftest] cannot create {}", path.display()) };
+            let Ok(file) = std::fs::File::create(&path) else {
+                return eprintln!("[selftest] cannot create {}", path.display());
+            };
             let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
             enc.set_color(png::ColorType::Rgba);
             enc.set_depth(png::BitDepth::Eight);
@@ -100,22 +102,35 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
         Ok("export") => export::export_all(app, run, t, ctx),
         // The external harness terminates only its own child after each checkpoint.
         Ok("recovery_a") => {
-            if run.step == 0 && t > 1.0 && app.run("archive.add", json!({"member":"notes/unsaved.txt","base64":"aGk="})).is_some() {
+            if run.step == 0
+                && t > 1.0
+                && app.run("archive.add", json!({"member":"notes/unsaved.txt","base64":"aGk="})).is_some()
+            {
                 run.step = 1;
             }
-            if run.step == 1 && app.session.active().is_some_and(|d| app.session.recovery.status(d.uid).and_then(|s| s.last_success).is_some()) {
+            if run.step == 1
+                && app
+                    .session
+                    .active()
+                    .is_some_and(|d| app.session.recovery.status(d.uid).and_then(|s| s.last_success).is_some())
+            {
                 eprintln!("[recovery] verified backup");
                 run.step = 2;
             }
         }
         Ok(mode @ ("recovery_b" | "recovery_c")) if run.step == 0 => {
-            let Some(e) = app.recovery_offer.first().cloned() else { return };
+            let Some(e) = app.docs.recovery_offer.first().cloned() else {
+                return;
+            };
             if app.run("file.recover", json!({ "file": e.file, "original": e.original })).is_none() {
                 return;
             }
-            app.recovery_offer.remove(0);
-            let verified =
-                |s: &lythos_engine::Session| s.active().and_then(|d| d.archive().get("notes/unsaved.txt")).is_some_and(|e| e.bytes.as_ref() == b"hi");
+            app.docs.recovery_offer.remove(0);
+            let verified = |s: &lythos_engine::Session| {
+                s.active()
+                    .and_then(|d| d.archive().get("notes/unsaved.txt"))
+                    .is_some_and(|e| e.bytes.as_ref() == b"hi")
+            };
             if !verified(&app.session) || !app.session.active().is_some_and(|d| d.is_dirty()) {
                 return;
             }
@@ -128,7 +143,12 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
                 if app.run("file.save_as", json!({"path":path})).is_some()
                     && re.execute("file.open", &json!({"path":path})).is_ok()
                     && verified(&re)
-                    && app.session.recovery.dir.as_deref().is_some_and(|dir| lythos_engine::recovery::list(dir).is_empty())
+                    && app
+                        .session
+                        .recovery
+                        .dir
+                        .as_deref()
+                        .is_some_and(|dir| lythos_engine::recovery::list(dir).is_empty())
                 {
                     eprintln!("[recovery] verified saved edit");
                 }
@@ -150,7 +170,12 @@ pub fn tick(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
 fn default(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     let report = |app: &LythosApp, what: &str| {
         if let Some(d) = app.session.active() {
-            eprintln!("[selftest] {what}: shot {} of {} · errors {:?}", d.live.cur, d.live.shots.len(), d.live.errors);
+            eprintln!(
+                "[selftest] {what}: shot {} of {} · errors {:?}",
+                d.live.cur,
+                d.live.shots.len(),
+                d.live.errors
+            );
         }
     };
     match run.step {
@@ -159,20 +184,21 @@ fn default(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             report(app, "after open");
             run.step = 1;
         }
-        1 if t > 25.0 || (!app.thumbs.images.is_empty() && app.thumbs.remaining() == 0 && app.thumbs.page.is_none()) => {
+        1 if t > 25.0 || (!app.thumbs.is_empty() && app.thumbs.remaining() == 0 && app.thumbs.page.is_none()) => {
             eprintln!(
                 "[selftest] thumbnails: {} of {} in {:?}, skipped {:?}",
                 app.thumbs.done(),
-                app.thumbs.images.len(),
+                app.thumbs.len(),
                 app.thumbs.finished_after,
                 app.thumbs.skipped
             );
-            eprintln!("[selftest] thumbnail size: {:?}", app.thumbs.images.first().and_then(|i| i.as_ref()).map(|t| t.size()));
-            for (i, img) in &app.thumbs.raw {
-                if [26, 27, 28, 29].contains(i) {
+            eprintln!("[selftest] thumbnail size: {:?}", app.thumbs.texture(0).map(|t| t.size()));
+            for i in 26..=29 {
+                if let Some(img) = app.thumbs.raw(i) {
                     let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
                     if let Ok(f) = std::fs::File::create(run.dir.join(format!("thumb-{i}.png"))) {
-                        let mut enc = png::Encoder::new(std::io::BufWriter::new(f), img.size[0] as u32, img.size[1] as u32);
+                        let mut enc =
+                            png::Encoder::new(std::io::BufWriter::new(f), img.size[0] as u32, img.size[1] as u32);
                         enc.set_color(png::ColorType::Rgba);
                         enc.set_depth(png::BitDepth::Eight);
                         let _ = enc.write_header().and_then(|mut w| w.write_image_data(&rgba));
@@ -193,8 +219,11 @@ fn default(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             report(app, "slide 7 (shot 6)");
             if let Some(d) = app.session.active() {
                 eprintln!("[selftest] card rect: {:?}", d.live.rects.card);
-                for b in &d.live.rects.blocks {
-                    eprintln!("[selftest] block {}: x {:.1} y {:.1} w {:.1} h {:.1}", b.index, b.rect.x, b.rect.y, b.rect.w, b.rect.h);
+                for b in d.live.rects.card_blocks().map_or(&[][..], |(_, blocks)| blocks) {
+                    eprintln!(
+                        "[selftest] block {}: x {:.1} y {:.1} w {:.1} h {:.1}",
+                        b.index, b.rect.x, b.rect.y, b.rect.w, b.rect.h
+                    );
                 }
             }
             app.run("select.set", json!({ "targets": [{ "kind": "block", "slide": 6, "block": 2 }] }));
@@ -223,8 +252,11 @@ fn plain(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
 }
 
 fn roundtrip(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
-    let live = |app: &LythosApp| app.session.active().map(|d| (d.live.cur, d.live.shots.len(), d.live.errors.clone())).unwrap_or_default();
-    let title = |app: &LythosApp| app.session.active().and_then(|d| d.live.rects.blocks.iter().find(|b| b.index == 1).map(|b| (b.rect, b.font_px)));
+    let live = |app: &LythosApp| {
+        app.session.active().map(|d| (d.live.cur, d.live.shots.len(), d.live.errors.clone())).unwrap_or_default()
+    };
+    let title =
+        |app: &LythosApp| app.session.active().and_then(|d| d.live.rects.block(6, 1).map(|b| (b.rect, b.font_px)));
     match run.step {
         0 if t > 6.0 => {
             app.run("nav.goto", json!({ "shot": 6, "travel": false }));
@@ -246,12 +278,20 @@ fn roundtrip(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             let out = run.dir.join("edited.lys");
             let r = app.run("file.save_as", json!({ "path": out }));
             eprintln!("[roundtrip] saved: {r:?}");
-            app.run("block.text", json!({ "target": { "slide": 6, "block": 1 }, "html": "<i>Stieltjes</i> transform, again" }));
+            app.run(
+                "block.text",
+                json!({ "target": { "slide": 6, "block": 1 }, "html": "<i>Stieltjes</i> transform, again" }),
+            );
             run.mark = t;
             run.step = 3;
         }
         3 if t > run.mark + 3.0 => {
-            eprintln!("[roundtrip] after in-place redraw: {:?} title {:?} errors {:?}", live(app), title(app), app.errors);
+            eprintln!(
+                "[roundtrip] after in-place redraw: {:?} title {:?} errors {:?}",
+                live(app),
+                title(app),
+                app.errors
+            );
             save(app, &run.dir, "roundtrip-inplace.png");
             app.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -264,8 +304,16 @@ fn roundtrip(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
 fn edit(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     use lythos_ui::{KeyMods, StageInput};
     let key = |app: &mut LythosApp, k: StageKey, shift: bool| {
-        app.send_stage_input(StageInput::Key { key: k, down: true, mods: KeyMods { shift, ..Default::default() } });
-        app.send_stage_input(StageInput::Key { key: k, down: false, mods: KeyMods { shift, ..Default::default() } });
+        app.send_stage_input(StageInput::Key {
+            key: k,
+            down: true,
+            mods: KeyMods { shift, ..Default::default() },
+        });
+        app.send_stage_input(StageInput::Key {
+            key: k,
+            down: false,
+            mods: KeyMods { shift, ..Default::default() },
+        });
     };
     let title = |app: &LythosApp| app.session.active().and_then(|d| d.text()?.slides[6].blocks[1].title.clone());
     match run.step {
@@ -301,8 +349,8 @@ fn edit(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
         5 if t > run.mark + 1.0 => {
             eprintln!(
                 "[edit] sel state {:?} · typed so far {:?}",
-                app.editing.as_ref().map(|e| e.state),
-                app.editing.as_ref().map(|e| e.html.clone())
+                app.edit.active.as_ref().map(|e| e.state),
+                app.edit.active.as_ref().map(|e| e.html.clone())
             );
             key(app, StageKey::Right, false);
             key(app, StageKey::Enter, false);
@@ -312,14 +360,18 @@ fn edit(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
         }
         6 if t > run.mark + 1.5 => {
             save(app, &run.dir, "edit-during.png");
-            eprintln!("[edit] page text before ending: {:?}", app.editing.as_ref().map(|e| e.html.clone()));
+            eprintln!("[edit] page text before ending: {:?}", app.edit.active.as_ref().map(|e| e.html.clone()));
             eprintln!("[edit] engine title before ending: {:?}", title(app));
             app.end_edit();
             run.mark = t;
             run.step = 7;
         }
         7 if t > run.mark + 1.5 => {
-            eprintln!("[edit] engine title after ending: {:?} · editing {:?}", title(app), app.editing.is_some());
+            eprintln!(
+                "[edit] engine title after ending: {:?} · editing {:?}",
+                title(app),
+                app.edit.active.is_some()
+            );
             save(app, &run.dir, "edit-after.png");
             let h = app.run("edit.history", json!({}));
             eprintln!("[edit] undo history: {:?}", h.map(|h| h["undo"].clone()));
@@ -352,7 +404,8 @@ fn boxes_picture(app: &mut LythosApp, run: &mut Run, t: f32) {
                     rgba.extend_from_slice(&[(x * 2) as u8, (y * 3) as u8, 160, 255]);
                 }
             }
-            let set = arboard::Clipboard::new().and_then(|mut c| c.set_image(arboard::ImageData { width: w, height: h, bytes: rgba.into() }));
+            let set = arboard::Clipboard::new()
+                .and_then(|mut c| c.set_image(arboard::ImageData { width: w, height: h, bytes: rgba.into() }));
             eprintln!("[boxes] clipboard image set: {:?}", set.is_ok());
             let pasted = app.paste_picture();
             eprintln!("[boxes] pasted a picture: {pasted}");
@@ -369,7 +422,10 @@ fn boxes_picture(app: &mut LythosApp, run: &mut Run, t: f32) {
             if let Ok((a, _)) = lythos_archive::Archive::open(&out) {
                 eprintln!(
                     "[boxes] saved members under media/: {:?}",
-                    a.iter().filter(|(p, _)| p.starts_with("media/")).map(|(p, e)| (p.to_owned(), e.bytes.len())).collect::<Vec<_>>()
+                    a.iter()
+                        .filter(|(p, _)| p.starts_with("media/"))
+                        .map(|(p, e)| (p.to_owned(), e.bytes.len()))
+                        .collect::<Vec<_>>()
                 );
             }
             run.sub = 0;
@@ -412,7 +468,11 @@ fn boxes_insert(app: &mut LythosApp, run: &mut Run, t: f32) {
             let b = &slide_blocks(app)[run.edit_idx];
             let html = b.html.clone().unwrap_or_default();
             let ok = html.contains('Z') && lythos_model::recognise_box(&html) == Some(k);
-            eprintln!("[boxes] box {:<7} inserted+edited in place: {ok}  editing={}", k.id(), app.editing.is_some());
+            eprintln!(
+                "[boxes] box {:<7} inserted+edited in place: {ok}  editing={}",
+                k.id(),
+                app.edit.active.is_some()
+            );
             run.sub += 1;
             run.mark = t;
             run.step = if run.sub < kinds.len() { 3 } else { 8 };
@@ -425,12 +485,15 @@ fn boxes_drag(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     match run.step {
         8 if t > run.mark + 1.0 => {
             app.run("select.clear", json!({}));
-            let before: Vec<Option<String>> =
-                slide_blocks(app).iter().take(6).map(|b| b.text.clone().map(|t| t.chars().take(12).collect())).collect();
+            let before: Vec<Option<String>> = slide_blocks(app)
+                .iter()
+                .take(6)
+                .map(|b| b.text.clone().map(|t| t.chars().take(12).collect()))
+                .collect();
             eprintln!("[boxes] blocks before drag (text blocks only): {before:?}");
             let rects = app.session.active().map(|d| d.live.rects.clone()).unwrap_or_default();
-            let para = rects.blocks.iter().find(|b| b.index == 4).map(|b| b.rect);
-            let above = rects.blocks.iter().find(|b| b.index == 2).map(|b| b.rect);
+            let para = rects.block(6, 4).map(|b| b.rect);
+            let above = rects.block(6, 2).map(|b| b.rect);
             if let (Some(p), Some(a)) = (para, above) {
                 app.drag_stage((p.x + 40.0, p.y + p.h / 2.0), (p.x + 40.0, a.y + 4.0));
             } else {
@@ -440,10 +503,17 @@ fn boxes_drag(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
             run.step = 9;
         }
         9 if t > run.mark + 1.5 => {
-            let after: Vec<Option<String>> = slide_blocks(app).iter().take(6).map(|b| b.text.clone().map(|t| t.chars().take(12).collect())).collect();
+            let after: Vec<Option<String>> = slide_blocks(app)
+                .iter()
+                .take(6)
+                .map(|b| b.text.clone().map(|t| t.chars().take(12).collect()))
+                .collect();
             eprintln!("[boxes] blocks after drag: {after:?}");
             let h = app.run("edit.history", json!({}));
-            eprintln!("[boxes] last undo step: {:?}", h.and_then(|h| h["undo"].as_array().and_then(|a| a.last().cloned())));
+            eprintln!(
+                "[boxes] last undo step: {:?}",
+                h.and_then(|h| h["undo"].as_array().and_then(|a| a.last().cloned()))
+            );
             save(app, &run.dir, "boxes-final.png");
             eprintln!("[boxes] errors: {:?}", app.errors);
             app.quit_confirmed = true;

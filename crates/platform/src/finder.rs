@@ -31,7 +31,12 @@ mod mac {
     use std::path::PathBuf;
 
     #[allow(unsafe_code)]
-    unsafe extern "C-unwind" fn open_urls(_this: *mut AnyObject, _cmd: Sel, _app: *mut AnyObject, urls: *mut AnyObject) {
+    unsafe extern "C-unwind" fn open_urls(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        _app: *mut AnyObject,
+        urls: *mut AnyObject,
+    ) {
         if urls.is_null() {
             return;
         }
@@ -66,7 +71,9 @@ mod mac {
         // string "v@:@@" describes (void, self, _cmd, two objects), and class_addMethod and
         // method_setImplementation may be called from any thread.
         unsafe {
-            let imp: Imp = std::mem::transmute(open_urls as unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject));
+            let imp: Imp = std::mem::transmute(
+                open_urls as unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject),
+            );
             let sel = sel!(application:openURLs:);
             if !ffi::class_addMethod(class as *mut _, sel, imp, c"v@:@@".as_ptr()).as_bool() {
                 let m = ffi::class_getInstanceMethod(class, sel);
@@ -97,7 +104,9 @@ mod mac {
         // SAFETY: `NSApplication` and `delegate` are plain AppKit messages sent from the main
         // thread; the class is the delegate's own.
         unsafe {
-            let Some(app_class) = AnyClass::get(c"NSApplication") else { return };
+            let Some(app_class) = AnyClass::get(c"NSApplication") else {
+                return;
+            };
             let app: *mut AnyObject = msg_send![app_class, sharedApplication];
             if app.is_null() {
                 return;

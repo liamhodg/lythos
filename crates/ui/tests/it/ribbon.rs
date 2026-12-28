@@ -7,7 +7,12 @@ use super::{app_with_deck, harness, ready_app, selected_title_app};
 type H = egui_kittest::Harness<'static, lythos_ui::LythosApp>;
 
 fn click_at(h: &mut H, at: egui::Pos2) {
-    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
     h.event(egui::Event::PointerMoved(at));
     h.event(press(true));
     h.step();
@@ -48,10 +53,17 @@ fn every_ribbon_arrow_opens_something() {
     ] {
         let at = h.query_all_by_label(tab).next().unwrap().rect().center();
         click_at(&mut h, at);
-        h.state_mut().run("select.set", json!({ "targets": [{ "kind": "block", "slide": 6, "block": 1 }] })).unwrap();
+        h.state_mut()
+            .run("select.set", json!({ "targets": [{ "kind": "block", "slide": 6, "block": 1 }] }))
+            .unwrap();
         h.run();
-        let count =
-            |h: &H| if inside.is_empty() { h.query_all_by_role(egui::Role::Button).count() } else { h.query_all_by_label_contains(inside).count() };
+        let count = |h: &H| {
+            if inside.is_empty() {
+                h.query_all_by_role(egui::Role::Button).count()
+            } else {
+                h.query_all_by_label_contains(inside).count()
+            }
+        };
         let before = count(&h);
         let Some(node) = h.query_all_by_label(button).next() else {
             dead.push(format!("{tab}: no button {button}"));
@@ -107,11 +119,13 @@ fn copy_style_carries_what_the_page_computes() {
     let at = Rect { x: 0.0, y: 0.0, w: 100.0, h: 40.0 };
     let d = app.session.active().unwrap();
     let mut rects = d.live.rects.clone();
-    rects.card = Some(CardRect { slide: 6, rect: at });
-    rects.blocks = vec![
-        BlockRect { index: 1, rect: at, font_px: Some(48.0), look: look("rgb(10, 20, 30)") },
-        BlockRect { index: 4, rect: at, font_px: Some(20.0), look: look("rgb(0, 0, 0)") },
-    ];
+    rects.set_card_blocks(
+        CardRect { slide: 6, rect: at },
+        vec![
+            BlockRect { index: 1, rect: at, font_px: Some(48.0), look: look("rgb(10, 20, 30)") },
+            BlockRect { index: 4, rect: at, font_px: Some(20.0), look: look("rgb(0, 0, 0)") },
+        ],
+    );
     app.session.stage_rects(d.uid, rects);
     lythos_ui::arrange::toggle_painter(&mut app);
     app.run("select.set", json!({ "targets": [{ "kind": "block", "slide": 6, "block": 4 }] })).unwrap();
@@ -126,7 +140,8 @@ fn a_picture_the_deck_holds_can_be_placed_again_from_the_insert_tab() {
     let (mut app, _log) = ready_app();
     app.run("insert.picture", json!({ "base64": lythos_engine::cmd::base64_encode(PNG), "name": "dot.png" }))
         .unwrap_or_else(|| panic!("{:?}", app.errors));
-    let count = |app: &mut lythos_ui::LythosApp| app.run("archive.list", json!({})).unwrap().as_array().unwrap().len();
+    let count =
+        |app: &mut lythos_ui::LythosApp| app.run("archive.list", json!({})).unwrap().as_array().unwrap().len();
     let files = count(&mut app);
     let shot = app.session.active().unwrap().live.cur;
     let member = app
@@ -156,9 +171,10 @@ fn removing_a_table_item_takes_the_last_row_and_leaves_the_header() {
 }
 
 const PNG: &[u8] = &[
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-    0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0B, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x60, 0x00, 0x02, 0x00,
-    0x00, 0x05, 0x00, 0x01, 0x7A, 0x5E, 0xAB, 0x3F, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+    0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+    0x0B, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x60, 0x00, 0x02, 0x00, 0x00, 0x05, 0x00, 0x01, 0x7A, 0x5E,
+    0xAB, 0x3F, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
 #[test]
@@ -192,7 +208,10 @@ fn the_html_export_page_previews_the_shots() {
     assert!(h.query_by_label("Shot 1").is_some(), "the HTML export pictures the deck");
     h.state_mut().ui.export.kind = 4;
     h.run();
-    assert!(h.query_by_label("Preview").is_none() && h.query_by_label("Shot 1").is_none(), "a zip has nothing to picture");
+    assert!(
+        h.query_by_label("Preview").is_none() && h.query_by_label("Shot 1").is_none(),
+        "a zip has nothing to picture"
+    );
 }
 
 #[test]

@@ -77,7 +77,12 @@ pub fn draw(app: &mut LythosApp, ui: &mut egui::Ui) {
             .resizable(true)
             .default_size(380.0)
             .size_range(280.0..=800.0)
-            .frame(egui::Frame::new().fill(t.chrome).inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 4 }))
+            .frame(egui::Frame::new().fill(t.chrome).inner_margin(egui::Margin {
+                left: 12,
+                right: 12,
+                top: 12,
+                bottom: 4,
+            }))
             .show(ui, |ui| {
                 crate::shell::pane_visuals(ui, &t);
                 crate::chat::panel(app, ui, &t);
@@ -95,9 +100,10 @@ fn popups(app: &mut LythosApp, ctx: &egui::Context, t: &Tokens) {
         let mut pick: Option<&'static str> = None;
         let mut close = false;
         let current = app.selected_block().and_then(|p| p.box_kind(app));
-        egui::Area::new(egui::Id::unique("lythos-gallery")).order(egui::Order::Foreground).anchor(egui::Align2::LEFT_TOP, vec2(300.0, 140.0)).show(
-            ctx,
-            |ui| {
+        egui::Area::new(egui::Id::unique("lythos-gallery"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::LEFT_TOP, vec2(300.0, 140.0))
+            .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                     ui.label(RichText::new("Boxes from this deck").font(theme::bold(12.0)).color(t.text));
                     ui.add_space(4.0);
@@ -113,9 +119,25 @@ fn popups(app: &mut LythosApp, ctx: &egui::Context, t: &Tokens) {
                                 Stroke::new(if on { 2.0 } else { 1.0 }, if on { t.accent } else { t.card_border }),
                                 StrokeKind::Inside,
                             );
-                            paint_box_art(ui.painter(), Rect::from_min_size(r.min + vec2(8.0, 7.0), vec2(94.0, 42.0)), k.id());
-                            ui.painter().text(pos2(r.center().x, r.max.y - 12.0), egui::Align2::CENTER_CENTER, k.label(), theme::font(11.0), t.text);
-                            if resp.on_hover_text(format!("Insert a {} after the selected block", k.label().to_lowercase())).clicked() {
+                            paint_box_art(
+                                ui.painter(),
+                                Rect::from_min_size(r.min + vec2(8.0, 7.0), vec2(94.0, 42.0)),
+                                k.id(),
+                            );
+                            ui.painter().text(
+                                pos2(r.center().x, r.max.y - 12.0),
+                                egui::Align2::CENTER_CENTER,
+                                k.label(),
+                                theme::font(11.0),
+                                t.text,
+                            );
+                            if resp
+                                .on_hover_text(format!(
+                                    "Insert a {} after the selected block",
+                                    k.label().to_lowercase()
+                                ))
+                                .clicked()
+                            {
                                 pick = Some(k.id());
                             }
                             if i % 6 == 5 {
@@ -124,8 +146,7 @@ fn popups(app: &mut LythosApp, ctx: &egui::Context, t: &Tokens) {
                         }
                     });
                 });
-            },
-        );
+            });
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
         }
@@ -140,15 +161,20 @@ fn popups(app: &mut LythosApp, ctx: &egui::Context, t: &Tokens) {
     if let Some(mut url) = app.ui.link.clone() {
         let mut apply = false;
         let mut cancel = false;
-        egui::Window::new("Link").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
-            ui.label("Address (http://, https:// or mailto:)");
-            let r = ui.add(egui::TextEdit::singleline(&mut url).desired_width(320.0).hint_text("https://"));
-            r.request_focus();
-            ui.horizontal(|ui| {
-                apply = ui.button("Apply").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                cancel = ui.button("Cancel").clicked();
+        egui::Window::new("Link")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label("Address (http://, https:// or mailto:)");
+                let r = ui.add(egui::TextEdit::singleline(&mut url).desired_width(320.0).hint_text("https://"));
+                r.request_focus();
+                ui.horizontal(|ui| {
+                    apply = ui.button("Apply").clicked()
+                        || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                    cancel = ui.button("Cancel").clicked();
+                });
             });
-        });
         if apply {
             app.run("insert.link", json!({ "href": url.trim() }));
             app.ui.link = None;
@@ -175,10 +201,9 @@ fn strip(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
 
 fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
     app.list_keys(ui, 1);
-    let (sections, shots, cur) = match app.session.active() {
-        Some(d) => (d.text().map(crate::cards::sections).unwrap_or_default(), d.live.shots.clone(), d.live.cur),
-        None => return,
-    };
+    let Some(d) = app.session.active() else { return };
+    let shots = &d.live.shots;
+    let cur = d.live.cur;
     let picked = app.picked_cards();
     let mut go: Option<(usize, bool, egui::Modifiers)> = None;
     let mut menu: Option<&'static str> = None;
@@ -187,14 +212,7 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
     let dragging: Option<usize> = ui.data(|d| d.get_temp(drag_id));
     let mut drops: Vec<(f32, usize)> = Vec::new();
     let mut moved: Option<usize> = None;
-    let card_at = |i: usize| shots[..=i].iter().skip(1).filter(|s| !s.same).count();
-    let hidden: Vec<bool> = match app.session.active() {
-        Some(d) => shots
-            .iter()
-            .map(|sh| d.stage().and_then(|st| st.shots.as_ref()).and_then(|m| m.get(&sh.key)).and_then(|o| o.hidden).unwrap_or(false))
-            .collect(),
-        None => Vec::new(),
-    };
+    let card_at = crate::picks::card_lookup(shots);
     let panel = egui::Panel::left("lythos-cards")
         .default_size(app.ui.thumbs_width)
         .size_range(size::THUMBS_MIN..=size::THUMBS_MAX)
@@ -202,22 +220,16 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
         .frame(egui::Frame::new().fill(t.chrome).inner_margin(egui::Margin::symmetric(8, 6)))
         .show(ui, |ui| {
             if shots.is_empty() {
-                text_rows(ui, t, &sections);
+                text_rows(ui, t, &d.text().map(crate::cards::sections).unwrap_or_default());
                 return;
             }
-            let name_of = |card: usize| {
-                sections.iter().find(|s| s.rows.iter().any(|r| r.index == card)).map(|s| s.name.clone()).unwrap_or_else(|| "Untitled".into())
-            };
-            let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
-            for (i, sh) in shots.iter().enumerate() {
-                let n = name_of(sh.card);
-                match groups.last_mut() {
-                    Some((g, v)) if *g == n => v.push(i),
-                    _ => groups.push((n, vec![i])),
-                }
-            }
+            let groups = crate::cards::shot_sections(d);
             if app.thumbs.remaining() > 0 {
-                ui.label(RichText::new(format!("Thumbnails {} of {}", app.thumbs.done(), shots.len())).font(theme::font(11.0)).color(t.text_faint));
+                ui.label(
+                    RichText::new(format!("Thumbnails {} of {}", app.thumbs.done(), shots.len()))
+                        .font(theme::font(11.0))
+                        .color(t.text_faint),
+                );
             }
             let row_w = (ui.available_width() - 34.0).clamp(120.0, 190.0);
             let row_h = row_w * crate::app::height_over_width(app.session.active());
@@ -236,7 +248,9 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
                 for (name, idx) in &groups {
                     let closed = app.ui.collapsed.contains(name);
                     let (hr, hresp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-                    hresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} ({})", idx.len())));
+                    hresp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} ({})", idx.len()))
+                    });
                     let c = pos2(hr.min.x + 7.0, hr.center().y);
                     let chev = if closed {
                         [c + vec2(-2.5, -4.0), c + vec2(2.5, 0.0), c + vec2(-2.5, 4.0)]
@@ -249,8 +263,14 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
                         let mut done = false;
                         let mut cancel = false;
                         if let Some((_, buf)) = app.ui.section_edit.as_mut() {
-                            let er = egui::Rect::from_min_max(pos2(hr.min.x + 16.0, hr.min.y + 1.0), pos2(hr.max.x, hr.max.y - 1.0));
-                            let te = ui.put(er, egui::TextEdit::singleline(buf).font(theme::font(12.0)).desired_width(er.width()));
+                            let er = egui::Rect::from_min_max(
+                                pos2(hr.min.x + 16.0, hr.min.y + 1.0),
+                                pos2(hr.max.x, hr.max.y - 1.0),
+                            );
+                            let te = ui.put(
+                                er,
+                                egui::TextEdit::singleline(buf).font(theme::font(12.0)).desired_width(er.width()),
+                            );
                             if !te.has_focus() && !te.lost_focus() {
                                 te.request_focus();
                             }
@@ -264,7 +284,7 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
                         if cancel {
                             app.ui.section_edit = None;
                         } else if done && let Some((orig, new)) = app.ui.section_edit.take() {
-                            let cards: Vec<usize> = idx.iter().map(|&i| shots[i].card).collect();
+                            let cards: Vec<usize> = idx.clone().map(|i| shots[i].card).collect();
                             rename = Some((orig, new, cards));
                         }
                         ui.add_space(6.0);
@@ -287,16 +307,19 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
                         }
                     }
                     if closed {
-                        if let (Some(&first), Some(&last)) = (idx.first(), idx.last()) {
-                            drops.push((hr.min.y, card_at(first)));
-                            drops.push((hr.max.y, card_at(last) + 1));
-                        }
+                        drops.push((hr.min.y, card_at(idx.start)));
+                        drops.push((hr.max.y, card_at(idx.end - 1) + 1));
                         continue;
                     }
-                    for &i in idx {
+                    for i in idx.clone() {
                         ui.horizontal(|ui| {
                             let gutter = if shots[i].same { "·".to_owned() } else { format!("{}", i + 1) };
-                            ui.add_sized([18.0, row_h], egui::Label::new(RichText::new(gutter).font(theme::font(11.0)).color(t.text_faint)));
+                            ui.add_sized(
+                                [18.0, row_h],
+                                egui::Label::new(
+                                    RichText::new(gutter).font(theme::font(11.0)).color(t.text_faint),
+                                ),
+                            );
                             let (rect, resp) = ui.allocate_exact_size(vec2(row_w, row_h), Sense::click_and_drag());
                             // A slide goes between cards, not between the shots of one card.
                             if !shots[i].same {
@@ -305,40 +328,48 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
                             if shots.get(i + 1).is_none_or(|s| !s.same) {
                                 drops.push((rect.max.y + 3.0, card_at(i) + 1));
                             }
-                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Slide {}", i + 1)));
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Slide {}", i + 1))
+                            });
                             if resp.drag_started_by(egui::PointerButton::Primary) {
                                 ui.data_mut(|d| d.insert_temp(drag_id, i));
                             }
-                            match app.thumbs.images.get(i).and_then(Option::as_ref) {
-                                Some(tex) => {
-                                    ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                                }
-                                None => {
-                                    ui.painter().rect_filled(rect, 3.0, t.card);
-                                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &shots[i].key, theme::font(11.0), t.text_faint);
-                                }
-                            }
-                            if hidden.get(i).copied().unwrap_or(false) {
+                            app.thumbs.paint(ui, t, i, rect, 3.0, Some(&shots[i].key));
+                            let hidden = d.shot_hidden(&shots[i].key);
+                            if hidden {
                                 ui.painter().rect_filled(rect, 0.0, t.chrome.gamma_multiply(0.72));
-                                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Hidden", theme::font(12.0), t.text);
+                                ui.painter().text(
+                                    rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "Hidden",
+                                    theme::font(12.0),
+                                    t.text,
+                                );
                             }
                             if dragging.is_some_and(|from| {
                                 from < shots.len()
-                                    && (card_at(from) == card_at(i) || (picked.contains(&card_at(from)) && picked.contains(&card_at(i))))
+                                    && (card_at(from) == card_at(i)
+                                        || (picked.contains(&card_at(from)) && picked.contains(&card_at(i))))
                             }) {
                                 ui.painter().rect_filled(rect, 3.0, t.chrome.gamma_multiply(0.6));
                             }
                             if i == cur || (picked.len() > 1 && picked.contains(&card_at(i))) {
-                                ui.painter().rect_stroke(rect.expand(2.0), 4.0, Stroke::new(2.5, t.accent), StrokeKind::Outside);
+                                ui.painter().rect_stroke(
+                                    rect.expand(2.0),
+                                    4.0,
+                                    Stroke::new(2.5, t.accent),
+                                    StrokeKind::Outside,
+                                );
                             }
                             let resp = resp.on_hover_text(format!("Shot {} · {}", i + 1, shots[i].key));
                             // A right click or drag on a slide outside the selection picks it alone.
-                            if (resp.secondary_clicked() || resp.drag_started_by(egui::PointerButton::Primary)) && !picked.contains(&card_at(i)) {
+                            if (resp.secondary_clicked() || resp.drag_started_by(egui::PointerButton::Primary))
+                                && !picked.contains(&card_at(i))
+                            {
                                 go = Some((i, false, egui::Modifiers::NONE));
                             }
                             let many = picked.len() > 1 && picked.contains(&card_at(i));
-                            let is_hidden = hidden.get(i).copied().unwrap_or(false);
-                            if let Some(id) = crate::picks::slide_menu(&resp, many, i == 0, is_hidden) {
+                            if let Some(id) = crate::picks::slide_menu(&resp, many, i == 0, hidden) {
                                 menu = Some(id);
                             }
                             let m = ui.input(|i| i.modifiers);
@@ -352,11 +383,18 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
                     }
                     ui.add_space(6.0);
                 }
-                let Some(from) = dragging.filter(|&f| f < shots.len()) else { return };
-                let Some(p) = ui.input(|i| i.pointer.interact_pos()) else { return };
+                let Some(from) = dragging.filter(|&f| f < shots.len()) else {
+                    return;
+                };
+                let Some(p) = ui.input(|i| i.pointer.interact_pos()) else {
+                    return;
+                };
                 let view = ui.clip_rect();
-                let target =
-                    drops.iter().filter(|_| view.x_range().contains(p.x)).min_by(|a, b| (a.0 - p.y).abs().total_cmp(&(b.0 - p.y).abs())).copied();
+                let target = drops
+                    .iter()
+                    .filter(|_| view.x_range().contains(p.x))
+                    .min_by(|a, b| (a.0 - p.y).abs().total_cmp(&(b.0 - p.y).abs()))
+                    .copied();
                 let here = card_at(from);
                 let several = picked.len() > 1 && picked.contains(&here);
                 if let Some((y, before)) = target
@@ -367,7 +405,7 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
                 }
                 let ghost = egui::Rect::from_center_size(p, vec2(row_w, row_h) * 0.6);
                 let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, drag_id));
-                match app.thumbs.images.get(from).and_then(Option::as_ref) {
+                match app.thumbs.texture(from) {
                     Some(tex) => {
                         let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
                         painter.image(tex.id(), ghost, uv, Color32::from_white_alpha(200));
@@ -377,7 +415,8 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
                     }
                 }
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                let (released, cancelled) = ui.input(|i| (i.pointer.any_released(), i.key_pressed(egui::Key::Escape)));
+                let (released, cancelled) =
+                    ui.input(|i| (i.pointer.any_released(), i.key_pressed(egui::Key::Escape)));
                 if released
                     && !cancelled
                     && let Some((_, before)) = target
@@ -394,7 +433,8 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
         ui.data_mut(|d| d.remove_temp::<usize>(drag_id));
     }
     if ui.input(|i| i.pointer.any_pressed()) && !egui::Popup::is_any_open(ui.ctx()) {
-        app.ui.pane_focus = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| panel.response.rect.contains(p));
+        app.ui.pane_focus =
+            ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| panel.response.rect.contains(p));
     }
     if let Some((shot, travel, modifiers)) = go {
         app.pick_click(shot, modifiers, travel);
@@ -403,7 +443,7 @@ fn cards_panel(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
         app.move_picked(before);
     }
     if let Some(id) = menu {
-        app.slide_menu_action(ui.ctx(), id);
+        app.run_command(id);
     }
     if let Some((orig, new, cards)) = rename {
         app.rename_section(&orig, &new, &cards);
@@ -417,11 +457,17 @@ fn text_rows(ui: &mut egui::Ui, t: &Tokens, sections: &[crate::cards::Section]) 
     }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         for s in sections {
-            ui.label(RichText::new(format!("{}  ({})", s.name, s.rows.len())).font(theme::bold(12.0)).color(t.text_dim));
+            ui.label(
+                RichText::new(format!("{}  ({})", s.name, s.rows.len())).font(theme::bold(12.0)).color(t.text_dim),
+            );
             for r in &s.rows {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{:>2}", r.index + 1)).font(theme::font(11.0)).color(t.text_faint));
-                    ui.add(egui::Label::new(RichText::new(&r.title).font(theme::font(12.0)).color(t.text)).truncate());
+                    ui.label(
+                        RichText::new(format!("{:>2}", r.index + 1)).font(theme::font(11.0)).color(t.text_faint),
+                    );
+                    ui.add(
+                        egui::Label::new(RichText::new(&r.title).font(theme::font(12.0)).color(t.text)).truncate(),
+                    );
                 });
             }
             ui.add_space(6.0);
@@ -437,18 +483,25 @@ pub(crate) fn stage_area_in(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens, 
     egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas)).show(ui, |ui| {
         let Some(d) = app.session.active() else {
             ui.centered_and_justified(|ui| {
-                ui.label(RichText::new("Open a .lys deck from File to begin.").font(theme::font(14.0)).color(t.text_dim));
+                ui.label(
+                    RichText::new("Open a .lys deck from File to begin.")
+                        .font(theme::font(14.0))
+                        .color(t.text_dim),
+                );
             });
             return;
         };
-        let size_px = app.live_size_now(d);
+        let size_px = crate::stage_size(d);
         let avail = ui.available_rect_before_wrap().shrink(margin);
         if avail.width() < 10.0 || avail.height() < 10.0 {
             return;
         }
         let aspect = size_px.w as f32 / size_px.h as f32;
-        let (mut w, mut h) =
-            if avail.width() / avail.height() > aspect { (avail.height() * aspect, avail.height()) } else { (avail.width(), avail.width() / aspect) };
+        let (mut w, mut h) = if avail.width() / avail.height() > aspect {
+            (avail.height() * aspect, avail.height())
+        } else {
+            (avail.width(), avail.width() / aspect)
+        };
         app.ui.fit_scale = w / size_px.w as f32;
         if let Some(z) = app.ui.zoom {
             w = size_px.w as f32 * z;
@@ -461,20 +514,35 @@ pub(crate) fn stage_area_in(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens, 
         crate::framework::host_canvas(ui.ctx(), false);
         let painter = ui.painter();
         painter.rect_filled(rect.translate(vec2(0.0, 1.0)), 0.0, Color32::from_black_alpha(40));
-        match &app.tex {
+        match &app.renderer.tex {
             Some(tex) => {
-                painter.image(tex.id, rect, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                painter.image(
+                    tex.id,
+                    rect,
+                    egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
             }
             None => {
                 painter.rect_filled(rect, 0.0, Color32::from_rgb(0xF1, 0xEA, 0xDB));
-                let msg = if app.live.is_some() { "Starting the stage…" } else { "The stage is not running." };
-                painter.text(rect.center(), egui::Align2::CENTER_CENTER, msg, theme::font(16.0), Color32::DARK_GRAY);
+                let msg = if app.renderer.live.is_some() {
+                    "Starting the stage…"
+                } else {
+                    "The stage is not running."
+                };
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    msg,
+                    theme::font(16.0),
+                    Color32::DARK_GRAY,
+                );
             }
         }
         if margin > 0.0 {
             painter.rect_stroke(rect, 0.0, Stroke::new(1.0, t.border), StrokeKind::Outside);
         }
-        app.last_stage = Some((rect, size_px));
+        app.interaction.last_stage = Some((rect, size_px));
         overlays(app, ui, rect, size_px, t);
         app.forward_input(ui, rect, &response, size_px);
     });
@@ -485,26 +553,35 @@ fn overlays(app: &LythosApp, ui: &egui::Ui, rect: egui::Rect, size: crate::stage
     let map = |r: lythos_engine::Rect| {
         let sx = rect.width() / size.w as f32;
         let sy = rect.height() / size.h as f32;
-        egui::Rect::from_min_size(pos2(rect.min.x + r.x as f32 * sx, rect.min.y + r.y as f32 * sy), vec2(r.w as f32 * sx, r.h as f32 * sy))
+        egui::Rect::from_min_size(
+            pos2(rect.min.x + r.x as f32 * sx, rect.min.y + r.y as f32 * sy),
+            vec2(r.w as f32 * sx, r.h as f32 * sy),
+        )
     };
     let painter = ui.painter_at(rect);
-    if let Some(crate::bridge::Hit::Element(target)) = &app.hover
+    if let Some(crate::bridge::Hit::Element(target)) = &app.interaction.hover
         && !d.selection.targets.contains(target)
         && let Some(r) = crate::bridge::rect_of(&d.live.rects, target)
     {
         painter.rect_stroke(map(r), 0.0, Stroke::new(1.0, t.accent), StrokeKind::Outside);
     }
-    if let Some(e) = &app.editing
-        && let Some(b) = d.live.rects.blocks.iter().find(|b| b.index == e.block)
+    if let Some(e) = &app.edit.active
+        && let Some(b) = d.live.rects.block(e.slide, e.block)
     {
         let r = map(b.rect);
         painter.rect_stroke(r, 0.0, Stroke::new(2.0, t.accent), StrokeKind::Outside);
         let chip = egui::Rect::from_min_size(pos2(r.min.x, (r.min.y - 22.0).max(rect.min.y)), vec2(170.0, 18.0));
         painter.rect_filled(chip, 4.0, t.accent);
-        painter.text(chip.center(), egui::Align2::CENTER_CENTER, "Text edit · Esc to finish", theme::font(11.0), t.accent_text);
+        painter.text(
+            chip.center(),
+            egui::Align2::CENTER_CENTER,
+            "Text edit · Esc to finish",
+            theme::font(11.0),
+            t.accent_text,
+        );
     }
-    if app.editing.is_none()
-        && app.drag.is_none()
+    if !app.edit.is_active()
+        && app.interaction.drag.is_none()
         && let Some((r, handles)) = app.selection_handles()
     {
         let sr = map(r);
@@ -516,7 +593,11 @@ fn overlays(app: &LythosApp, ui: &egui::Ui, rect: egui::Rect, size: crate::stage
         }
     }
     if app.ui.safe_margin {
-        dashed_rect(&painter, rect.shrink2(vec2(rect.width() * 0.05, rect.height() * 0.05)), Stroke::new(1.0, t.guide));
+        dashed_rect(
+            &painter,
+            rect.shrink2(vec2(rect.width() * 0.05, rect.height() * 0.05)),
+            Stroke::new(1.0, t.guide),
+        );
     }
     let card_selected = d.selection.targets.iter().any(|x| matches!(x, lythos_engine::Target::Card { .. }));
     if (card_selected || (app.ui.card_outline && !app.presenting()))
@@ -528,11 +609,17 @@ fn overlays(app: &LythosApp, ui: &egui::Ui, rect: egui::Rect, size: crate::stage
         if card_selected {
             painter.rect_filled(chip, 3.0, t.selection);
             let layout = d.slide(c.slide).map(|s| s.layout.clone()).unwrap_or_default();
-            painter.text(chip.center(), egui::Align2::CENTER_CENTER, format!("Card · {layout}"), theme::font(10.5), Color32::WHITE);
+            painter.text(
+                chip.center(),
+                egui::Align2::CENTER_CENTER,
+                format!("Card · {layout}"),
+                theme::font(10.5),
+                Color32::WHITE,
+            );
         }
     }
     crate::scene::overlays(app, &painter, rect, size, t);
-    if let Some(drag) = &app.drag
+    if let Some(drag) = &app.interaction.drag
         && drag.moved
     {
         use crate::drag::DragAction;
@@ -593,7 +680,7 @@ fn overlays(app: &LythosApp, ui: &egui::Ui, rect: egui::Rect, size: crate::stage
         }
     }
     for target in &d.selection.targets {
-        if app.editing.is_some() || matches!(target, lythos_engine::Target::Card { .. }) {
+        if app.edit.is_active() || matches!(target, lythos_engine::Target::Card { .. }) {
             break;
         }
         if let Some(r) = crate::bridge::rect_of(&d.live.rects, target) {
@@ -619,8 +706,9 @@ fn paint_box_art(p: &egui::Painter, r: Rect, id: &str) {
     let red = Color32::from_rgb(0x8E, 0x1F, 0x0E);
     let ink = Color32::from_rgb(0x4D, 0x47, 0x40);
     let cream = Color32::from_rgb(0xF4, 0xEC, 0xDC);
-    let bar =
-        |p: &egui::Painter, x: f32, y: f32, w: f32, h: f32, c: Color32| p.rect_filled(Rect::from_min_size(r.min + vec2(x, y), vec2(w, h)), 1.5, c);
+    let bar = |p: &egui::Painter, x: f32, y: f32, w: f32, h: f32, c: Color32| {
+        p.rect_filled(Rect::from_min_size(r.min + vec2(x, y), vec2(w, h)), 1.5, c)
+    };
     p.rect_filled(r, 4.0, cream);
     match id {
         "thmb" => {
@@ -629,7 +717,12 @@ fn paint_box_art(p: &egui::Painter, r: Rect, id: &str) {
             bar(p, 10.0, 28.0, 60.0, 3.0, ink);
         }
         "box" => {
-            p.rect_stroke(Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(78.0, 26.0)), 8.0, Stroke::new(1.5, red), StrokeKind::Inside);
+            p.rect_stroke(
+                Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(78.0, 26.0)),
+                8.0,
+                Stroke::new(1.5, red),
+                StrokeKind::Inside,
+            );
         }
         "stats" => {
             for (i, x) in [10.0, 52.0].into_iter().enumerate() {
@@ -649,7 +742,12 @@ fn paint_box_art(p: &egui::Painter, r: Rect, id: &str) {
             for i in 0..(n as usize) {
                 let w = 78.0 / n - 4.0;
                 let x = 8.0 + i as f32 * (w + 6.0);
-                p.rect_stroke(Rect::from_min_size(r.min + vec2(x, 8.0), vec2(w, 26.0)), 3.0, Stroke::new(1.0, ink), StrokeKind::Inside);
+                p.rect_stroke(
+                    Rect::from_min_size(r.min + vec2(x, 8.0), vec2(w, 26.0)),
+                    3.0,
+                    Stroke::new(1.0, ink),
+                    StrokeKind::Inside,
+                );
                 bar(p, x + 4.0, 12.0, w - 8.0, 3.0, red);
                 bar(p, x + 4.0, 19.0, w - 8.0, 3.0, ink);
             }
@@ -662,7 +760,12 @@ fn paint_box_art(p: &egui::Painter, r: Rect, id: &str) {
             }
         }
         "code" => {
-            p.rect_stroke(Rect::from_min_size(r.min + vec2(14.0, 11.0), vec2(66.0, 20.0)), 8.0, Stroke::new(1.0, ink), StrokeKind::Inside);
+            p.rect_stroke(
+                Rect::from_min_size(r.min + vec2(14.0, 11.0), vec2(66.0, 20.0)),
+                8.0,
+                Stroke::new(1.0, ink),
+                StrokeKind::Inside,
+            );
             p.text(r.center(), egui::Align2::CENTER_CENTER, "$ pip", egui::FontId::monospace(10.0), red);
         }
         "dl" => {
@@ -673,12 +776,21 @@ fn paint_box_art(p: &egui::Painter, r: Rect, id: &str) {
         }
         "leg" => {
             for y in [9.0, 24.0] {
-                p.circle_filled(r.min + vec2(14.0, y + 3.0), 4.0, if y < 10.0 { Color32::from_rgb(0x0F, 0x7F, 0x9C) } else { red });
+                p.circle_filled(
+                    r.min + vec2(14.0, y + 3.0),
+                    4.0,
+                    if y < 10.0 { Color32::from_rgb(0x0F, 0x7F, 0x9C) } else { red },
+                );
                 bar(p, 26.0, y + 1.0, 56.0, 4.0, ink);
             }
         }
         _ => {
-            p.rect_stroke(Rect::from_center_size(r.center(), vec2(48.0, 18.0)), 9.0, Stroke::new(1.5, red), StrokeKind::Inside);
+            p.rect_stroke(
+                Rect::from_center_size(r.center(), vec2(48.0, 18.0)),
+                9.0,
+                Stroke::new(1.5, red),
+                StrokeKind::Inside,
+            );
             p.text(r.center(), egui::Align2::CENTER_CENTER, "Venue", theme::font(10.0), red);
         }
     }
@@ -686,7 +798,9 @@ fn paint_box_art(p: &egui::Painter, r: Rect, id: &str) {
 
 pub(crate) fn extract_member(app: &mut LythosApp, member: &str) {
     let name = member.rsplit('/').next().unwrap_or(member).to_owned();
-    let Some(pick) = app.services.pick_save.as_mut() else { return };
+    let Some(pick) = app.services.pick_save.as_mut() else {
+        return;
+    };
     if let Some(p) = pick(&name) {
         app.run("archive.extract", json!({ "member": member, "to": p }));
     }

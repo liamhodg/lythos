@@ -15,7 +15,14 @@ struct Face {
 
 macro_rules! face {
     ($fam:literal, $w:literal, $s:literal, $file:literal, $opt:expr) => {
-        Face { family: $fam, weight: $w, style: $s, file: $file, bytes: include_bytes!(concat!("../assets/fonts/", $file)), optional: $opt }
+        Face {
+            family: $fam,
+            weight: $w,
+            style: $s,
+            file: $file,
+            bytes: include_bytes!(concat!("../assets/fonts/", $file)),
+            optional: $opt,
+        }
     };
 }
 
@@ -72,7 +79,10 @@ pub fn stylesheet<'a>(rendered: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 pub fn missing_families(css: &str, rendered: &str) -> bool {
-    FACES.iter().any(|f| f.optional.is_some_and(|c| rendered.contains(c)) && !css.contains(&format!("font-family:'KaTeX_{}'", f.family)))
+    FACES.iter().any(|f| {
+        f.optional.is_some_and(|c| rendered.contains(c))
+            && !css.contains(&format!("font-family:'KaTeX_{}'", f.family))
+    })
 }
 
 /// Names of the bundled font files, for tests and the attribution list.

@@ -9,7 +9,6 @@ use egui::{Color32, RichText, pos2, vec2};
 use serde_json::json;
 
 use crate::app::LythosApp;
-use crate::stage::StageSize;
 use crate::texture::StageTexture;
 use crate::theme::{self, Tokens};
 
@@ -26,7 +25,14 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { deck_controls: true, progress_bar: true, click_advances: true, hold_while_typing: true, presenter_view: false, audience_display: 1 }
+        Options {
+            deck_controls: true,
+            progress_bar: true,
+            click_advances: true,
+            hold_while_typing: true,
+            presenter_view: false,
+            audience_display: 1,
+        }
     }
 }
 
@@ -64,58 +70,56 @@ pub enum From {
 
 impl LythosApp {
     pub fn tex_ref(&self) -> Option<egui::TextureId> {
-        self.tex.as_ref().map(|t| t.id)
+        self.renderer.tex.as_ref().map(|t| t.id)
     }
 
     pub fn has_stage_frame(&self) -> bool {
-        self.tex.is_some()
+        self.renderer.tex.is_some()
     }
 
     /// Report the actual transport only after the first paint.
     pub fn stage_frame_transport(&self) -> Option<&'static str> {
-        let (_, page) = self.live?;
-        self.stage.frame_info(page)?;
-        Some(if self.stage.gpu_frame(page).is_some() { "gpu" } else { "cpu" })
+        let (_, page) = self.renderer.live?;
+        self.renderer.host.frame_info(page)?;
+        Some(if self.renderer.host.gpu_frame(page).is_some() { "gpu" } else { "cpu" })
     }
 
     pub fn stage_generation(&self) -> Option<(u64, u32, u32)> {
-        let (_, page) = self.live?;
-        self.stage.frame_info(page)
+        let (_, page) = self.renderer.live?;
+        self.renderer.host.frame_info(page)
     }
 
     pub fn presenting(&self) -> bool {
         self.present.show.is_some()
     }
 
-    pub fn live_size_now(&self, d: &lythos_engine::DocState) -> StageSize {
-        crate::app::stage_size(d)
-    }
-
     pub fn start_show(&mut self, from: From) {
-        if self.live.is_none() || self.session.active().is_none() {
-            return;
-        }
-        // A hidden slide is never shown: the show starts at the first one that is not hidden.
-        let start = self.session.active().map(|d| crate::export_job::nearest_visible(d, if from == From::Beginning { 0 } else { d.live.cur }));
-        if let Some(shot) = start.filter(|s| from == From::Beginning || self.session.active().is_some_and(|d| *s != d.live.cur)) {
-            self.run_typed(lythos_engine::Command::GoTo(lythos_engine::cmd::nav::GoTo {
-                shot: lythos_engine::cmd::nav::ShotRef::Index(lythos_engine::ShotIndex::new(shot)),
-                travel: false,
-            }));
+        let Some(d) = self.session.active().filter(|_| self.renderer.live.is_some()) else { return };
+        let start = if from == From::Beginning { 0 } else { d.live.cur };
+        // Start here or on the next visible shot, falling back to the last visible one.
+        let shot = d.visible_shots().find(|(i, _)| *i >= start).or_else(|| d.visible_shots().next_back());
+        let shot = shot.map_or(start, |(i, _)| i);
+        if from == From::Beginning || shot != d.live.cur {
+            self.goto_shot(shot, false);
         }
         if !self.ui.playing {
             self.ui.playing = true;
             self.set_playing(true);
         }
         if self.present.show.is_none() {
-            self.present.show = Some(Show { started: Instant::now(), last_move: Instant::now(), fullscreen: false, top_until: None });
+            self.present.show = Some(Show {
+                started: Instant::now(),
+                last_move: Instant::now(),
+                fullscreen: false,
+                top_until: None,
+            });
         }
         if self.present.opts.presenter_view {
             self.present.audience_open = true;
         } else {
             self.present.want_fullscreen = Some(true);
         }
-        self.run_typed(lythos_engine::Command::Action(lythos_engine::Action::Deselect));
+        self.run("select.clear", json!({}));
     }
 
     pub fn end_show(&mut self) {
@@ -146,7 +150,12 @@ impl LythosApp {
     fn apply_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
         if on {
             if self.present.show.is_none() {
-                self.present.show = Some(Show { started: Instant::now(), last_move: Instant::now(), fullscreen: true, top_until: None });
+                self.present.show = Some(Show {
+                    started: Instant::now(),
+                    last_move: Instant::now(),
+                    fullscreen: true,
+                    top_until: None,
+                });
             }
             if let Some(s) = self.present.show.as_mut() {
                 s.fullscreen = true;
@@ -158,8 +167,8 @@ impl LythosApp {
             self.keep_awake(false);
             self.present.show = None;
         }
-        if let Some((_, page)) = self.live {
-            self.stage.send(page, &crate::bridge::StageCommand::Fullscreen { on });
+        if let Some((_, page)) = self.renderer.live {
+            self.renderer.host.send(page, &crate::bridge::StageCommand::Fullscreen { on });
         }
     }
 
@@ -170,7 +179,8 @@ impl LythosApp {
         }
         #[cfg(target_os = "macos")]
         if on {
-            self.present.sleep_guard = Command::new("caffeinate").args(["-d", "-i", "-w", &std::process::id().to_string()]).spawn().ok();
+            self.present.sleep_guard =
+                Command::new("caffeinate").args(["-d", "-i", "-w", &std::process::id().to_string()]).spawn().ok();
         }
         #[cfg(not(target_os = "macos"))]
         let _ = on;
@@ -183,15 +193,23 @@ impl LythosApp {
         if self.present.applied_opts == Some(now) {
             return;
         }
-        if let Some((_, page)) = self.live {
-            self.stage.send(page, &crate::bridge::StageCommand::DeckUi { controls: now.0, progress: now.1, click: now.2, show: Some(now.3) });
+        if let Some((_, page)) = self.renderer.live {
+            self.renderer.host.send(
+                page,
+                &crate::bridge::StageCommand::DeckUi {
+                    controls: now.0,
+                    progress: now.1,
+                    click: now.2,
+                    show: Some(now.3),
+                },
+            );
             self.present.applied_opts = Some(now);
         }
     }
 
     fn pointer_hide(&mut self, ctx: &egui::Context) {
         let moved = ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_pressed());
-        let idle = self.editing.is_none() && self.drag.is_none();
+        let idle = !self.edit.is_active() && self.interaction.drag.is_none();
         if let Some(s) = self.present.show.as_mut() {
             if moved {
                 s.last_move = Instant::now();
@@ -205,7 +223,7 @@ impl LythosApp {
     /// Escape leaves the show unless it is closing something else first.
     pub fn present_keys(&mut self, ctx: &egui::Context) {
         if self.presenting()
-            && self.editing.is_none()
+            && !self.edit.is_active()
             && self.eq.latex.is_none()
             && self.eq.popover.is_none()
             && !self.scene.camera
@@ -213,16 +231,17 @@ impl LythosApp {
         {
             let selected = self.session.active().is_some_and(|d| !d.selection.targets.is_empty());
             if selected {
-                self.run_typed(lythos_engine::Command::Action(lythos_engine::Action::Deselect));
+                self.run("select.clear", json!({}));
             } else {
                 self.end_show();
             }
         }
-        let (f5, shift, h) = ctx.input(|i| (i.key_pressed(egui::Key::F5), i.modifiers.shift, i.key_pressed(egui::Key::H)));
+        let (f5, shift, h) =
+            ctx.input(|i| (i.key_pressed(egui::Key::F5), i.modifiers.shift, i.key_pressed(egui::Key::H)));
         if f5 {
             self.start_show(if shift { From::CurrentShot } else { From::Beginning });
         }
-        if h && self.presenting() && self.editing.is_none() && !crate::framework::widget_has_keyboard(ctx) {
+        if h && self.presenting() && !self.edit.is_active() && !crate::framework::widget_has_keyboard(ctx) {
             self.set_hold(!self.present.hold);
         }
     }
@@ -258,9 +277,9 @@ impl LythosApp {
         if !std::mem::take(&mut self.present.snap_pending) {
             return;
         }
-        let Some((_, page)) = self.live else { return };
+        let Some((_, page)) = self.renderer.live else { return };
         let slot = &mut self.present.hold_tex;
-        self.stage.with_frame(page, &mut |f| {
+        self.renderer.host.with_frame(page, &mut |f| {
             StageTexture::ensure(slot, rs, f.w, f.h);
             if let Some(t) = slot.as_mut() {
                 t.write(rs, f.bgra, [0, 0, f.w, f.h]);
@@ -280,7 +299,7 @@ impl LythosApp {
             .with_position(pos2(offset, 0.0))
             .with_inner_size(monitor)
             .with_fullscreen(true);
-        let live = self.tex.as_ref().map(|t| (t.id, t.w, t.h));
+        let live = self.renderer.tex.as_ref().map(|t| (t.id, t.w, t.h));
         let held = self.present.hold_tex.as_ref().map(|t| t.id);
         let hold = self.present.hold;
         let fade = self.present.released.map(|t| (t.elapsed().as_secs_f32() / 0.2).clamp(0.0, 1.0));
@@ -334,14 +353,17 @@ pub fn draw(app: &mut LythosApp, ui: &mut egui::Ui, t: &Tokens) {
 }
 
 fn chip(ctx: &egui::Context, text: &str, t: &Tokens) {
-    egui::Area::new(egui::Id::unique("lythos-chip")).order(egui::Order::Foreground).anchor(egui::Align2::LEFT_BOTTOM, vec2(14.0, -14.0)).show(
-        ctx,
-        |ui| {
-            egui::Frame::new().fill(t.accent).corner_radius(4).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
-                ui.label(RichText::new(text).font(theme::bold(12.0)).color(t.accent_text));
-            });
-        },
-    );
+    egui::Area::new(egui::Id::unique("lythos-chip"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::LEFT_BOTTOM, vec2(14.0, -14.0))
+        .show(ctx, |ui| {
+            egui::Frame::new().fill(t.accent).corner_radius(4).inner_margin(egui::Margin::symmetric(8, 3)).show(
+                ui,
+                |ui| {
+                    ui.label(RichText::new(text).font(theme::bold(12.0)).color(t.accent_text));
+                },
+            );
+        });
 }
 
 fn top_bar(app: &mut LythosApp, ctx: &egui::Context, t: &Tokens) {
@@ -359,9 +381,10 @@ fn top_bar(app: &mut LythosApp, ctx: &egui::Context, t: &Tokens) {
     ctx.request_repaint_after(Duration::from_millis(100));
     let (mut leave, mut hold) = (false, false);
     let elapsed = show.started.elapsed().as_secs();
-    egui::Area::new(egui::Id::unique("lythos-topbar")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 0.0)).show(
-        ctx,
-        |ui| {
+    egui::Area::new(egui::Id::unique("lythos-topbar"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 0.0))
+        .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(t.chrome)
                 .corner_radius(egui::CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 })
@@ -377,8 +400,7 @@ fn top_bar(app: &mut LythosApp, ctx: &egui::Context, t: &Tokens) {
                         leave = ui.button("Leave (Esc)").clicked();
                     });
                 });
-        },
-    );
+        });
     if hold {
         app.set_hold(!app.present.hold);
     }
@@ -390,7 +412,7 @@ fn top_bar(app: &mut LythosApp, ctx: &egui::Context, t: &Tokens) {
 pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
     use lythos_chrome::icons::Icon;
     use lythos_chrome::widgets::{big_button, big_button_ex, check_item, dropdown, group, rows, small_button};
-    let ready = app.live.is_some() && app.session.active().is_some_and(|d| !d.live.shots.is_empty());
+    let ready = app.stage_ready();
     group(ui, |ui| {
         if big_button(ui, Icon::PlayFromStart, "From Beginning", ready).on_hover_text("F5").clicked() {
             app.start_show(From::Beginning);
@@ -413,19 +435,29 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
             app.present.opts.presenter_view = !on;
         }
         rows(ui, |ui| {
-            let label = if app.present.opts.audience_display == 0 { "Audience: this display" } else { "Audience: display to the right" };
+            let label = if app.present.opts.audience_display == 0 {
+                "Audience: this display"
+            } else {
+                "Audience: display to the right"
+            };
             dropdown(ui, "Audience display", label, 190.0, true, |ui| {
                 if ui.selectable_label(app.present.opts.audience_display == 0, "This display").clicked() {
                     app.present.opts.audience_display = 0;
                     ui.close();
                 }
-                if ui.selectable_label(app.present.opts.audience_display == 1, "The display to the right").clicked() {
+                if ui
+                    .selectable_label(app.present.opts.audience_display == 1, "The display to the right")
+                    .clicked()
+                {
                     app.present.opts.audience_display = 1;
                     ui.close();
                 }
             });
             let held = app.present.hold;
-            if small_button(ui, Icon::Pause, "Hold audience frame", true, held).on_hover_text("H while presenting").clicked() {
+            if small_button(ui, Icon::Pause, "Hold audience frame", true, held)
+                .on_hover_text("H while presenting")
+                .clicked()
+            {
                 app.set_hold(!held);
             }
         });
@@ -458,16 +490,25 @@ pub fn ribbon(app: &mut LythosApp, ui: &mut egui::Ui) {
 }
 
 pub fn notes(app: &mut LythosApp, ui: &mut egui::Ui, tk: &Tokens) {
-    let Some(card) = app.session.active().and_then(|d| d.live.shots.get(d.live.cur).map(|s| s.card)) else {
-        ui.label(RichText::new("Notes appear once the stage has started.").font(theme::font(12.0)).color(tk.text_dim));
+    let Some(card) = app.session.active().and_then(|d| d.live.current().map(|s| s.card)) else {
+        ui.label(
+            RichText::new("Notes appear once the stage has started.").font(theme::font(12.0)).color(tk.text_dim),
+        );
         return;
     };
     let cur = app.session.active().and_then(|d| d.slide(card)).and_then(|s| s.notes.clone()).unwrap_or_default();
     let id = egui::Id::unique("notes-edit").with(card);
     let mut v = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| cur.clone());
-    let lid = ui.label(RichText::new(format!("Notes for card {}", card + 1)).font(theme::font(12.0)).color(tk.text_dim)).id;
+    let lid = ui
+        .label(RichText::new(format!("Notes for card {}", card + 1)).font(theme::font(12.0)).color(tk.text_dim))
+        .id;
     let r = ui
-        .add(egui::TextEdit::multiline(&mut v).desired_width(f32::INFINITY).desired_rows(2).hint_text("Speaker notes: never shown on the stage"))
+        .add(
+            egui::TextEdit::multiline(&mut v)
+                .desired_width(f32::INFINITY)
+                .desired_rows(2)
+                .hint_text("Speaker notes: never shown on the stage"),
+        )
         .labelled_by(lid);
     ui.data_mut(|d| d.insert_temp(id, v.clone()));
     if r.lost_focus() && v != cur {

@@ -1,67 +1,55 @@
 //! Reading and writing the files a command names by path.
 //!
-//! Every such read and write goes through [`read_file`] and [`write_file`], so the automation
+//! Every such read and write goes through this module, so the automation
 //! roots ([`crate::file_access`]) are checked in one place. A command module that called
 //! `std::fs` itself would bypass them; a test in `file_access` keeps that from happening.
 
-#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type Stamp = (u64, std::time::SystemTime);
+
 pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
+    read_stamped(path).map(|(bytes, _)| bytes)
+}
+
+/// Keep the stamp of the file we read, even if the path is replaced while parsing.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_stamped(path: &str) -> Result<(Vec<u8>, Option<Stamp>), String> {
+    use std::io::Read;
+    const LIMIT: u64 = 2 << 30; // 2 GiB
     crate::file_access::check_read(path)?;
-    let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
-    if !meta.is_file() {
+    let err = |e: std::io::Error| format!("{path}: {e}");
+    // Reject pipes before open, which can block.
+    if !std::fs::metadata(path).map_err(err)?.is_file() {
         return Err(format!("{path}: not a regular file"));
     }
-    const MAX_FILE_SIZE: u64 = 2 << 30; // 2 GiB
-    if meta.len() > MAX_FILE_SIZE {
+    let file = std::fs::File::open(path).map_err(err)?;
+    let meta = file.metadata().map_err(err)?;
+    if meta.len() > LIMIT {
         return Err(format!("{path}: file size {} exceeds 2 GiB limit", meta.len()));
     }
-    std::fs::read(path).map_err(|e| format!("{path}: {e}"))
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(format!("{path}: file exceeds 2 GiB limit"));
+    }
+    Ok((bytes, meta.modified().ok().map(|time| (meta.len(), time))))
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn read_stamped(path: &str) -> Result<(Vec<u8>, Option<Stamp>), String> {
     Err(format!("{path}: files are opened through the browser on the web"))
 }
 
 /// Check write access, then replace the destination via a temporary sibling.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    crate::file_access::check_write(path)?;
-    let err = |e: std::io::Error| format!("{path}: {e}");
-
-    let target_path = match std::fs::canonicalize(path) {
-        Ok(canonical) => canonical,
-        Err(_) => std::path::PathBuf::from(path),
-    };
-    let existing_perms = std::fs::metadata(&target_path).ok().map(|m| m.permissions());
-
-    let mut attempts = 0;
-    let (tmp, mut file) = loop {
-        // A short fixed-size name: appending to the target's name could exceed the file name limit.
-        let tmp_name = format!(".lythos.{}.{}.saving", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
-        let tmp = target_path.with_file_name(tmp_name);
-        // The sibling must pass the same check: when `path` is the write root itself it lands outside.
-        crate::file_access::check_write(&tmp.to_string_lossy())?;
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
-            Ok(f) => break (tmp, f),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 => attempts += 1,
-            Err(e) => return Err(err(e)),
-        }
-    };
-    if let Some(perms) = existing_perms {
-        let _ = file.set_permissions(perms);
+    use crate::file_access;
+    file_access::check_write(path)?;
+    let target = file_access::resolve(std::path::Path::new(path))?;
+    // A sibling of the write root itself would be outside the grant.
+    if let Some(dir) = target.parent() {
+        file_access::check_write_path(dir)?;
     }
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    let result = written.and_then(|()| std::fs::rename(&tmp, &target_path));
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err(e));
-    }
-    Ok(())
+    lythos_archive::write_atomic(&target, bytes).map_err(|e| format!("{path}: {e}"))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -81,20 +69,20 @@ pub fn create_dir_all(path: &str) -> Result<(), String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn file_stamp(path: &str) -> Option<(u64, std::time::SystemTime)> {
+pub fn file_stamp(path: &str) -> Option<Stamp> {
     crate::file_access::check_read(path).ok()?;
     let m = std::fs::metadata(path).ok()?;
     Some((m.len(), m.modified().ok()?))
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn file_stamp(_path: &str) -> Option<(u64, std::time::SystemTime)> {
+pub fn file_stamp(_path: &str) -> Option<Stamp> {
     None
 }
 
 /// Inspect an authorized save destination, even under a write-only grant.
 /// A missing file and a failed metadata lookup have different conflict semantics.
-pub(crate) fn destination_stamp(path: &std::path::Path) -> std::io::Result<Option<(u64, std::time::SystemTime)>> {
+pub(crate) fn destination_stamp(path: &std::path::Path) -> std::io::Result<Option<Stamp>> {
     crate::file_access::check_write_path(path).map_err(std::io::Error::other)?;
     match std::fs::metadata(path) {
         Ok(m) => Ok(Some((m.len(), m.modified()?))),
@@ -117,7 +105,8 @@ pub fn file_len(_path: &str) -> Option<u64> {
 }
 
 pub fn canonical(path: &str) -> String {
-    std::fs::canonicalize(path).map_or_else(|_| path.to_owned(), |c| c.to_string_lossy().into_owned())
+    crate::file_access::resolve(std::path::Path::new(path))
+        .map_or_else(|_| path.to_owned(), |c| c.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

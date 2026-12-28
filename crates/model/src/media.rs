@@ -1,16 +1,23 @@
 pub fn image_size(b: &[u8]) -> Option<(u32, u32)> {
     if b.len() >= 24 && b.starts_with(b"\x89PNG\r\n\x1a\n") && &b[12..16] == b"IHDR" {
-        return Some((u32::from_be_bytes(b[16..20].try_into().ok()?), u32::from_be_bytes(b[20..24].try_into().ok()?)));
+        return Some((
+            u32::from_be_bytes(b[16..20].try_into().ok()?),
+            u32::from_be_bytes(b[20..24].try_into().ok()?),
+        ));
     }
     if b.len() >= 10 && (b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")) {
         return Some((u32::from(u16::from_le_bytes([b[6], b[7]])), u32::from(u16::from_le_bytes([b[8], b[9]]))));
     }
     if b.len() >= 30 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" {
         return match &b[12..16] {
-            b"VP8X" => Some((1 + u32::from_le_bytes([b[24], b[25], b[26], 0]), 1 + u32::from_le_bytes([b[27], b[28], b[29], 0]))),
-            b"VP8 " if b.len() >= 30 => {
-                Some((u32::from(u16::from_le_bytes([b[26], b[27]]) & 0x3FFF), u32::from(u16::from_le_bytes([b[28], b[29]]) & 0x3FFF)))
-            }
+            b"VP8X" => Some((
+                1 + u32::from_le_bytes([b[24], b[25], b[26], 0]),
+                1 + u32::from_le_bytes([b[27], b[28], b[29], 0]),
+            )),
+            b"VP8 " if b.len() >= 30 => Some((
+                u32::from(u16::from_le_bytes([b[26], b[27]]) & 0x3FFF),
+                u32::from(u16::from_le_bytes([b[28], b[29]]) & 0x3FFF),
+            )),
             b"VP8L" if b.len() >= 25 && b[20] == 0x2F => {
                 let bits = u32::from_le_bytes([b[21], b[22], b[23], b[24]]);
                 Some(((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1))
@@ -36,7 +43,10 @@ pub fn image_size(b: &[u8]) -> Option<(u32, u32)> {
             }
             let len = usize::from(u16::from_be_bytes([b[i + 2], b[i + 3]]));
             if (0xC0..=0xCF).contains(&m) && !matches!(m, 0xC4 | 0xC8 | 0xCC) {
-                return Some((u32::from(u16::from_be_bytes([b[i + 7], b[i + 8]])), u32::from(u16::from_be_bytes([b[i + 5], b[i + 6]]))));
+                return Some((
+                    u32::from(u16::from_be_bytes([b[i + 7], b[i + 8]])),
+                    u32::from(u16::from_be_bytes([b[i + 5], b[i + 6]])),
+                ));
             }
             i += 2 + len;
         }

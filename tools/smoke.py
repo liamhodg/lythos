@@ -16,7 +16,7 @@ CHECKS = {
     "recovery_a": r"\[recovery\] verified backup",
     "recovery_b": r"\[recovery\] adopted unsaved edit",
     "recovery_c": r"\[recovery\] verified saved edit",
-    "roundtrip": r"\[roundtrip\] after in-place redraw: .*Some.*errors \[\]",
+    "roundtrip": r"\[roundtrip\] after in-place redraw: \(6, 31, \[\]\) title Some.*errors \[\]",
     "interactive": r"\[interactive\] done",
     "jank": r"\[jank\] done",
     "savecheck": r"\[savecheck\] saved: true .*dirty after: false",

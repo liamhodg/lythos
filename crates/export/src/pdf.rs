@@ -48,76 +48,49 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { quality: Quality::Jpeg(90), page_size: PageSize::Stage, text_layer: true, bookmarks: true, page_numbers: false }
+        Options {
+            quality: Quality::Jpeg(90),
+            page_size: PageSize::Stage,
+            text_layer: true,
+            bookmarks: true,
+            page_numbers: false,
+        }
     }
 }
 
-/// The one-byte codes a page's text is written in, and what each means. Latin-1 keeps its own
-/// codes; any other character takes a spare code and is declared in the page's character map, so
-/// Greek, arrows and curly quotes still search and copy as themselves. A page has room for
-/// about sixty distinct extras; past that a character becomes `?`.
-struct Codes {
-    extra: Vec<char>,
-}
+/// Keep printable ASCII literal. Each invisible font has 95 more printable
+/// codes (0xa1..=0xff), mapped back to the original characters by ToUnicode.
+#[derive(Default)]
+struct Codes(Vec<char>);
 
 impl Codes {
-    const SPARE: [u8; 60] = {
-        let mut a = [0u8; 60];
-        let mut n = 0;
-        let mut c = 0x80u8;
-        while c <= 0x9f {
-            a[n] = c;
-            n += 1;
-            c += 1;
+    fn encode(&mut self, c: char) -> Option<u8> {
+        if c.is_control() {
+            return Some(b' ');
         }
-        let mut c = 1u8;
-        while c < 32 {
-            if c != 9 && c != 10 && c != 13 {
-                a[n] = c;
-                n += 1;
-            }
-            c += 1;
+        if c.is_ascii() {
+            return Some(c as u8);
         }
-        a
-    };
-
-    fn new() -> Self {
-        Codes { extra: Vec::new() }
-    }
-
-    fn encode(&mut self, s: &str) -> Vec<u8> {
-        s.chars()
-            .map(|c| {
-                if (' '..='~').contains(&c) || ('\u{a0}'..='\u{ff}').contains(&c) {
-                    return c as u32 as u8;
-                }
-                if c.is_control() {
-                    return b' ';
-                }
-                if let Some(i) = self.extra.iter().position(|e| *e == c) {
-                    return Self::SPARE[i];
-                }
-                if self.extra.len() < Self::SPARE.len() {
-                    self.extra.push(c);
-                    return Self::SPARE[self.extra.len() - 1];
-                }
-                b'?'
-            })
-            .collect()
+        let i = self.0.iter().position(|&ch| ch == c).unwrap_or(self.0.len());
+        let code = 0xa1u8.checked_add(i as u8)?;
+        if i == self.0.len() {
+            self.0.push(c);
+        }
+        Some(code)
     }
 
     fn cmap(&self) -> Vec<u8> {
-        let mut m: UnicodeCmap<u8> = UnicodeCmap::new(Name(b"Lythos"), SystemInfo { registry: Str(b"Adobe"), ordering: Str(b"UCS"), supplement: 0 });
-        for c in 0x20u8..=0x7e {
-            m.pair(c, c as char);
+        let mut map = UnicodeCmap::new(
+            Name(b"Lythos"),
+            SystemInfo { registry: Str(b"Adobe"), ordering: Str(b"UCS"), supplement: 0 },
+        );
+        for c in b' '..=b'~' {
+            map.pair(c, c as char);
         }
-        for c in 0xa0u8..=0xff {
-            m.pair(c, c as char);
+        for (code, &ch) in (0xa1..=0xff).zip(&self.0) {
+            map.pair(code, ch);
         }
-        for (i, ch) in self.extra.iter().enumerate() {
-            m.pair(Self::SPARE[i], *ch);
-        }
-        m.finish().to_vec()
+        map.finish().to_vec()
     }
 }
 
@@ -146,7 +119,11 @@ impl EncodedPage {
 
 pub fn encode(p: &Page, quality: Quality) -> Result<EncodedPage, String> {
     let pixels = u64::from(p.width) * u64::from(p.height);
-    if p.width > i32::MAX as u32 || p.height > i32::MAX as u32 || pixels == 0 || pixels.checked_mul(3) != Some(p.rgb.len() as u64) {
+    if p.width > i32::MAX as u32
+        || p.height > i32::MAX as u32
+        || pixels == 0
+        || pixels.checked_mul(3) != Some(p.rgb.len() as u64)
+    {
         return Err("Invalid RGB frame dimensions".into());
     }
     let (filter, data) = match quality {
@@ -168,7 +145,8 @@ pub fn encode(p: &Page, quality: Quality) -> Result<EncodedPage, String> {
             (Filter::FlateDecode, z.finish().map_err(|e| e.to_string())?)
         }
     };
-    let page = Page { width: p.width, height: p.height, rgb: vec![], runs: p.runs.clone(), title: p.title.clone() };
+    let page =
+        Page { width: p.width, height: p.height, rgb: vec![], runs: p.runs.clone(), title: p.title.clone() };
     Ok(EncodedPage { page, filter, data })
 }
 
@@ -177,7 +155,9 @@ pub fn build(pages: &[Page], opts: &Options) -> Result<Vec<u8>, String> {
     let mut remaining = IMAGE_BUDGET;
     for (index, p) in pages.iter().enumerate() {
         let page = encode(p, opts.quality).map_err(|e| format!("Page {}. {e}", index + 1))?;
-        remaining = remaining.checked_sub(page.image_bytes()).ok_or("PDF images exceed 512 MiB. Lower the resolution or JPEG quality.")?;
+        remaining = remaining
+            .checked_sub(page.image_bytes())
+            .ok_or("PDF images exceed 512 MiB. Lower the resolution or JPEG quality.")?;
         encoded.push(page);
     }
     assemble(&encoded, opts)
@@ -202,10 +182,12 @@ pub fn assemble(encoded: &[EncodedPage], opts: &Options) -> Result<Vec<u8>, Stri
     let content_ref = |i: usize| Ref::new(11 + 3 * i as i32);
     let image_ref = |i: usize| Ref::new(12 + 3 * i as i32);
     let item_ref = |i: usize| Ref::new(10 + 3 * pages.len() as i32 + i as i32);
-    let text_font = |i: usize| Ref::new(10 + 4 * pages.len() as i32 + 2 * i as i32);
-    let text_cmap = |i: usize| Ref::new(11 + 4 * pages.len() as i32 + 2 * i as i32);
-    let titled: Vec<usize> =
-        if opts.bookmarks { (0..pages.len()).filter(|i| pages[*i].title.as_deref().is_some_and(|t| !t.trim().is_empty())).collect() } else { vec![] };
+    let mut next = Ref::new(10 + 4 * pages.len() as i32);
+    let titled: Vec<usize> = if opts.bookmarks {
+        (0..pages.len()).filter(|i| pages[*i].title.as_deref().is_some_and(|t| !t.trim().is_empty())).collect()
+    } else {
+        vec![]
+    };
     {
         let mut c = pdf.catalog(catalog);
         c.pages(tree);
@@ -217,40 +199,47 @@ pub fn assemble(encoded: &[EncodedPage], opts: &Options) -> Result<Vec<u8>, Stri
     pdf.type1_font(font).base_font(Name(b"Helvetica")).encoding_predefined(Name(b"WinAnsiEncoding"));
     for (i, p) in pages.iter().enumerate() {
         let (pw, ph, ix, iy, iw, ih) = layout(p, opts.page_size);
-        let mut codes = Codes::new();
-        let encoded_runs: Vec<Vec<u8>> = if opts.text_layer { p.runs.iter().map(|r| codes.encode(&r.text)).collect() } else { Vec::new() };
-        pdf.type1_font(text_font(i)).base_font(Name(b"Helvetica")).encoding_predefined(Name(b"WinAnsiEncoding")).to_unicode(text_cmap(i));
-        pdf.stream(text_cmap(i), &codes.cmap());
-        let mut page = pdf.page(page_ref(i));
-        page.media_box(Rect::new(0.0, 0.0, pw, ph)).parent(tree).contents(content_ref(i));
-        {
-            let mut res = page.resources();
-            res.x_objects().pair(Name(b"Im0"), image_ref(i));
-            res.fonts().pair(Name(b"F1"), font).pair(Name(b"F2"), text_font(i));
-        }
-        page.finish();
         let mut content = Content::new();
         content.save_state();
         content.transform([iw, 0.0, 0.0, ih, ix, iy]);
         content.x_object(Name(b"Im0"));
         content.restore_state();
         let scale = f64::from(iw) / f64::from(p.width.max(1));
-        if opts.text_layer {
+        let mut maps = Vec::new();
+        if opts.text_layer && !p.runs.is_empty() {
+            content.save_state();
             content.begin_text();
             content.set_text_rendering_mode(TextRenderingMode::Invisible);
-            for (r, bytes) in p.runs.iter().zip(&encoded_runs) {
+            let mut codes = Codes::default();
+            let mut bytes = Vec::new();
+            for r in &p.runs {
                 let size = (r.h * scale).clamp(1.0, 200.0) as f32;
                 // Squeeze or stretch the line so the selection box covers the words on the picture.
-                let natural = bytes.len() as f64 * f64::from(size) * 0.5;
-                let tz = if natural > 0.0 { (r.w * scale / natural * 100.0).clamp(10.0, 400.0) as f32 } else { 100.0 };
-                content.set_font(Name(b"F2"), size);
+                let natural = r.text.chars().count() as f64 * f64::from(size) * 0.5;
+                let tz =
+                    if natural > 0.0 { (r.w * scale / natural * 100.0).clamp(10.0, 400.0) as f32 } else { 100.0 };
                 content.set_horizontal_scaling(tz);
                 let x = f64::from(ix) + r.x * scale;
                 let y = f64::from(iy) + f64::from(ih) - (r.y + r.h * 0.8) * scale;
                 content.set_text_matrix([1.0, 0.0, 0.0, 1.0, x as f32, y as f32]);
-                content.show(Str(bytes));
+                let mut text = r.text.chars().peekable();
+                while text.peek().is_some() {
+                    bytes.clear();
+                    while let Some(byte) = text.peek().and_then(|&c| codes.encode(c)) {
+                        text.next();
+                        bytes.push(byte);
+                    }
+                    if !bytes.is_empty() {
+                        content.set_font(Name(format!("T{}", maps.len()).as_bytes()), size).show(Str(&bytes));
+                    }
+                    if text.peek().is_some() {
+                        maps.push(std::mem::take(&mut codes));
+                    }
+                }
             }
+            maps.push(codes);
             content.end_text();
+            content.restore_state();
         }
         if opts.page_numbers {
             content.begin_text();
@@ -260,6 +249,30 @@ pub fn assemble(encoded: &[EncodedPage], opts: &Options) -> Result<Vec<u8>, Stri
             content.show(Str(format!("{}", i + 1).as_bytes()));
             content.end_text();
         }
+        let fonts: Vec<_> = maps
+            .into_iter()
+            .map(|codes| {
+                let (id, cmap) = (next.bump(), next.bump());
+                pdf.type1_font(id)
+                    .base_font(Name(b"Helvetica"))
+                    .encoding_predefined(Name(b"WinAnsiEncoding"))
+                    .to_unicode(cmap);
+                pdf.stream(cmap, &codes.cmap());
+                id
+            })
+            .collect();
+        let mut page = pdf.page(page_ref(i));
+        page.media_box(Rect::new(0.0, 0.0, pw, ph)).parent(tree).contents(content_ref(i));
+        {
+            let mut res = page.resources();
+            res.x_objects().pair(Name(b"Im0"), image_ref(i));
+            let mut names = res.fonts();
+            names.pair(Name(b"F1"), font);
+            for (n, id) in fonts.into_iter().enumerate() {
+                names.pair(Name(format!("T{n}").as_bytes()), id);
+            }
+        }
+        page.finish();
         pdf.stream(content_ref(i), &content.finish());
         let EncodedPage { filter, data, .. } = &encoded[i];
         let mut image = pdf.image_xobject(image_ref(i), data);
@@ -319,7 +332,12 @@ mod tests {
         assert!(s.contains("(Stieltjes transform)"), "the text layer is in the page content");
         assert!(s.contains("/Outlines"), "bookmarks from the titles");
         assert!(s.contains("/DCTDecode"));
-        assert!(s.matches("/Type /Page\n").count() + s.matches("/Type /Page ").count() + s.matches("/Type/Page\n").count() >= 2);
+        assert!(
+            s.matches("/Type /Page\n").count()
+                + s.matches("/Type /Page ").count()
+                + s.matches("/Type/Page\n").count()
+                >= 2
+        );
     }
 
     #[test]
@@ -327,6 +345,7 @@ mod tests {
         let o = Options { text_layer: false, bookmarks: false, quality: Quality::Lossless, ..Options::default() };
         let pdf = build(&[page("One", "hidden words")], &o).unwrap();
         let s = String::from_utf8_lossy(&pdf);
+        assert!(!s.contains("/ToUnicode"));
         assert!(!s.contains("hidden words") && !s.contains("/Outlines") && s.contains("/FlateDecode"));
     }
 
@@ -341,15 +360,19 @@ mod tests {
 
     #[test]
     fn text_outside_latin_one_gets_its_own_codes_and_is_declared_for_copying() {
-        let mut c = Codes::new();
-        assert_eq!(c.encode("aé∑α∑"), vec![b'a', 0xe9, 0x80, 0x81, 0x80]);
-        let map = String::from_utf8_lossy(&c.cmap()).into_owned();
-        assert!(map.contains("<80> <2211>") && map.contains("<81> <03B1>"), "{map}");
-        let many: String = (0x3b1u32..0x3b1 + 80).filter_map(char::from_u32).collect();
-        let b = Codes::new().encode(&many);
-        assert_eq!(b.len(), 80);
-        assert!(b.iter().filter(|c| **c == b'?').count() == 20, "the overflow, and only it, becomes ?");
-        assert_eq!(Codes::new().encode("a\u{0}b\n"), b"a b ");
+        let text: String = (0x4e00..0x4e00 + 110).filter_map(char::from_u32).collect();
+        let pdf = build(&[page("One", &text)], &Options { page_numbers: true, ..Default::default() }).unwrap();
+        let s = String::from_utf8_lossy(&pdf);
+        assert_eq!(s.matches("/ToUnicode").count(), 2);
+        for ch in text.chars() {
+            assert!(s.contains(&format!("<{:04X}>", ch as u32)));
+        }
+        assert!(s.contains("ET\nQ\nBT\n/F1"), "restore visible text before the page number");
+        let mut c = Codes::default();
+        let sum = c.encode('∑').unwrap();
+        assert_ne!(c.encode('α'), Some(sum));
+        assert_eq!(c.encode('∑'), Some(sum));
+        assert_eq!(c.encode('\n'), Some(b' '));
     }
 
     #[test]

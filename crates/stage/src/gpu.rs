@@ -95,7 +95,9 @@ impl GpuFrame {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: wgpu::TextureFormat::Bgra8Unorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_DST
+                        | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[wgpu::TextureFormat::Bgra8UnormSrgb],
                 })
             })
@@ -107,20 +109,27 @@ impl GpuFrame {
     /// takes the source back as soon as its paint call returns.
     fn take(&mut self, source: &wgpu::Texture, w: u32, h: u32) {
         let target = self.target(w, h);
-        let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("lythos stage copy") });
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("lythos stage copy") });
         encoder.copy_texture_to_texture(
             source.as_image_copy(),
             target.as_image_copy(),
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         let submitted = self.gpu.queue.submit([encoder.finish()]);
-        if let Err(e) = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted), timeout: None }) {
+        if let Err(e) =
+            self.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted), timeout: None })
+        {
             log::warn!("waiting for the stage copy: {e}");
         }
     }
 
     pub fn read_back(&self, buf: &mut FrameBuf) {
-        let Some((generation, texture)) = self.current().filter(|(g, _)| *g != buf.generation) else { return };
+        let Some((generation, texture)) = self.current().filter(|(g, _)| *g != buf.generation) else {
+            return;
+        };
         let (w, h) = (texture.width(), texture.height());
         let row = w * 4;
         let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -130,18 +139,27 @@ impl GpuFrame {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("lythos stage read-back") });
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("lythos stage read-back") });
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &out,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(h),
+                },
             },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         let submitted = self.gpu.queue.submit([encoder.finish()]);
         out.map_async(wgpu::MapMode::Read, .., |_| {});
-        if let Err(e) = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted), timeout: None }) {
+        if let Err(e) =
+            self.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted), timeout: None })
+        {
             log::warn!("reading the stage back: {e}");
             return;
         }
@@ -205,7 +223,11 @@ mod imp {
             descriptor.setWidth(w as usize);
             descriptor.setHeight(h as usize);
             descriptor.setUsage(MTLTextureUsage::ShaderRead);
-            let raw = device.as_hal::<Metal>()?.raw_device().newTextureWithDescriptor_iosurface_plane(&descriptor, surface.as_ref(), 0)?;
+            let raw = device.as_hal::<Metal>()?.raw_device().newTextureWithDescriptor_iosurface_plane(
+                &descriptor,
+                surface.as_ref(),
+                0,
+            )?;
             let hal = <Metal as wgpu::hal::Api>::Device::texture_from_raw(
                 raw,
                 format,

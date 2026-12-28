@@ -3,8 +3,10 @@ use lythos_ui::LythosApp;
 use serde_json::json;
 
 fn times() -> Vec<f32> {
-    let parsed: Vec<f32> =
-        std::env::var("LYTHOS_FRAMES_TIMES").ok().map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect()).unwrap_or_default();
+    let parsed: Vec<f32> = std::env::var("LYTHOS_FRAMES_TIMES")
+        .ok()
+        .map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
+        .unwrap_or_default();
     if parsed.is_empty() { vec![4.0, 10.0] } else { parsed }
 }
 
@@ -60,15 +62,21 @@ pub(super) fn crash(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
         }
         1 if t > run.mark + 2.0 => {
             let d = app.session.active();
-            if d.is_some_and(|d| d.live.listed > run.listed0 && d.live.cur == 6 && d.live.ready) && !app.crash_stopped {
+            if d.is_some_and(|d| d.live.listed > run.listed0 && d.live.cur == 6 && d.live.ready)
+                && !app.renderer.crash_stopped
+            {
                 eprintln!("[crash] reloaded at shot 6");
             }
-            eprintln!("[crash] level {:?} note {:?}", d.map(|d| d.level as u8), d.and_then(|d| d.level_note.clone()));
+            eprintln!(
+                "[crash] level {:?} note {:?}",
+                d.map(|d| d.level as u8),
+                d.and_then(|d| d.level_note.clone())
+            );
             eprintln!(
                 "[crash] t={t:.0} shot {:?} time {:.1} stopped {} paints {:?}",
                 d.map(|d| d.live.cur),
                 d.map_or(0.0, |d| d.live.t),
-                app.crash_stopped,
+                app.renderer.crash_stopped,
                 app.stage_generation().map(|g| g.0)
             );
             run.mark = t;
@@ -81,7 +89,8 @@ pub(super) fn crash(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Cont
     }
 }
 
-const SIZES: [(f32, f32); 6] = [(1000.0, 640.0), (1800.0, 1100.0), (520.0, 900.0), (360.0, 360.0), (2400.0, 1300.0), (1280.0, 800.0)];
+const SIZES: [(f32, f32); 6] =
+    [(1000.0, 640.0), (1800.0, 1100.0), (520.0, 900.0), (360.0, 360.0), (2400.0, 1300.0), (1280.0, 800.0)];
 
 pub(super) fn resize(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Context) {
     let gap = (t - run.mark_tick).max(0.0);
@@ -101,13 +110,14 @@ pub(super) fn resize(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Con
                 run.mark = t;
                 run.worst_gap = 0.0;
             } else if t > run.mark + 2.0 && run.edit_idx > run.sub {
-                let shot = app.capture_stage().map(|(w, h, _)| format!("{w}x{h}")).unwrap_or_else(|| "no picture".into());
+                let shot =
+                    app.capture_stage().map(|(w, h, _)| format!("{w}x{h}")).unwrap_or_else(|| "no picture".into());
                 let errs = app.session.active().map_or(0, |d| d.live.errors.len());
                 eprintln!(
                     "[resize] {:?} -> stage picture {shot} · longest frame {:.0} ms · page errors {errs} · crashes stopped {}",
                     SIZES[run.sub],
                     run.worst_gap * 1000.0,
-                    app.crash_stopped
+                    app.renderer.crash_stopped
                 );
                 run.sub += 1;
                 run.mark = t;
@@ -121,16 +131,20 @@ pub(super) fn resize(app: &mut LythosApp, run: &mut Run, t: f32, ctx: &egui::Con
             run.worst_gap = run.worst_gap.max(gap);
             if run.sub < 60 {
                 let k = run.sub as f32;
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(900.0 + 12.0 * k, 600.0 + 6.0 * (k % 20.0))));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                    900.0 + 12.0 * k,
+                    600.0 + 6.0 * (k % 20.0),
+                )));
                 run.sub += 1;
                 run.mark = t;
             } else if t > run.mark + 3.0 {
                 let errs = app.session.active().map_or(0, |d| d.live.errors.len());
-                let shot = app.capture_stage().map(|(w, h, _)| format!("{w}x{h}")).unwrap_or_else(|| "no picture".into());
+                let shot =
+                    app.capture_stage().map(|(w, h, _)| format!("{w}x{h}")).unwrap_or_else(|| "no picture".into());
                 eprintln!(
                     "[resize] 60-step drag -> stage picture {shot} · longest frame {:.0} ms · page errors {errs} · crashes stopped {}",
                     run.worst_gap * 1000.0,
-                    app.crash_stopped
+                    app.renderer.crash_stopped
                 );
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 run.step = 9;

@@ -12,9 +12,9 @@ Start with `tools/check.sh`. It needs a Rust toolchain and local loopback access
 | How do I extend a typed command? | [Contributing](CONTRIBUTING.md) |
 | What was measured and how can I repeat it? | [Performance](PERFORMANCE.md) |
 
-## Local verification
+## Historical verification
 
-The [performance notes](PERFORMANCE.md) record the reference measurements and reproduction commands on Apple Silicon macOS. CI runs separately via `.github/workflows/check.yml`.
+The table records an earlier macOS release candidate. For the current checkout, follow [Testing Lythos](TESTING.md) and record fresh results. The [performance notes](PERFORMANCE.md) give reference measurements and reproduction commands on Apple Silicon macOS. CI runs separately via [the check workflow](../.github/workflows/check.yml).
 
 | Check | Result |
 |---|---|
@@ -38,6 +38,6 @@ Run `tools/check-sources.sh` to compare all locked Git URLs and revisions with [
 
 For each candidate record the commit, lockfile digest, compiler, target, profile, rendering path and known limitations. Archive the JSON smoke results, browser failures, fixture inventory and performance samples. If a format or protocol change breaks compatibility, pause distribution and return to the last matching bundle and lockfile. Preserve the affected deck and recovery folder before attempting conversion. Reproduce with copies, keep an old reader or adapter, and compare reopened members before replacing originals.
 
-The Rust APIs for model serialization and PDF building now return results. The diagnostic journal no longer contains raw parameters. Install a replay sink before issuing commands when full recording is needed. The external command IDs remain stable. Camera edits now reject malformed fields and invalid key indices. PDF jobs fail when compressed images exceed 512 MiB. Multi-file PNG publication uses best-effort rollback. Existing permissive patch clients can opt into rejection of malformed `set` and `unset` with `"strict":true`.
+The Rust APIs for model serialization and PDF building now return results. The external command IDs remain stable. Camera edits now reject malformed fields and invalid key indices. PDF jobs fail when compressed images exceed 512 MiB. Multi-file PNG publication uses best-effort rollback. Existing permissive patch clients can opt into rejection of malformed `set` and `unset` with `"strict":true`.
 
-Remaining work includes typed schemas and examples for the other command families, tighter visibility for mutable document state, further separation of asynchronous workflows, wider generated parser and event coverage, a larger compatibility corpus, and repeatable renderer memory and interaction latency measurements. Verify each OS and rendering path independently.
+The [registry tests](../crates/engine/tests/it/typed.rs) check every command's schema and execute each example against a prepared fixture. Extend the rejection cases as more adapters move to typed Rust inputs. A larger compatibility corpus and repeatable renderer memory and interaction latency measurements would improve release coverage. Verify each OS and rendering path independently.
